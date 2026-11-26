@@ -109,7 +109,64 @@ export type BuildRebuildPayload = (ctx: { hydrate: HydrationRow; sourceGeneratio
 
 export type MaintenanceRequestOutcome =
   | { ok: true; maintenanceId: string; stage: MaintenanceStage }
-  | { ok: false; code: 'PROJECT_NOT_FOUND' | 'CANVAS_DOC_MISSING' | 'MAINTENANCE_ACTIVE' | 'IN_FLIGHT_EXECUTIONS' | 'IDEMPOTENCY_KEY_MISMATCH' | 'FAILED_RESUME_REQUIRED'; maintenanceId?: string };   // FAILED_RESUME_REQUIRED=T27 收口 I-1：post-SWITCHING FAILED 准确指引（resume roll-forward）
+  | { ok: false; code: 'PROJECT_NOT_FOUND' | 'CANVAS_DOC_MISSING' | 'MAINTENANCE_ACTIVE' | 'IN_FLIGHT_EXECUTIONS' | 'IDEMPOTENCY_KEY_MISMATCH' | 'IDEMPOTENCY_PAYLOAD_MISMATCH' | 'FAILED_RESUME_REQUIRED' | 'RESTORE_GENERATION_STALE' | 'RESTORE_POINT_FUTURE' | 'RESTORE_POINT_UNAVAILABLE' | 'RESTORE_SNAPSHOT_CORRUPT' | 'RESTORE_SCHEMA_MISMATCH' | 'RESTORE_POINT_INVALID'; maintenanceId?: string };   // FAILED_RESUME_REQUIRED=T27 收口 I-1：post-SWITCHING FAILED 准确指引（resume roll-forward）；RESTORE_*/IDEMPOTENCY_PAYLOAD_MISMATCH=Y6 T6（spec §3.3.1 六项校验）
+
+/** Y6 T6（spec §3.3.1）：恢复请求校验失败——**必须抛错让关闸事务回滚**（`return {ok:false}` 会提交
+ *  孤儿闸：CanvasDoc.maintenanceId 指向从未创建的 op）。外层 catch 映射为 MaintenanceRequestOutcome。
+ *  码域=闸后五校验（语法校验在事务前进，直接返回不抛）。 */
+export type RestoreRequestCode = 'RESTORE_GENERATION_STALE' | 'RESTORE_POINT_FUTURE' | 'RESTORE_POINT_UNAVAILABLE' | 'RESTORE_SNAPSHOT_CORRUPT' | 'RESTORE_SCHEMA_MISMATCH';
+
+export class RestoreRequestError extends Error {
+  constructor(readonly code: RestoreRequestCode) {
+    super(`RESTORE_REQUEST_REJECTED: ${code}`);
+    this.name = 'RestoreRequestError';
+  }
+}
+
+/** collab_maintenance_requested_total 的 result label 映射——**label 值是冻结值，禁静默改名**
+ *  （外部 dashboards/alerts 按 label 匹配；改名=告警静默）。
+ *  既有六码逐字保留基码 `78d0c532` 的实际拼写：`idempotency-key-mismatch` / `in-flight` 是显式连字符
+ *  （两处裸字面量），`project_not_found` / `canvas_doc_missing` / `maintenance_active` /
+ *  `failed_resume_required` 是 `out.code.toLowerCase()` 的下划线形态（同一表达式产出）。
+ *  本批新码（无历史消费者）统一连字符形态（对齐 idempotency-key-mismatch 族）。 */
+const REQUEST_RESULT_LABELS: Readonly<Record<string, string>> = {
+  // —— 既有六码（冻结，禁改）——
+  IDEMPOTENCY_KEY_MISMATCH: 'idempotency-key-mismatch',
+  IN_FLIGHT_EXECUTIONS: 'in-flight',
+  PROJECT_NOT_FOUND: 'project_not_found',
+  CANVAS_DOC_MISSING: 'canvas_doc_missing',
+  MAINTENANCE_ACTIVE: 'maintenance_active',
+  FAILED_RESUME_REQUIRED: 'failed_resume_required',
+  // —— Y6 T6 新码（统一连字符）——
+  IDEMPOTENCY_PAYLOAD_MISMATCH: 'idempotency-payload-mismatch',
+  RESTORE_POINT_INVALID: 'restore-point-invalid',
+  RESTORE_GENERATION_STALE: 'restore-generation-stale',
+  RESTORE_POINT_FUTURE: 'restore-point-future',
+  RESTORE_POINT_UNAVAILABLE: 'restore-point-unavailable',
+  RESTORE_SNAPSHOT_CORRUPT: 'restore-snapshot-corrupt',
+  RESTORE_SCHEMA_MISMATCH: 'restore-schema-mismatch',
+};
+
+/** result label 解析（导出供 label 冻结测试消费——见 collab-maintenance-restore-request.int.spec ⑭）。 */
+export function requestResultLabel(code: string): string {
+  return REQUEST_RESULT_LABELS[code] ?? code.toLowerCase();   // 兜底：未来新码未登记时保底可见
+}
+
+/** 恢复请求坐标（api 层字符串形态→服务层 bigint 形态；语法校验在 request() 入口）。 */
+export interface RestoreRequestCoords { generation: number; snapshotRev: bigint; confirmGeneration: number }
+
+/** 幂等对账请求面（reconcileIdempotency 第二参——三路共用同一形状）。 */
+interface IdempotencyExpectation {
+  projectId: string;
+  kind: 'maintenance' | 'restore';
+  restore?: RestoreRequestCoords;
+}
+
+/** request() 事务返回值形状（reconcileIdempotency 命中为 ok:true+stage；新建行为 ok:true+generation）。 */
+type TxRequestOutcome =
+  | { ok: true; maintenanceId: string; stage: MaintenanceStage }
+  | { ok: true; maintenanceId: string; generation: number }
+  | Extract<MaintenanceRequestOutcome, { ok: false }>;
 
 export type MaintenanceRunResult =
   | { result: 'completed'; generation: number }
@@ -199,21 +256,84 @@ export class CollabMaintenanceService {
 
   // ═══ REQUESTED（行级关闸——同一 PG 事务）═══
 
+  /** 幂等对账（spec §0.4-3 三路共用）：同项目且 kind 与四坐标全同=返回在档 op；同项目任一不同=
+   *  `IDEMPOTENCY_PAYLOAD_MISMATCH`；异项目=`IDEMPOTENCY_KEY_MISMATCH`（**响应不含对方 maintenanceId**）。 */
+  private reconcileIdempotency(
+    existing: { projectId: string; maintenanceId: string; stage: MaintenanceStage; kind: string; restoreGeneration: number | null; restoreSnapshotRev: bigint | null; restoreConfirmGeneration: number | null },
+    opts: IdempotencyExpectation,
+  ): { ok: true; maintenanceId: string; stage: MaintenanceStage } | { ok: false; code: 'IDEMPOTENCY_KEY_MISMATCH' | 'IDEMPOTENCY_PAYLOAD_MISMATCH' } {
+    if (existing.projectId !== opts.projectId) return { ok: false, code: 'IDEMPOTENCY_KEY_MISMATCH' };   // 异项目：不带对方 maintenanceId
+    const same =
+      existing.kind === opts.kind &&
+      (opts.restore == null
+        // 四坐标全比（spec §0.4-3）：T2 的 CHECK 只强制 restore⇒四全非空，不拦 maintenance 带残留坐标——
+        // 只比 restoreGeneration 会把「kind=maintenance 但有 restoreSnapshotRev/Confirm 残留」的损坏行
+        // 误判成同载荷回放。
+        ? existing.restoreGeneration == null && existing.restoreSnapshotRev == null && existing.restoreConfirmGeneration == null
+        : existing.restoreGeneration === opts.restore.generation &&
+          existing.restoreSnapshotRev === opts.restore.snapshotRev &&
+          existing.restoreConfirmGeneration === opts.restore.confirmGeneration);
+    if (!same) return { ok: false, code: 'IDEMPOTENCY_PAYLOAD_MISMATCH' };
+    return { ok: true, maintenanceId: existing.maintenanceId, stage: existing.stage };
+  }
+
+  /** 闸事务内的恢复点五校验（spec §3.3.1 #1-#5——**在 UPDATE 成功之后、create 之前**）。
+   *  任一不过抛 typed error 让外层事务回滚（**禁 return {ok:false}**——会提交孤儿闸）。
+   *  返回校验 #3 点读到的快照行 `stateSeq`（restoreStateSeq 抄它；请求体不传）。
+   *  A5 的 `FOR SHARE` 归 T7——本任务用 plain 读。 */
+  private async validateRestorePointInTx(
+    tx: Prisma.TransactionClient,
+    projectId: string,
+    gatedGeneration: number,
+    restore: RestoreRequestCoords,
+  ): Promise<{ stateSeq: bigint }> {
+    void tx;   // A5 的 FOR SHARE 归 T7（届时改 readSnapshotRowForShare(tx, …)）；本任务 plain 读
+    // #1 确认代=锁内 CanvasDoc.generation（rebalance 后重发=stale）
+    if (restore.confirmGeneration !== gatedGeneration) throw new RestoreRequestError('RESTORE_GENERATION_STALE');
+    // #2 快照代不得晚于当前代
+    if (restore.generation > gatedGeneration) throw new RestoreRequestError('RESTORE_POINT_FUTURE');
+    // #3 PK 点读快照行（缺行=404，不折空——恢复硬契约）
+    const snapshot = await this.repo.readSnapshotRow(projectId, restore.generation, restore.snapshotRev);
+    if (snapshot == null) throw new RestoreRequestError('RESTORE_POINT_UNAVAILABLE');
+    // #4 字节自证（请求事务内校验过的字节与重建时读的一致——快照行零 UPDATE）
+    if (createHash('sha256').update(snapshot.state).digest('hex') !== snapshot.stateHash) throw new RestoreRequestError('RESTORE_SNAPSHOT_CORRUPT');
+    // #5 快照行自己的 schemaVersion（核 CanvasDoc 行=核当前代码版本，旧快照会被静默放行）
+    if (snapshot.schemaVersion !== CANVAS_DOC_SCHEMA_VERSION) throw new RestoreRequestError('RESTORE_SCHEMA_MISMATCH');
+    return { stateSeq: snapshot.stateSeq };
+  }
+
   async request(opts: {
     projectId: string; idempotencyKey: string; requestedBy: string; source: 'rest' | 'cli' | 'vacuum';
     /** 「无在飞执行」前置（v5.4⑲ 切代前置——vacuum 委托档传入：in-flight 在场=拒，不进状态机）。 */
     requireNoInFlight?: boolean;
     leaseOwner?: string;
+    /** Y6 T6（spec §3.3.1）：恢复坐标——存在即 kind='restore'。`snapshotRev` 在本层是 bigint
+     *  （API 层字符串→控制器解析；语法校验见下）。 */
+    restore?: RestoreRequestCoords;
   }): Promise<MaintenanceRequestOutcome> {
+    // —— 入口语法校验（spec §3.3.1 收口 3）：**进事务前**，非法直返不开闸、零新行 ——
+    if (opts.restore != null) {
+      const { generation, snapshotRev, confirmGeneration } = opts.restore;
+      const valid =
+        Number.isSafeInteger(generation) && generation >= 0 &&
+        Number.isSafeInteger(confirmGeneration) && confirmGeneration >= 0 &&
+        typeof snapshotRev === 'bigint' && snapshotRev >= 0n;
+      if (!valid) {
+        collabMaintenanceRequestedTotal.inc({ source: opts.source, result: 'restore-point-invalid' });
+        return { ok: false, code: 'RESTORE_POINT_INVALID' };
+      }
+    }
     const idem = await this.prisma.maintenanceOperation.findUnique({ where: { idempotencyKey: opts.idempotencyKey } });
     if (idem) {
-      // 幂等键回放：同 key 同项目=返回在档 op；同 key 异项目=误用拒
-      if (idem.projectId === opts.projectId) {
-        collabMaintenanceRequestedTotal.inc({ source: opts.source, result: 'idempotent-replay' });
-        return { ok: true, maintenanceId: idem.maintenanceId, stage: idem.stage };
+      // 幂等键回放（§0.4-3 ①事务外 findUnique=已提交重放快路径）：同项目且 kind 与四坐标全同=返回在档
+      // op；同项目任一不同=IDEMPOTENCY_PAYLOAD_MISMATCH；异项目=IDEMPOTENCY_KEY_MISMATCH。
+      const reconciled = this.reconcileIdempotency(idem, { projectId: opts.projectId, kind: opts.restore ? 'restore' : 'maintenance', restore: opts.restore });
+      if (!reconciled.ok) {
+        collabMaintenanceRequestedTotal.inc({ source: opts.source, result: requestResultLabel(reconciled.code) });
+        return reconciled;
       }
-      collabMaintenanceRequestedTotal.inc({ source: opts.source, result: 'idempotency-key-mismatch' });
-      return { ok: false, code: 'IDEMPOTENCY_KEY_MISMATCH' };
+      collabMaintenanceRequestedTotal.inc({ source: opts.source, result: 'idempotent-replay' });
+      return reconciled;
     }
     if (opts.requireNoInFlight) {
       const n = await countInFlight(this.prisma, opts.projectId);
@@ -223,65 +343,96 @@ export class CollabMaintenanceService {
       }
     }
     const maintenanceId = `mt-${randomUUID()}`;
-    const out = await this.prisma.$transaction(async (tx) => {
-      // C4-b（R15 fence 接线）：维护请求=项目维写——首句 lockProject（advisory·锁序①——appendBatch
-      // 同键 doc 序）→fenceProject（DELETING 抛 ProjectErasingError→MAINTENANCE 不可开新窗；ErasureContext
-      // 内豁免）。锁序②位先于 CanvasDoc 行（gate UPDATE）。
-      await lockProject(tx, opts.projectId);
-      await fenceProject(tx, opts.projectId);
-      // —— 行级关闸（先关入口）：UPDATE 拿 CanvasDoc 行锁，IS NULL 守卫=并发第二维护/与受理 FOR SHARE 互斥 ——
-      const gated = await tx.$queryRaw<{ generation: number; pgSeq: bigint; schemaVersion: number | null }[]>`
-        UPDATE "CanvasDoc" SET "maintenanceId" = ${maintenanceId}::text, "updatedAt" = now()
-        WHERE "projectId" = ${opts.projectId}::text AND "maintenanceId" IS NULL
-        RETURNING generation, "pgSeq", "schemaVersion"`;
-      if (gated.length === 0) {
-        const head = await readCanvasDocHead(tx, opts.projectId);
-        if (head.status === 'missing') return { ok: false as const, code: 'CANVAS_DOC_MISSING' as const };
-        const prevId = head.row.maintenanceId!;
-        const prevOp = await tx.maintenanceOperation.findUnique({ where: { maintenanceId: prevId } });
-        if (prevOp != null && prevOp.stage === 'FAILED') {
-          // Y1c T27 收口 I-1（双员收敛）：FAILED 恢复出口——pre-SWITCHING FAILED=新 op 接管
-          //（旧行 status=SUPERSEDED+闸换新 id，同事务原子——单点修 REST/CLI/vacuum 三路；修前
-          // PROJECT_NOT_FOUND 误报=项目受理永久 503 唯手工 SQL）；post-SWITCHING FAILED=拒+准确指引
-          //（resume roll-forward——禁新行跳过 VERIFYING）。
-          if (head.row.generation >= prevOp.targetGeneration) {
-            return { ok: false as const, code: 'FAILED_RESUME_REQUIRED' as const, maintenanceId: prevId };
+    // 六列写入（spec §3.3.3）：kind 恒写；四坐标仅 restore 档（校验通过后才有 stateSeq——签名强制两者同现）；
+    // restoreStateSeq 由闸内点读抄列。restoreTargetHash 两处都不写（REBUILDING 末才落）。
+    const restoreIdentity = (restore: RestoreRequestCoords, stateSeq: bigint): Partial<Prisma.MaintenanceOperationUncheckedCreateInput> => ({
+      restoreGeneration: restore.generation,
+      restoreSnapshotRev: restore.snapshotRev,
+      restoreStateSeq: stateSeq,
+      restoreConfirmGeneration: restore.confirmGeneration,
+    });
+    let out: TxRequestOutcome;
+    try {
+      out = await this.prisma.$transaction(async (tx) => {
+        // C4-b（R15 fence 接线）：维护请求=项目维写——首句 lockProject（advisory·锁序①——appendBatch
+        // 同键 doc 序）→fenceProject（DELETING 抛 ProjectErasingError→MAINTENANCE 不可开新窗；ErasureContext
+        // 内豁免）。锁序②位先于 CanvasDoc 行（gate UPDATE）。
+        await lockProject(tx, opts.projectId);
+        await fenceProject(tx, opts.projectId);
+        // —— 行级关闸（先关入口）：UPDATE 拿 CanvasDoc 行锁，IS NULL 守卫=并发第二维护/与受理 FOR SHARE 互斥 ——
+        const gated = await tx.$queryRaw<{ generation: number; pgSeq: bigint; schemaVersion: number | null }[]>`
+          UPDATE "CanvasDoc" SET "maintenanceId" = ${maintenanceId}::text, "updatedAt" = now()
+          WHERE "projectId" = ${opts.projectId}::text AND "maintenanceId" IS NULL
+          RETURNING generation, "pgSeq", "schemaVersion"`;
+        if (gated.length === 0) {
+          const head = await readCanvasDocHead(tx, opts.projectId);
+          if (head.status === 'missing') return { ok: false as const, code: 'CANVAS_DOC_MISSING' as const };
+          const prevId = head.row.maintenanceId!;
+          const prevOp = await tx.maintenanceOperation.findUnique({ where: { maintenanceId: prevId } });
+          // 幂等对账（§0.4-3 ②0 行分支）：闸上已有那条 op 且 idempotencyKey 相同=同键对账；
+          // 键不同才走 FAILED 接管/在档拒（prevOp 的键未必等于本次请求的键）。
+          if (prevOp != null && prevOp.idempotencyKey === opts.idempotencyKey) {
+            return this.reconcileIdempotency(prevOp, { projectId: opts.projectId, kind: opts.restore ? 'restore' : 'maintenance', restore: opts.restore });
           }
-          await tx.maintenanceOperation.update({ where: { maintenanceId: prevId }, data: { status: 'SUPERSEDED' } });   // stage 恒 FAILED（11 值转移表冻结——终态无出边；SUPERSEDED=被接管标记，status 自由域）
-          await tx.canvasDoc.updateMany({ where: { projectId: opts.projectId, maintenanceId: prevId }, data: { maintenanceId, updatedAt: new Date() } });
-          await tx.maintenanceOperation.create({ data: {
-            maintenanceId, projectId: opts.projectId, stage: 'REQUESTED', status: 'ACTIVE', attempt: 0,
-            sourceGeneration: head.row.generation, targetGeneration: head.row.generation + 1,
-            schemaVersion: head.row.schemaVersion ?? CANVAS_DOC_SCHEMA_VERSION, cutoffPgSeq: head.row.pgSeq,
-            idempotencyKey: opts.idempotencyKey, leaseOwner: opts.leaseOwner ?? null,
-          } });
-          await audit(tx, opts.projectId, maintenanceId, opts.requestedBy, {
-            stage: 'REQUESTED', source: opts.source, takeoverOf: prevId,
-            sourceGeneration: head.row.generation, targetGeneration: head.row.generation + 1,
-            cutoffPgSeq: String(head.row.pgSeq), note: 'FAILED 接管（I-1 收口——旧行 SUPERSEDED）',
-          });
-          return { ok: true as const, maintenanceId, generation: head.row.generation };
+          if (prevOp != null && prevOp.stage === 'FAILED') {
+            // Y1c T27 收口 I-1（双员收敛）：FAILED 恢复出口——pre-SWITCHING FAILED=新 op 接管
+            //（旧行 status=SUPERSEDED+闸换新 id，同事务原子——单点修 REST/CLI/vacuum 三路；修前
+            // PROJECT_NOT_FOUND 误报=项目受理永久 503 唯手工 SQL）；post-SWITCHING FAILED=拒+准确指引
+            //（resume roll-forward——禁新行跳过 VERIFYING）。
+            if (head.row.generation >= prevOp.targetGeneration) {
+              return { ok: false as const, code: 'FAILED_RESUME_REQUIRED' as const, maintenanceId: prevId };
+            }
+            // 恢复档 FAILED 接管同样要重做五校验（锁内真值=head.row.generation——与常规档同语义）
+            const takeover = opts.restore ? { restore: opts.restore, ...(await this.validateRestorePointInTx(tx, opts.projectId, head.row.generation, opts.restore)) } : null;
+            await tx.maintenanceOperation.update({ where: { maintenanceId: prevId }, data: { status: 'SUPERSEDED' } });   // stage 恒 FAILED（11 值转移表冻结——终态无出边；SUPERSEDED=被接管标记，status 自由域）
+            await tx.canvasDoc.updateMany({ where: { projectId: opts.projectId, maintenanceId: prevId }, data: { maintenanceId, updatedAt: new Date() } });
+            await tx.maintenanceOperation.create({ data: {
+              maintenanceId, projectId: opts.projectId, stage: 'REQUESTED', status: 'ACTIVE', attempt: 0,
+              sourceGeneration: head.row.generation, targetGeneration: head.row.generation + 1,
+              schemaVersion: head.row.schemaVersion ?? CANVAS_DOC_SCHEMA_VERSION, cutoffPgSeq: head.row.pgSeq,
+              idempotencyKey: opts.idempotencyKey, leaseOwner: opts.leaseOwner ?? null,
+              kind: opts.restore ? 'restore' : 'maintenance', ...(takeover ? restoreIdentity(takeover.restore, takeover.stateSeq) : {}),
+            } });
+            await audit(tx, opts.projectId, maintenanceId, opts.requestedBy, {
+              stage: 'REQUESTED', source: opts.source, takeoverOf: prevId,
+              sourceGeneration: head.row.generation, targetGeneration: head.row.generation + 1,
+              cutoffPgSeq: String(head.row.pgSeq), note: 'FAILED 接管（I-1 收口——旧行 SUPERSEDED）',
+            });
+            return { ok: true as const, maintenanceId, generation: head.row.generation };
+          }
+          if (prevOp == null) return { ok: false as const, code: 'PROJECT_NOT_FOUND' as const };   // 孤儿闸（maintenanceId 指向不存在 op——数据损坏态保守拒；处置=人工核对）
+          if (['COMPLETED', 'ABORTED'].includes(prevOp.stage)) return { ok: false as const, code: 'MAINTENANCE_ACTIVE' as const, maintenanceId: prevId };   // 终态行+闸在=终态清闸事务被绕过的损坏态——按关闸在拒
+          return { ok: false as const, code: 'MAINTENANCE_ACTIVE' as const, maintenanceId: prevOp.maintenanceId };
         }
-        if (prevOp == null) return { ok: false as const, code: 'PROJECT_NOT_FOUND' as const };   // 孤儿闸（maintenanceId 指向不存在 op——数据损坏态保守拒；处置=人工核对）
-        if (['COMPLETED', 'ABORTED'].includes(prevOp.stage)) return { ok: false as const, code: 'MAINTENANCE_ACTIVE' as const, maintenanceId: prevId };   // 终态行+闸在=终态清闸事务被绕过的损坏态——按关闸在拒
-        return { ok: false as const, code: 'MAINTENANCE_ACTIVE' as const, maintenanceId: prevOp.maintenanceId };
+        const { generation, pgSeq, schemaVersion } = gated[0]!;
+        // —— 闸已写上：恢复点五校验（spec §3.3.1 #1-#5）——任一不过抛错回滚，闸一并回滚 ——
+        const checked = opts.restore ? { restore: opts.restore, ...(await this.validateRestorePointInTx(tx, opts.projectId, generation, opts.restore)) } : null;
+        await tx.maintenanceOperation.create({ data: {
+          maintenanceId, projectId: opts.projectId, stage: 'REQUESTED', status: 'ACTIVE', attempt: 0,
+          sourceGeneration: generation, targetGeneration: generation + 1,
+          schemaVersion: schemaVersion ?? CANVAS_DOC_SCHEMA_VERSION, cutoffPgSeq: pgSeq,
+          idempotencyKey: opts.idempotencyKey, leaseOwner: opts.leaseOwner ?? null,
+          kind: opts.restore ? 'restore' : 'maintenance', ...(checked ? restoreIdentity(checked.restore, checked.stateSeq) : {}),
+        } });
+        await audit(tx, opts.projectId, maintenanceId, opts.requestedBy, {
+          stage: 'REQUESTED', source: opts.source, sourceGeneration: generation,
+          targetGeneration: generation + 1, cutoffPgSeq: String(pgSeq),
+          note: '归档=SWITCHING 前 pg_dump --table 四表（CanvasDoc/CanvasDocUpdate/CanvasDocSnapshot/MaintenanceOperation）+PITR 兜底（T27 spec M-2 软化口径——运维面操作说明随审计）',
+        });
+        return { ok: true as const, maintenanceId, generation };
+      }, { timeout: 10_000, maxWait: 5_000 });
+    } catch (err) {
+      if (err instanceof RestoreRequestError) {
+        // 恢复校验失败：事务已回滚（闸一并回滚）——映射为 outcome code
+        collabMaintenanceRequestedTotal.inc({ source: opts.source, result: requestResultLabel(err.code) });
+        return { ok: false, code: err.code };
       }
-      const { generation, pgSeq, schemaVersion } = gated[0]!;
-      await tx.maintenanceOperation.create({ data: {
-        maintenanceId, projectId: opts.projectId, stage: 'REQUESTED', status: 'ACTIVE', attempt: 0,
-        sourceGeneration: generation, targetGeneration: generation + 1,
-        schemaVersion: schemaVersion ?? CANVAS_DOC_SCHEMA_VERSION, cutoffPgSeq: pgSeq,
-        idempotencyKey: opts.idempotencyKey, leaseOwner: opts.leaseOwner ?? null,
-      } });
-      await audit(tx, opts.projectId, maintenanceId, opts.requestedBy, {
-        stage: 'REQUESTED', source: opts.source, sourceGeneration: generation,
-        targetGeneration: generation + 1, cutoffPgSeq: String(pgSeq),
-        note: '归档=SWITCHING 前 pg_dump --table 四表（CanvasDoc/CanvasDocUpdate/CanvasDocSnapshot/MaintenanceOperation）+PITR 兜底（T27 spec M-2 软化口径——运维面操作说明随审计）',
-      });
-      return { ok: true as const, maintenanceId, generation };
-    }, { timeout: 10_000, maxWait: 5_000 });
-    collabMaintenanceRequestedTotal.inc({ source: opts.source, result: out.ok ? 'ok' : out.code.toLowerCase() });
-    return out.ok ? { ok: true, maintenanceId: out.maintenanceId, stage: 'REQUESTED' } : out;
+      throw err;   // 其余错误照原样抛（现行为不变）
+    }
+    collabMaintenanceRequestedTotal.inc({ source: opts.source, result: out.ok ? 'ok' : requestResultLabel(out.code) });
+    return out.ok
+      ? { ok: true, maintenanceId: out.maintenanceId, stage: 'stage' in out ? out.stage : 'REQUESTED' }
+      : out;
   }
 
   // ═══ stage 推进原语（CAS——幂等续跑）═══

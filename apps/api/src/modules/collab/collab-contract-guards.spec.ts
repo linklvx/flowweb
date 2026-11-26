@@ -38,6 +38,14 @@ describe('Y0a-1 冻结契约扫描', () => {
   //（skip-prune 判据：readAt.stateSeq≠pin.stateSeq=pin 过期窗 prune 竞态——非 CanvasDoc 态列写者，
   // 正向形态锚见下 it）。
   const C2_CANARY_VERIFY = 'collab-canary-verify.worker.ts';
+  // Y6 T6 登记：恢复请求面——stateSeq token=快照行内容水位（readSnapshotRow 点读列抄进
+  // MaintenanceOperation.restoreStateSeq 人读列，spec §3.3.3）——非 CanvasDoc 态列写者、
+  // 非增量尾装载拼装（正向形态锚见下 it）。
+  const Y6_RESTORE_REQUEST = 'collab-maintenance.service.ts';
+  // Y6 T3 登记（pre-existing——T3 落 collab-compact-gate.ts 时未同批豁免）：stateSeq token=段一出参
+  // 形状字段（CompactFoldHead.stateSeq——readCompactFoldHead 指针快照水位，段二谓词入参）——
+  // 纯函数零 DB、非 CanvasDoc 态列写者（正向形态锚见下 it）。
+  const Y6_COMPACT_GATE = 'collab-compact-gate.ts';
 
   it('契约 1：装载读唯一入口——collab 生产文件（repository 外）不得直查 CanvasDoc+CanvasDocUpdate 拼装载', () => {
     for (const f of prodFiles) {
@@ -65,8 +73,26 @@ describe('Y0a-1 冻结契约扫描', () => {
       if (f.name === Y1C_GENESIS) continue;   // Y1c T7 登记：genesis 建头（形态锚见下 it——仅建行字面）
       if (f.name === C2_CANARY_CAPTURE) continue;   // C2-2a 登记：canary 坐标读面（形态锚见下 it）
       if (f.name === C2_CANARY_VERIFY) continue;   // C2-2b 登记：canary verify 坐标读面（形态锚见下 it）
+      if (f.name === Y6_RESTORE_REQUEST) continue;   // Y6 T6 登记：恢复请求面快照行水位抄列（形态锚见下 it）
+      if (f.name === Y6_COMPACT_GATE) continue;   // Y6 T3 登记：段一出参形状字段（形态锚见下 it）
       expect(f.src, f.name).not.toMatch(/stateSeq/);
     }
+  });
+  it('契约 10 Y6 T3 正向锚：collab-compact-gate.ts 的 stateSeq token=段一出参形状字段——纯函数零 DB、零 CanvasDoc 态列写', () => {
+    const f = prodFiles.find((f) => f.name === Y6_COMPACT_GATE)!;
+    expect(f.src).toMatch(/stateSeq: bigint;/);                                  // 形状字段声明在位
+    expect(f.src).not.toMatch(/prisma|\$queryRaw|\$executeRaw|canvasDoc\.|canvasDocUpdate\./);   // 纯函数零 DB
+  });
+  it('契约 10 Y6 T6 正向锚：collab-maintenance.service.ts 的 stateSeq token=快照行内容水位点读抄列（restoreStateSeq）——零 CanvasDoc 态列写、快照读经 repo.readSnapshotRow 单源', () => {
+    const f = prodFiles.find((f) => f.name === Y6_RESTORE_REQUEST)!;
+    // 点读取列在位（readSnapshotRow 单源——禁第二装载实现/禁直读 canvasDocSnapshot 拼装）
+    expect(f.src).toMatch(/this\.repo\.readSnapshotRow\(/);
+    expect(f.src).not.toMatch(/canvasDocSnapshot\./);
+    // 抄列形态在位：快照行 stateSeq → MaintenanceOperation.restoreStateSeq（人读记录列）
+    expect(f.src).toMatch(/return \{ stateSeq: snapshot\.stateSeq \}/);
+    expect(f.src).toMatch(/restoreStateSeq: stateSeq/);
+    // 非 CanvasDoc 态列写者：gate UPDATE 语句体不触碰 stateSeq（水位列唯一写者=compact 事务不动摇）
+    expect(f.src).not.toMatch(/UPDATE "CanvasDoc"[\s\S]{0,200}stateSeq/);
   });
   it('契约 10 C2-2b 正向锚：collab-canary-verify.worker.ts 的 stateSeq token=pin 坐标读面（选择 SQL 随读列+readAt 水位锚定）——零 CanvasDoc 态列写、零装载拼装（readAt 单源消费）', () => {
     const f = prodFiles.find((f) => f.name === C2_CANARY_VERIFY)!;
