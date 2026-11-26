@@ -246,7 +246,7 @@ export function decideCompactFoldBytes(pendingBytes: number, baseBytes: number, 
 
 - [ ] **Step 1: 写失败测试（纯函数值域 + 用例 1-4）**
 
-①`pendingRows=31∧age<10min∧bytes 不足` → `{need:'bytes'}`；`=32` → `{go:true,reason:'rows'}`；②`decideCompactFoldBytes(130*1024, 0, p)` → below；`131072` → go；`baseBytes=8MiB` 且 `minFoldRatio=0.02` 时 `ppm=20000`，`floor((base*ppm+999999)/1000000)=167773`（禁止 `Math.ceil(base*ratio)`）→ `167772` below、`167773` go；③`pendingRows=1∧age=600000` → `{go:true,reason:'age'}`；`599999` → `{need:'bytes'}`；④`lastAt=now-59900` → `{go:false,reason:'interval'}`（**即使 rows 达标**）；`lastAt=undefined` → 不返回 interval（未播种不生效）。
+①`pendingRows=31∧age<10min∧bytes 不足` → `{need:'bytes'}`；`=32` → `{go:true,reason:'rows'}`；②`decideCompactFoldBytes(131071, 0, p)` → below；`131072` → go；`baseBytes=8MiB` 且 `minFoldRatio=0.02` 时 `ppm=20000`，`floor((base*ppm+999999)/1000000)=167773`（禁止 `Math.ceil(base*ratio)`）→ `167772` below、`167773` go；③`pendingRows=1∧age=600000` → `{go:true,reason:'age'}`；`599999` → `{need:'bytes'}`；④`lastAt=now-59900` → `{go:false,reason:'interval'}`（**即使 rows 达标**）；`lastAt=undefined` → 不返回 interval（未播种不生效）。
 
 - [ ] **Step 2: 跑测试确认失败**
 
