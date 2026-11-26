@@ -330,10 +330,15 @@ export class CollabMaintenanceService {
   }
 
   private async persistError(maintenanceId: string, stage: MaintenanceStage, error: string): Promise<void> {
-    await this.prisma.maintenanceOperation.updateMany({
-      where: { maintenanceId, stage: { in: ['REQUESTED', 'FREEZING', 'DRAINING', 'DRAINED', 'EXPORTING', 'REBUILDING', 'SWITCHING', 'VERIFYING'] } },
-      data: { stage: 'FAILED', status: 'FAILED', error: `${stage}: ${error}`.slice(0, 500), attempt: { increment: 1 } },
-    }).catch(() => {});
+    const op = await this.prisma.maintenanceOperation.findUnique({ where: { maintenanceId }, select: { projectId: true } });
+    if (!op) throw new Error(`PERSIST_ERROR_NO_OP: ${maintenanceId}（调用方不得报告「已 FAILED」）`);
+    await this.prisma.$transaction(async (tx) => {
+      await lockProject(tx, op.projectId);
+      await tx.maintenanceOperation.updateMany({
+        where: { maintenanceId, stage: { in: ['REQUESTED', 'FREEZING', 'DRAINING', 'DRAINED', 'EXPORTING', 'REBUILDING', 'SWITCHING', 'VERIFYING'] } },
+        data: { stage: 'FAILED', status: 'FAILED', error: `${stage}: ${error}`.slice(0, 500), attempt: { increment: 1 } },
+      });
+    });
   }
 
   // ═══ 段动作 ═══
@@ -692,7 +697,10 @@ export class CollabMaintenanceService {
     const live = await readCanvasDocHead(this.prisma, op.projectId);
     if (live.status === 'found' && live.row.generation >= op.targetGeneration) {
       // 已过 SWITCHING 提交点：roll-forward——FAILED→VERIFYING（转移表外操作面动作：spec「resume=重开 attempt」）
-      await this.prisma.maintenanceOperation.update({ where: { maintenanceId }, data: { stage: 'VERIFYING', status: 'ACTIVE', attempt: { increment: 1 }, error: null } });
+      await this.prisma.$transaction(async (tx) => {
+        await lockProject(tx, op.projectId);
+        await tx.maintenanceOperation.update({ where: { maintenanceId }, data: { stage: 'VERIFYING', status: 'ACTIVE', attempt: { increment: 1 }, error: null } });
+      });
       return { ok: true };
     }
     return { ok: false, code: 'NEW_OPERATION_REQUIRED' };
