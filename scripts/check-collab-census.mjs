@@ -1179,6 +1179,15 @@ if (isMain()) {
     'apps/api/src/modules/collab/collab-compact.poller.ts': {   // Y1c T11：worker compact 轮询周期键（COMPACT_POLL_INTERVAL_MS——COMPACT_INTERVAL_MS 同族豁免形态：值经 dotenv 先行在位、Number()||默认缺省档、消费面=worker 轮询周期非部署档位）
       COMPACT_POLL_INTERVAL_MS: 1,
     },
+    'apps/api/src/modules/collab/collab-compact.config.ts': {   // Y6 T1：compact env 读面单点（函数内惰性读——七个 COLLAB_COMPACT_* 键各一次；默认值落读面/越界钳制不拒启；COMPACT_INTERVAL_MS 不在此文件——persistence 既有条目单点）
+      COLLAB_COMPACT_POLL_INTERVAL_MS: 1,
+      COLLAB_COMPACT_MIN_ROWS: 1,
+      COLLAB_COMPACT_MIN_BYTES: 1,
+      COLLAB_COMPACT_MIN_FOLD_RATIO: 1,
+      COLLAB_COMPACT_MAX_INTERVAL_MS: 1,
+      COLLAB_COMPACT_SNAPSHOT_KEEP: 1,
+      COLLAB_COMPACT_SNAPSHOT_OLD_GENERATIONS: 1,
+    },
     'apps/api/src/modules/collab/retention.sweeper.poller.ts': {   // C1-1（生产就绪收尾批）：worker retention sweeper 轮询周期键（RETENTION_SWEEP_INTERVAL_MS——COMPACT_POLL_INTERVAL_MS 同族豁免形态：值经 dotenv 先行在位、Number()||默认缺省档、消费面=worker 轮询周期非部署档位）
       RETENTION_SWEEP_INTERVAL_MS: 1,
     },

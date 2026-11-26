@@ -900,6 +900,13 @@ Y0b-3 准入与版本（含 heap 闸+防放大三防线+Origin 403+空闲保活�
 - COLLAB_AUTH_INFLIGHT_MAX
 - COLLAB_BIND_ADDR
 - COLLAB_BYTES_RATE_PER_CONN
+- COLLAB_COMPACT_MAX_INTERVAL_MS
+- COLLAB_COMPACT_MIN_BYTES
+- COLLAB_COMPACT_MIN_FOLD_RATIO
+- COLLAB_COMPACT_MIN_ROWS
+- COLLAB_COMPACT_POLL_INTERVAL_MS
+- COLLAB_COMPACT_SNAPSHOT_KEEP
+- COLLAB_COMPACT_SNAPSHOT_OLD_GENERATIONS
 - COLLAB_CONN_MAX_LIFETIME_MS
 - COLLAB_DEBOUNCE
 - COLLAB_ERASURE_REFRESH_MS
@@ -985,6 +992,8 @@ Y0b-3 准入与版本（含 heap 闸+防放大三防线+Origin 403+空闲保活�
 <!-- Y0c T36 键同步（71→73）：API_BIND_ADDR+RATE_LIMIT_IP_WHITELIST 进 envSchema（Y0c spec Z14①③：API_BIND_ADDR=API 绑定面分叉键〔main.ts listen 使用点默认 127.0.0.1，生产 ecosystem api env 块注入——COLLAB_BIND_ADDR/P25 同族，禁入服务器 .env〕；RATE_LIMIT_IP_WHITELIST=限流 IP 白名单形态校验〔默认 '127.0.0.1,::1' 唯一落使用点 ipWhitelist()，与删手写 XFF 解析同 commit——防半修〕；两键 zod 均不写 default——防双源 P3） -->
 
 <!-- Y1a+Y1b T5 键同步（73→76）：MEDIA_X_ACCEL_PREFIX+SAFE_FETCH_HOST_ALLOWLIST+SAFE_FETCH_MAX_CONTENT_LENGTH 进 envSchema（media 读 ACL/content 两态批：X-Accel 生产档开关〔设值即 nginx internal location 承载字节，未设=API 直流 S3〕+SafeRemoteFetch SSRF 原语配置〔allowlist 逗号分隔 host 后缀/流式限长字节——默认值落使用点 media/safe-remote-fetch.service〕；三键 zod 均不写 default——防双源 P3） -->
+
+<!-- Y6 T1 键同步（86→93）：七个 COLLAB_COMPACT_* 进 envSchema（Y6 snapshot-restore 批 compact 门限族：折叠四键 COLLAB_COMPACT_MIN_ROWS/MIN_BYTES/MIN_FOLD_RATIO/MAX_INTERVAL_MS+轮询周期 COLLAB_COMPACT_POLL_INTERVAL_MS〔原 COMPACT_POLL_INTERVAL_MS 裸读改名收口〕+快照保留 K/N COLLAB_COMPACT_SNAPSHOT_KEEP/SNAPSHOT_OLD_GENERATIONS；默认值唯一落 collab-compact.config.ts 读面，zod 均不写 default——防双源 P3） -->
 
 <!-- y0b0:metric-names -->
 ```yaml

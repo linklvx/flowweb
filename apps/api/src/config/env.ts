@@ -167,6 +167,16 @@ export const envSchema = z.object({
   COLLAB_ERASURE_REFRESH_MS: z.preprocess(blankToUnset, z.coerce.number().int().positive().optional()),   // TD-33/C1b T14：registry refresh 周期（缺省 10s/上限 60s）
   COLLAB_TIMEOUT: z.preprocess(blankToUnset, z.coerce.number().int().positive().optional()),
   COMPACT_INTERVAL_MS: z.preprocess(blankToUnset, z.coerce.number().int().positive().optional()),
+  // Y6 T1：compact 七键（默认值唯一落 collab-compact.config.ts 读面——zod 只验形态不写 default，
+  // 防双源 P3）。折叠门限四键 + 轮询周期（原 COMPACT_POLL_INTERVAL_MS 裸读改名收口）+ 快照保留 K/N
+  // （K/N 越界=读取时钳制不拒启——运维旋钮非契约，spec §3.2）。
+  COLLAB_COMPACT_MIN_ROWS: z.preprocess(blankToUnset, z.coerce.number().int().positive().optional()),
+  COLLAB_COMPACT_MIN_BYTES: z.preprocess(blankToUnset, z.coerce.number().int().positive().optional()),
+  COLLAB_COMPACT_MIN_FOLD_RATIO: z.preprocess(blankToUnset, z.coerce.number().positive().max(1).optional()),
+  COLLAB_COMPACT_MAX_INTERVAL_MS: z.preprocess(blankToUnset, z.coerce.number().int().positive().optional()),
+  COLLAB_COMPACT_POLL_INTERVAL_MS: z.preprocess(blankToUnset, z.coerce.number().int().positive().optional()),
+  COLLAB_COMPACT_SNAPSHOT_KEEP: z.preprocess(blankToUnset, z.coerce.number().int().positive().optional()),
+  COLLAB_COMPACT_SNAPSHOT_OLD_GENERATIONS: z.preprocess(blankToUnset, z.coerce.number().int().positive().optional()),
   // C1-1（生产就绪收尾批）：retention sweeper worker 轮询周期——zod 只验形态不写 default（默认值落
   // 使用点 retention.sweeper.poller RETENTION_SWEEP_INTERVAL_MS=60_000——防双源 P3 同款；COMPACT_POLL_
   // INTERVAL_MS 同族：stuck/过期面分钟级收敛即达，非部署档位）。
