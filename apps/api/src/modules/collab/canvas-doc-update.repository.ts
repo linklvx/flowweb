@@ -7,6 +7,7 @@ import { createCanvasDoc, hasPendingStructs } from './canvas-doc.factory';
 import { projectDocName } from './doc-name.util';
 import { fenceProject, lockProject } from './project-lock';
 import { readOpsGateCompact, checkOpsGateCompactForShare, type OpsGateCompactReject } from './collab-ops-gate.service';
+import type { CompactFoldHead } from './collab-compact-gate';   // Y6 T4：段一出参形状（T3 纯函数入参单源）
 import { compactGateSkipTotal } from './collab-ops-gate.metrics';
 import { deletionBarrierAppendRejectedTotal } from './deletion-barrier.metrics';   // 卡② K7：ACTIVE 窗拒绝计数（:271 唯一拒绝点）
 import { PrismaService } from '../../prisma/prisma.service';
@@ -505,6 +506,79 @@ export class CanvasDocUpdateRepository {
       where: { projectId },
       select: { generation: true, pgSeq: true, mediaBindingSeq: true, bindingsDirty: true },
     });
+  }
+
+  // ══════ Y6 T4（spec §3.1/§3.3.1 A5）：repository 三读面——compact 两段式 stats + 快照行点读 ══════
+
+  /** Y6 T4（spec §3.1 段一原文）：一条 SQL 同时取「指针快照水位/字节」与「该水位之上的行数与最老行龄」
+   *  ——不读任何 update 字节。null=无 CanvasDoc 行（CROSS JOIN 空 h 得零行——调用方静默跳过、不计
+   *  stats-error，Ruling 13）。
+   *  `baseBytes` 按 currentSnapshotRev **点读**（b 子查询），与 `stateSeq`（u 谓词用）各取各的——
+   *  禁把两者写成同一个 aboveSeq 参数（v3 缺陷：换代后指针 rev=0/stateSeq=maxSeq，baseBytes 恒 0，
+   *  字节门退化为 MIN_BYTES 固定值）。
+   *  `EXTRACT(EPOCH …)` 是 check-raw-sql-time 规则③明文豁免形态。*/
+  async readCompactFoldHead(projectId: string): Promise<CompactFoldHead | null> {
+    return this.prisma.$transaction(async (tx) => {
+      const rows = await tx.$queryRaw<CompactFoldHead[]>`
+        WITH h AS (
+          SELECT generation, "currentSnapshotRev", "maintenanceId"
+          FROM "CanvasDoc" WHERE "projectId" = ${projectId}::text
+        ), b AS (
+          SELECT COALESCE(s."stateSeq", 0)::bigint AS "stateSeq",
+                 COALESCE(octet_length(s.state), 0)::bigint AS "baseBytes"
+          FROM h LEFT JOIN "CanvasDocSnapshot" s
+            ON s."projectId" = ${projectId}::text AND s.generation = h.generation
+           AND s."snapshotRev" = h."currentSnapshotRev"
+        ), u AS (
+          SELECT count(*)::int AS "pendingRows",
+                 COALESCE(EXTRACT(EPOCH FROM (now() - MIN("createdAt"))) * 1000, 0)::float8 AS "oldestPendingAgeMs"
+          FROM "CanvasDocUpdate"
+          WHERE "projectId" = ${projectId}::text AND generation = (SELECT generation FROM h)
+            AND seq > (SELECT "stateSeq" FROM b)
+        )
+        SELECT h.generation, b."stateSeq", b."baseBytes", u."pendingRows", u."oldestPendingAgeMs", h."maintenanceId"
+        FROM u CROSS JOIN b CROSS JOIN h`;
+      const row = rows[0];
+      if (!row) return null;
+      return { ...row, stateSeq: BigInt(row.stateSeq), baseBytes: Number(row.baseBytes) };
+    }, { timeout: 2_000, maxWait: 2_000 });
+  }
+
+  /** Y6 T4（spec §3.1 段二原文）：SUM(octet_length)——只在段一返回 need 时调用；复用段一读到的
+   *  aboveSeq（调用方传），**不重读快照行**（避免两次读之间指针变化导致字节口径分裂）。 */
+  async readCompactFoldBytes(projectId: string, generation: number, aboveSeq: bigint): Promise<number> {
+    const r = await this.prisma.$transaction(
+      (tx) => tx.$queryRaw<{ bytes: bigint }[]>`
+        SELECT COALESCE(SUM(octet_length(update)), 0)::bigint AS bytes FROM "CanvasDocUpdate"
+        WHERE "projectId" = ${projectId}::text AND generation = ${generation}::int AND seq > ${aboveSeq}::bigint`,
+      { timeout: 2_000, maxWait: 2_000 },
+    );
+    return Number(r[0]?.bytes ?? 0n);
+  }
+
+  /** Y6 T4（spec §3.3.2 原文）：快照行 PK 点读——恢复侧硬契约（缺行=null 由调用方 404，不折空）。
+   *  REBUILDING 的 kind='restore' 只消费本面 + count（禁 loadForHydration/readConsistent/readAt）。 */
+  async readSnapshotRow(projectId: string, generation: number, snapshotRev: bigint): Promise<{ state: Buffer; stateSeq: bigint; stateHash: string; schemaVersion: number } | null> {
+    const row = await this.prisma.canvasDocSnapshot.findUnique({
+      where: { projectId_generation_snapshotRev: { projectId, generation, snapshotRev } },
+      select: { state: true, stateSeq: true, stateHash: true, schemaVersion: true },
+    });
+    return row ?? null;   // 缺行=null（调用方 404），不做兜底
+  }
+
+  /** Y6 T4（spec §3.3.1 A5 原文）：校验 #3 的点读必须 **FOR SHARE**——剪枝的 DELETE 会等这把锁
+   *  （请求先提交 ⇒ 剪枝随后见 NOT EXISTS 为假并保留该行；剪枝先提交 ⇒ 请求见缺行抛 404）。
+   *  **调用方必须已在事务内；本方法不开启事务**（自开事务的锁在返回前释放=没锁）。锁只活在调用方
+   *  事务里（毫秒级：一次 PK 点读 + SHA-256 + op INSERT）。 */
+  async readSnapshotRowForShare(tx: Prisma.TransactionClient, projectId: string, generation: number, snapshotRev: bigint): Promise<{ state: Buffer; stateSeq: bigint; stateHash: string; schemaVersion: number } | null> {
+    const rows = await tx.$queryRaw<{ state: Buffer; stateHash: string; schemaVersion: number; stateSeq: bigint }[]>`
+      SELECT state, "stateHash", "schemaVersion", "stateSeq"
+      FROM "CanvasDocSnapshot"
+      WHERE "projectId" = ${projectId}::text AND generation = ${generation}::int AND "snapshotRev" = ${snapshotRev}::bigint
+      FOR SHARE`;
+    const row = rows[0];
+    if (!row) return null;
+    return { state: row.state, stateHash: row.stateHash, schemaVersion: row.schemaVersion, stateSeq: BigInt(row.stateSeq) };
   }
 
   private static readonly PAGE_ROWS = 500;
