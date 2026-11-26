@@ -990,6 +990,12 @@ model MaintenanceOperation {
   cutoffPgSeq      BigInt
   drainedAt        DateTime?        @db.Timestamptz(3)
   error            String?
+  kind                      String  @default("maintenance")
+  restoreGeneration         Int?
+  restoreSnapshotRev        BigInt?
+  restoreStateSeq           BigInt?
+  restoreConfirmGeneration  Int?
+  restoreTargetHash         String? @db.Char(64)
   idempotencyKey   String           @unique
   leaseOwner       String?
   createdAt        DateTime         @default(now()) @db.Timestamptz(3)

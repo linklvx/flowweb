@@ -472,6 +472,54 @@
         }
       },
       {
+        "key": "MaintenanceOperation.kind",
+        "def": {
+          "is_nullable": "NO",
+          "data_type": "text",
+          "column_default": "'maintenance'::text"
+        }
+      },
+      {
+        "key": "MaintenanceOperation.restoreConfirmGeneration",
+        "def": {
+          "is_nullable": "YES",
+          "data_type": "integer",
+          "column_default": null
+        }
+      },
+      {
+        "key": "MaintenanceOperation.restoreGeneration",
+        "def": {
+          "is_nullable": "YES",
+          "data_type": "integer",
+          "column_default": null
+        }
+      },
+      {
+        "key": "MaintenanceOperation.restoreSnapshotRev",
+        "def": {
+          "is_nullable": "YES",
+          "data_type": "bigint",
+          "column_default": null
+        }
+      },
+      {
+        "key": "MaintenanceOperation.restoreStateSeq",
+        "def": {
+          "is_nullable": "YES",
+          "data_type": "bigint",
+          "column_default": null
+        }
+      },
+      {
+        "key": "MaintenanceOperation.restoreTargetHash",
+        "def": {
+          "is_nullable": "YES",
+          "data_type": "character",
+          "column_default": null
+        }
+      },
+      {
         "key": "Media.bindCommandId",
         "def": {
           "is_nullable": "YES",
@@ -575,6 +623,34 @@
         "def": {
           "contype": "f",
           "def": "FOREIGN KEY (\"projectId\") REFERENCES \"CanvasProject\"(id) ON UPDATE CASCADE ON DELETE CASCADE"
+        }
+      },
+      {
+        "key": "maintenance_operation_kind_check",
+        "def": {
+          "contype": "c",
+          "def": "CHECK ((kind = ANY (ARRAY['maintenance'::text, 'restore'::text])))"
+        }
+      },
+      {
+        "key": "maintenance_operation_restore_confirm_positive_check",
+        "def": {
+          "contype": "c",
+          "def": "CHECK (((\"restoreConfirmGeneration\" IS NULL) OR (\"restoreConfirmGeneration\" >= 0)))"
+        }
+      },
+      {
+        "key": "maintenance_operation_restore_coords_check",
+        "def": {
+          "contype": "c",
+          "def": "CHECK (((kind = 'restore'::text) = ((\"restoreGeneration\" IS NOT NULL) AND (\"restoreSnapshotRev\" IS NOT NULL) AND (\"restoreStateSeq\" IS NOT NULL) AND (\"restoreConfirmGeneration\" IS NOT NULL))))"
+        }
+      },
+      {
+        "key": "maintenance_operation_restore_target_hash_check",
+        "def": {
+          "contype": "c",
+          "def": "CHECK (((kind = 'restore'::text) OR (\"restoreTargetHash\" IS NULL)))"
         }
       }
     ],
