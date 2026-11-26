@@ -1,4 +1,4 @@
-# Y6 快照与恢复能力（世代化维护）Implementation Plan（v2）
+# Y6 快照与恢复能力（世代化维护）Implementation Plan（v3）
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
@@ -8,11 +8,13 @@
 
 **Tech Stack:** NestJS 11 + Prisma 5.22 + PostgreSQL 16、yjs 13.6.32、vitest（unit + int 三池）、prom-client、Raw SQL（`$queryRaw`/`$executeRaw`）。
 
-**Spec:** `docs/superpowers/specs/2026-11-26-y6-snapshot-restore-design.md`（**v7**——唯一有效规则=正文 §0；本 plan 全部引用 §0 条号与 §3.x 小节，冲突以 spec v7 为准）。
+**Spec:** `docs/superpowers/specs/2026-11-26-y6-snapshot-restore-design.md`（**v8**——唯一有效规则=正文 §0，含 §0.4 第六轮对齐。本 plan 与 §0.4 冲突时以 §0.4 为准）。
 
 **基线:** master `bfb9c8d9`。file:line 均为该提交实测。
 
 > **v2 改定（第六轮评审——六处接缝落点修正，spec §0 不变）：** ①T6/T7 幂等对账三路定死（0 行分支为**同项目并发主路径**、P2002 为兜底；新增 `IDEMPOTENCY_KEY_MISMATCH` 档与跨项目用例 45⑤）；②T4 `readSnapshotRowForShare` 签名改为**显式传调用方 tx**（内部禁 `$transaction`；`restoreStateSeq` 从锁内点读抄列，请求体不传）；③T8 A2 落点扩为 `run()` 外层 catch 四档规则（`restoreTargetHash` 独立事务在换代前抛错同属 A2 要修的洞）；④T9 用例 40 断言改 EXPORTING 活态审计 1 次 + VERIFYING 1 次（§3.3.6 EXPORTING 零改动）；⑤T1 接口定死 `readCompactFoldParams` 不含 `minIntervalMs`（`COMPACT_INTERVAL_MS` 沿用 persistence 既有常量 import，config 只读 census ㉒ 七键、不重读环境变量）；⑥T18/T19 GC 壳与 `yjs_snapshot_bytes_per_live_node` 发点迁入 **`repo.compact()` 成功返回前**（api/worker 两侧对称，§0.2-④；`compact()` 返回类型不改）。另新增 Ruling 9-13 五条防垫片裁定与「明确不动」清单。
+
+> **v3 改定（对齐 spec v8 §0.4 第六轮——四处验收改写+三处一致性；本 plan 与 §0.4 冲突时以 §0.4 为准）：** ①字节门改百万分比整数除法：`ppm=round(ratio*1e6)`、`floor((base*ppm+999999)/1e6)`——8MiB 阈值 **167773**，禁浮点 ceil（§0.4-1）；②旧代保留窗=`current-N ≤ generation < current`、当代只走 top-K（缺 `< current` 会把当代收成一份、K 失效）（§0.4-2）；③幂等三路=事务外 findUnique 快路径 / 同项目 0 行分支 / P2002 兜底——跨项目同键走快路径与 P2002 两档（`IDEMPOTENCY_KEY_MISMATCH` 不带对方 `maintenanceId`），0 行分支的 `projectId` 守卫留代码、**不拆 `lockProject` 造集成场景**（§0.4-3）；④A2 单写路径——外层 catch 按**库内**代数+库内 stage 分档（不用循环变量），`buildRestorePayload` 与 hash 事务**不包局部 catch**、`detail.reason` 固定 `restore-rebuild-failed`（§0.4-4）。三处一致性：用例 40=REBUILDING 0 次/EXPORTING 1 次/VERIFYING 1 次（§0.4-6）；GC 壳+活节点 histogram 发点=`repo.compact()` 成功返回前、`collab_restore_total`/`collab_restore_duration_seconds` 在 `run()` 的 restore 三终态返回点各记一次（§0.4-5）；非帧脏行被收成 DELETED、用例 35⑧按 §0.4-7 反向断言。
 
 ---
 
@@ -28,7 +30,7 @@
 - **A5**：请求事务里校验 #3 的 PK 点读必须 `FOR SHARE`，**方法签名显式传调用方 tx**（内部禁 `$transaction`——自开事务锁在返回前释放，等于没锁）。
 - **A6**：恢复控制器的 resume 只接「代数已前进的 FAILED」；同键重放不论终态返回原 op、不换代。
 - **幂等对账三路（v2 定死）**：`request()` 开头 `lockProject` ⇒ 同项目并发请求被锁串行、后到者走 **UPDATE 0 行分支**（非 P2002）。三处落点缺一不可：①事务外 `findUnique`=快路径；②**0 行分支**发现闸内 `maintenanceId` 对应行的 `idempotencyKey`===本次键 ⇒ 先比 `projectId`（不同=`IDEMPOTENCY_KEY_MISMATCH`，**绝不返回那一行**）、同项目再比 `kind` 与四坐标（全同=返回该 op；任一不同=`IDEMPOTENCY_PAYLOAD_MISMATCH`）；③`create` 撞 P2002=唯一约束兜底（跨锁窗极端档），重读后规则与 ② 相同，重读不到行才是 `PROJECT_NOT_FOUND`。**同项目并发的对账主路径是 ② 不是 ③**。
-- **A2 落点（v2 扩面）**：`restoreTargetHash`+审计行写在**换代之前的独立事务**——这段抛错会掉进 `run()` 外层 catch（persistError FAILED、不清 frozen）= A2 要修的同一个洞。外层 catch 按 `op.kind==='restore' ∧ 锁外读 `CanvasDoc.generation < targetGeneration` 分档：非 SWITCHING → `advance(ABORTED)` + `frozen.delete` + detail 用已抛出的原因；SWITCHING 且代数未前进 → 持锁 FAILED（转移表禁 SWITCHING→ABORTED）；代数已 ≥ target → 仍 FAILED 只许 resume；`kind='maintenance'` 保持今天的 FAILED。
+- **A2 落点（对齐 spec §0.4-4）**：`restoreTargetHash` 写在换代之前的独立事务。这段抛错掉进 `run()` 外层 catch。外层 catch 是未预期抛错的**唯一** ABORTED 写路径（不在 `buildRestorePayload` 外再包一层 catch）。分档读**库内**事实：`readCanvasDocHead` 的代数 + `readStage` 的 stage。`kind='restore'` 且代数 `< target` 且库内 stage ≠ `SWITCHING` → `advance(ABORTED)` + `frozen.delete`，`detail.reason='restore-rebuild-failed'`（原始 message 进日志）。库内 `SWITCHING` 且代数未前进 → 持锁 FAILED。代数已 ≥ target → FAILED，`frozen` 保留。`kind='maintenance'` 保持今天的 FAILED。`vacuumReplace` 的非 drift 抛错仍由 `switchingStage` 收成 `switch-tx-rolled-back`，走现有 `!sw.ok` 分支，不进外层 catch。
 - **恢复读面**：`kind='restore'` 的 REBUILDING **只** `readSnapshotRow` + `repo.count`；**禁调** `loadForHydration`/`readConsistent`/`readAt`。VERIFYING 仍用 `loadForHydration`。**EXPORTING 零改动**（§3.3.6——仍无条件 `loadForHydration` 活态审计，不参与通过判定；不为其加 kind 分叉）。
 - **门限最小间隔不重读环境变量（v2 定死）**：`COMPACT_INTERVAL_MS` 只在 `collab-persistence.service.ts:27` 读一次（census ㉒ 在档）；api 与 poller **import 该常量**传给 `decideCompactFoldHead`；`collab-compact.config.ts` 只读 census ㉒ 的七个 `COLLAB_` 键、各一次。
 - **新指标发点=repo.compact() 内部（v2 定死）**：GC 壳候选与 `yjs_snapshot_bytes_per_live_node` 在 `compact()` **成功返回前**发（`tombstoneBytes`/`snapshotBytes`/`temp.getMap('nodes').size` 都在该函数内）；worker poller 直调 `repo.compact` ⇒ api/worker 自然对称（§0.2-④）。**不改 `compact()` 返回类型**、失败档不发、persistence 只接门限不接这两项。
@@ -36,6 +38,7 @@
 - **门限失败方向**：段一/段二任一失败=本轮不折 + `stats-error` + **不写 `lastCompactAt`**；纯函数不返回 `stats-error`，返回 `need`。
 - **新 env 键必须 `COLLAB_` 前缀**（`collab-env-single-source.spec.ts:53` 正则）；默认值一律落使用点、zod 不写 `.default`。
 - **本批不碰（v2 明确不动清单）**：协作协议、客户端、`docName` 语义、`CanaryPin` 协议、`readAt`/`loadForHydrationAt` 的签名和正文、compact 发布事务语义、`compact()` 四档 reason **与返回类型**、九段状态机与转移表、`NodeLifecycle`/`DeliveryFence` 表结构、`CollabMaintenanceController` 及其 guard、资金域「先 `lockBalance`」锁序、`derivePayloadForResume` 正文、EXPORTING 段动作。**不为存量行写回填**（迁移零 `UPDATE`）；**不把 `lockProject` 塞进资金事务**；**恢复不做另一套存储或另一套权限**（个人/团队同走 `perm.resolve`）。
+- **明确留在本批之外（v3）**：进程内 keyset 游标、进程内 `frozen`——重启从头扫，多实例归 Y7（正确性在 SQL 谓词与事务上，不在游标上）。恢复重建的 CPU 与现有 vacuum 同一条路径——8MiB 耗时用 spec §6 P7 探针实测；**超过 500ms 的处置=合并 `vacuumEquivalent` 里的两次 `JSON.stringify`，不加 worker 线程**。
 - **TypeScript strict**；api 单测 `pnpm --filter @flowweb/api test`（单文件 `-- <path>`）；int 必走 `-c vitest.int.config.ts`（默认池 exclude 点名不跑）。
 
 ---
@@ -49,7 +52,7 @@
 5. **对齐的事务边界**——对齐在 `vacuumReplace.inTx` 内，抛错必须整笔回滚（代数不动），不许出现「已换代未对齐」的窗口（用例 35④）。
 6. **恢复不装载**——REBUILDING spy `loadForHydration` 必须零调用（用例 40）；改回「先装载再分叉」即红。**EXPORTING 的活态审计调用不在禁止面**（§3.3.6 零改动——它不参与通过判定）。
 7. **幂等对账走对路径**——用例 45③④ 必须真实打到 **UPDATE 0 行分支**（同项目并发主路径）；P2002 档是兜底，不得为凑 P2002 拆锁。跨项目同键（45⑤）必须 `IDEMPOTENCY_KEY_MISMATCH` 且响应不含对方 `maintenanceId`。
-8. **提交点前的失败一个洞**——`restoreTargetHash` 独立事务抛错与 `vacuumReplace`/`buildRestorePayload` 抛错都必须落 ABORTED+解冻（A2 全落点=外层 catch 四档规则，`switch-tx-rolled-back` 收口面不含它）。
+8. **提交点前的失败一个洞**——`vacuumReplace` 非 drift 抛错由 `switchingStage` 收成 `switch-tx-rolled-back`；`buildRestorePayload` 与 `restoreTargetHash` 独立事务的抛错进外层 catch，落 `ABORTED`+解冻（§0.4-4，一条写路径）。
 
 ---
 
@@ -92,7 +95,7 @@ scripts/verify-manifest.mjs                                  ← T21 点名新�
 | T3↔T14 | `collab_compact_gate_total{result}` 值集 | T3 建 counter（7 值）；T14 发事件 | 一致——`need` 不计数 |
 | T4↔T6/T9 | `readSnapshotRow` vs `readSnapshotRowForShare` | T4 产两个方法（plain 供 T9/REBUILDING，FOR SHARE 供 T6 关闸事务） | 一致——两方法同表同列，仅锁面不同 |
 | T6↔T7 | 校验 #3 的锁面 + 幂等对账路径 | T6 先用 plain 读+0 行分支对账（可工作但有剪枝竞态）；T7 换 `readSnapshotRowForShare` 并落用例 45 | **有意分两步**——见 Ruling 2。幂等对账在两任务都是 **0 行分支主路径**（P2002 兜底），用例 45③④⑤ 归 T7 |
-| T8↔T9/T11 | `run()` 外层 catch 的分档 | T8 改 catch 四档（restore 未提交→ABORTED；SWITCHING 损坏→FAILED）；T9 落 `restore-rebuild-failed` 局部 catch（detail 用已抛出原因）；T11 落入口代数判据 | 一致——`restoreTargetHash` 独立事务抛错归 **T8 外层 catch** 兜住（`restore-rebuild-failed` detail 泛称「已抛出的原因」），T9 局部 catch 只是提前归档不落库侧写 |
+| T8↔T9/T11 | `run()` 外层 catch 的分档 | T8 改 catch（库内代数 + 库内 stage）；T9 **不**再写局部 ABORTED catch；T11 落入口代数判据 | 一致——`buildRestorePayload` 与 `restoreTargetHash` 事务的抛错都归 T8 外层 catch（§0.4-4） |
 | T9↔T10 | `expectedNodes` 传递 | T9 产（`buildRestorePayload` 返回）；T10 消费（`switchingStage` 第四参 → `inTx`） | 一致——T9 Interfaces 已扩 `BuildRebuildPayload` 返回联合 |
 | T10↔T11 | 对齐 vs 义务消费 | 两者都依赖「新代投影第一刻即正确」，但改的是不同表（前写 `NodeLifecycle`/`DeliveryFence`，后读 `isCurrent`） | 一致——T10 先落地让 T11 的判定有真值可读 |
 | T13↔T11 | 义务执行器 vs `run()` | 无共享符号；T13 只改 sweeper + team-credit | 一致 |
@@ -108,7 +111,7 @@ scripts/verify-manifest.mjs                                  ← T21 点名新�
 
 - **Ruling 1：A1 先于一切 FAILED 断言。** `persistError` 修好前，用例 22①/41② 会以「返回值对、库行错」的形式假绿。T5 必须第一个派发（T1/T2/T3/T4 是它的前置基建，可与它同批但要先提交）。
 - **Ruling 2：A5 分两步落（T6 用 plain 读、T7 升 FOR SHARE）。** 让用例 45 在 T6 之后**真实红**（剪枝能删掉目标行）、T7 之后真绿。若把 `FOR SHARE` 直接塞进 T6，用例 45 从诞生即绿，失去 RED 锚。
-- **Ruling 3：A2 的用例 42 分两次落。** T8 落两腿（`repo.vacuumReplace` 抛错 → `switch-tx-rolled-back`；`buildRestorePayload` 抛错 → `restore-rebuild-failed`）；T10 追加第三腿（对齐桩抛错 → 同样 `switch-tx-rolled-back` + 回滚断言）。理由：对齐函数 T10 才存在。
+- **Ruling 3：A2 的用例 42 分两次落。** T8 落三档（`repo.vacuumReplace` 抛错 → `switch-tx-rolled-back`；`buildRestorePayload` 与 `restoreTargetHash` 事务抛错 → 外层 catch → `restore-rebuild-failed`——两档同收口面）；T10 追加对齐桩档（对齐在 `vacuumReplace.inTx` 内抛错 → 同样 `switch-tx-rolled-back` + 回滚断言）。理由：对齐函数 T10 才存在。
 - **Ruling 4：T6 的「六项校验」在事务内抛错，不用 `return {ok:false}`。** 现码 0 行分支的 `return {ok:false}` 安全（闸未写）；restore 校验在闸写之后，返回即提交孤儿闸。typed error 由外层 catch 映射为 `MaintenanceRequestOutcome` 新 code。
 - **Ruling 5：T12 的控制器的 resume 复用现成 `maintenance.resume()`**，不新增 service 方法。`resume()` 内部的 `update` 在 T5 已持锁；控制器只加路由与鉴权。
 - **Ruling 6：T14 的 `maybeCompact` 改动会超 persistence 的 1247 锚。** 同批把锚抬到实测值 + 注释说明（`check-collab-module-size.mjs` 的锚语义=防倒退，抬锚须在 `.test.mjs` 同批改并写理由）。
@@ -116,7 +119,7 @@ scripts/verify-manifest.mjs                                  ← T21 点名新�
 - **Ruling 8：T6/T9 的恢复分支不进 `derivePayloadForResume`。** 该函数只在 `SWITCHING` 分支消费（`:605`），且 `generation>=target` 时返回空 payload 已是正确行为——**零改动**。
 - **Ruling 9（v2）：清扫器禁止在持有 `lockProject` 时调 `drainRefundObligations`。** 资金事务锁序=`lockBalance → NodeLifecycle FOR UPDATE`；恢复事务=`lockProject → 生命周期行`。清扫器若先拿项目锁再进资金事务，与「正在退款、同时等生命周期行」的事务可成环。`executeExecFinalize` 的当前行判定用**一把短事务**（lockProject → 读 `NodeLifecycle` 当前行 → 提交），提交**之后**再调 `collectExecFinalize`/`drainRefundObligations`。ACTIVE 档只跳 `collectExecFinalize`（A3 判定仍在资金事务内兜底）。
 - **Ruling 10（v2）：`appendEventInTx` 的代=事务内读到的 `CanvasDoc.generation`。** 墓碑事务已持有 `lockProject`、与恢复换代事务互斥 ⇒ 事务内读到的代就是提交代。**禁在事务外先读代再传参**。
-- **Ruling 11（v2）：非帧节点不进期望集、对齐函数不写类型过滤。** 收集器只给帧节点写 `NODE_CREATED` ⇒ 「`NodeLifecycle` 里只有帧节点」是不变量；`needDeleted` 把「当前 ACTIVE ∧ 不在期望集」收成 DELETED 在该前提下正确。用例 35⑧守这条：当前行若是**非帧**节点，恢复不翻它（守不变量的测试，不是第二套过滤实现）。
+- **Ruling 11（对齐 spec §0.4-7）：非帧节点不进期望集，对齐函数不写类型过滤，脏行不保留。** `NodeLifecycle` 没有 type 列。`needDeleted` = 当前 `ACTIVE` 且不在期望集。手工插入的非帧 `nodeId` 当前行会被收成 `DELETED`。用例 35⑧断言该行变为 `DELETED`，且 `frameNodeIdsOf` 不含该 id。禁止为脏行加第二套过滤。
 - **Ruling 12（v2）：用例 46① 禁止只看 HTTP 200。** `resume` 端点返回后 `run()` 是 `void` 异步——测试必须**等库里 `stage` 进入终态**（COMPLETED/FAILED）再断言 VERIFYING 被跑完。
 - **Ruling 13（v2）：`readCompactFoldHead` 无 `CanvasDoc` 行返回 `null`，调用方静默跳过、不计 `stats-error`。** 段一 SQL 用 `CROSS JOIN`——空的 `h` 得零行返回 null，行为正确；测试锁住这条。
 
@@ -241,7 +244,7 @@ export function decideCompactFoldBytes(pendingBytes: number, baseBytes: number, 
 
 - [ ] **Step 1: 写失败测试（纯函数值域 + 用例 1-4）**
 
-①`pendingRows=31∧age<10min∧bytes 不足` → `{need:'bytes'}`；`=32` → `{go:true,reason:'rows'}`；②`decideCompactFoldBytes(130*1024, 0, p)` → below；`131072` → go；`baseBytes=8MiB` 时 `Math.ceil(8MiB*0.02)=167772 > 160KiB` → 160KiB 以下 below、`167772` go；③`pendingRows=1∧age=600000` → `{go:true,reason:'age'}`；`599999` → `{need:'bytes'}`；④`lastAt=now-59900` → `{go:false,reason:'interval'}`（**即使 rows 达标**）；`lastAt=undefined` → 不返回 interval（未播种不生效）。
+①`pendingRows=31∧age<10min∧bytes 不足` → `{need:'bytes'}`；`=32` → `{go:true,reason:'rows'}`；②`decideCompactFoldBytes(130*1024, 0, p)` → below；`131072` → go；`baseBytes=8MiB` 且 `minFoldRatio=0.02` 时 `ppm=20000`，`floor((base*ppm+999999)/1000000)=167773`（禁止 `Math.ceil(base*ratio)`）→ `167772` below、`167773` go；③`pendingRows=1∧age=600000` → `{go:true,reason:'age'}`；`599999` → `{need:'bytes'}`；④`lastAt=now-59900` → `{go:false,reason:'interval'}`（**即使 rows 达标**）；`lastAt=undefined` → 不返回 interval（未播种不生效）。
 
 - [ ] **Step 2: 跑测试确认失败**
 
@@ -407,7 +410,7 @@ git commit -m "feat(y6): 恢复请求面六项校验抛错回滚+幂等四项对
 
 - [ ] **Step 1: 写失败测试（用例 45 五档）**
 
-①**请求先提交**：连接 A 开事务（闸已写 + `readSnapshotRowForShare` 已读，未提交）；连接 B 跑 `pruneSnapshots(pid, g, rev)`（应阻塞）→ A 提交 → B 继续 → 断言目标快照行**仍在**、`pruneSnapshots` 返回的删除计数不含它；②**剪枝先提交**：B 先删目标行提交 → A 的请求读到缺行 → `RESTORE_POINT_UNAVAILABLE`、`CanvasDoc.maintenanceId` 回 NULL；③**并发同键同四项（打 0 行分支）**：同项目两个并发 `request()`（可两连接真并发或先提交后重放）→ 后到者走 `UPDATE 0 行` 分支 → 返回**同一** `maintenanceId`（对账），不换代；④**并发同键载荷不同（打 0 行分支）**→ 一方成功、另一方 `IDEMPOTENCY_PAYLOAD_MISMATCH`；⑤**跨项目同键**：项目 X 的 key 在项目 Y 重放 → `IDEMPOTENCY_KEY_MISMATCH`，响应**不含** X 的 `maintenanceId`（防误吞成功语义——0 行分支与 P2002 兜底两路都要测）。
+①**请求先提交**：连接 A 开事务（闸已写 + `readSnapshotRowForShare` 已读，未提交）；连接 B 跑 `pruneSnapshots(pid, g, rev)`（应阻塞）→ A 提交 → B 继续 → 断言目标快照行**仍在**、`pruneSnapshots` 返回的删除计数不含它；②**剪枝先提交**：B 先删目标行提交 → A 的请求读到缺行 → `RESTORE_POINT_UNAVAILABLE`、`CanvasDoc.maintenanceId` 回 NULL；③**并发同键同四项（打 0 行分支）**：同项目两个并发 `request()`（可两连接真并发或先提交后重放）→ 后到者走 `UPDATE 0 行` 分支 → 返回**同一** `maintenanceId`（对账），不换代；④**并发同键载荷不同（打 0 行分支）**→ 一方成功、另一方 `IDEMPOTENCY_PAYLOAD_MISMATCH`；⑤**跨项目同键**：项目 X 的 key 在项目 Y 重放 → `IDEMPOTENCY_KEY_MISMATCH`，响应**不含** X 的 `maintenanceId`。测事务外 `findUnique` 快路径和 `P2002` 兜底。0 行分支里的 `projectId` 守卫留在代码里，不为它拆 `lockProject` 做集成测试（§0.4-3）。
 
 - [ ] **Step 2: 跑测试确认失败**
 
@@ -421,7 +424,7 @@ Expected: FAIL——① 目标行被 B 删掉（plain 读不阻塞剪枝）；�
 - [ ] **Step 4: 跑测试**
 
 Run: `pnpm --filter @flowweb/api test -c vitest.int.config.ts -- src/modules/collab/collab-maintenance-restore-forshare.int.spec.ts`
-Expected: PASS（五档全绿；①的阻塞用 `pg_locks` 或超时前置等待断言；③④ 锁死 0 行分支主路径；⑤ 两路都拒）。
+Expected: PASS（五档全绿；①的阻塞用 `pg_locks` 或超时前置等待断言；③④ 锁死 0 行分支主路径；⑤ 快路径与 P2002 都拒，响应不含对方 `maintenanceId`）。
 
 - [ ] **Step 5: Commit**
 
@@ -437,12 +440,12 @@ git commit -m "fix(y6): A5 关闸事务 FOR SHARE 抗剪枝 + A6 幂等唯一冲
 - Test: `apps/api/src/modules/collab/collab-maintenance-precommit-abort.int.spec.ts`
 
 **Interfaces:**
-- Produces: `switchingStage` 收非 `vacuumRowsDrifted` 抛错 → `{ok:false, reason:'switch-tx-rolled-back'}`；REBUILDING 的 payload 构建包 try/catch → `restore-rebuild-failed`；**`run()` 外层 catch 按 restore 代数判据四档分派**（`restoreTargetHash` 独立事务在换代前抛错 ⇒ 掉进本 catch，同样必须 ABORTED+解冻）。
+- Produces: `switchingStage` 收非 `vacuumRowsDrifted` 抛错 → `{ok:false, reason:'switch-tx-rolled-back'}`；**`run()` 外层 catch 是其余未预期抛错的唯一 ABORTED 写路径**（`buildRestorePayload` 与换代前 `restoreTargetHash` 事务都掉进这里；不另包局部 catch）。分档用库内代数 + 库内 stage（§0.4-4）。
 - Consumes: T2 的 `kind`。
 
 - [ ] **Step 1: 写失败测试（用例 42 两腿 + 外层 catch 档）**
 
-①`repo.vacuumReplace` 抛非 `vacuumRowsDrifted` 的 `Error` → `run()` 返回 `{result:'aborted', detail:'switch-tx-rolled-back'}`、**`frozen` 已清**（用 `isFrozen(pid)` 或 `docConnections` 面断言）、`CanvasDoc.generation` 不变、增量行集不变、无新快照行、`maintenanceId` 已清；②`buildRestorePayload` 抛 DB 异常 → `{result:'aborted', detail:'restore-rebuild-failed'}`、`frozen` 已清、代数不变。③**hash 写腿（外层 catch 档）**：注入 `restoreTargetHash`+审计行写事务抛错 → `{result:'aborted', detail:'restore-rebuild-failed'}`（用已抛出原因）、`frozen` 已清、代数不变、**重新读库 `stage='ABORTED'`**。**A2 前三档都红**（①异常逃出、②③直落 `run()` catch → FAILED 且 `frozen` 未清——干净的库被钉在只读闸上）。
+①`repo.vacuumReplace` 抛非 `vacuumRowsDrifted` 的 `Error` → `run()` 返回 `{result:'aborted', detail:'switch-tx-rolled-back'}`、**`frozen` 已清**（用 `isFrozen(pid)` 或 `docConnections` 面断言）、`CanvasDoc.generation` 不变、增量行集不变、无新快照行、`maintenanceId` 已清；②`buildRestorePayload` 抛 DB 异常 → `{result:'aborted', detail:'restore-rebuild-failed'}`、`frozen` 已清、代数不变。③**hash 写腿（外层 catch 档）**：注入 `restoreTargetHash`+审计行写事务抛错 → `{result:'aborted', detail:'restore-rebuild-failed'}`（detail 固定值、原始 message 进日志）、`frozen` 已清、代数不变、**重新读库 `stage='ABORTED'`**。**A2 前三档都红**（①异常逃出、②③直落 `run()` catch → FAILED 且 `frozen` 未清——干净的库被钉在只读闸上）。
 
 - [ ] **Step 2: 跑测试确认失败**
 
@@ -453,23 +456,24 @@ Expected: FAIL——三档返回 `{result:'failed'}` 且 `frozen` 仍在。
 
 `switchingStage` 的 `.catch` 加分支：非 `vacuumRowsDrifted` → `{aborted:'switch-tx-rolled-back', cause}`；`'aborted' in replaced` 的分档里加 `if (replaced.aborted === 'switch-tx-rolled-back') return { ok: false, reason: 'switch-tx-rolled-back' }`（对齐在 `vacuumReplace.inTx` 内抛错走这条——回滚后代数不变）。
 
-`run()` 的 REBUILDING 分支把 `buildRestorePayload` 调用包 try/catch → `advance(ABORTED, {detail:{reason:'restore-rebuild-failed'}})` + `this.frozen.delete(pid)`。
+`buildRestorePayload` 与 hash 事务**不**包局部 catch。未预期抛错落到下面这一条。
 
-`run()` **外层 catch**（`:634-638`，v2 定稿——不另做第二条写路径）：
+`run()` **外层 catch**（`:634-638`，§0.4-4——唯一 ABORTED 写路径；分档读库，不用循环变量 `stage`）：
 
 ```ts
 catch (err) {
   const msg = (err as Error).message;
   if (op.kind === 'restore') {
     const head = await readCanvasDocHead(this.prisma, pid);
+    const dbStage = (await this.readStage(maintenanceId))?.stage;
     const committed = head.status === 'found' && head.row.generation >= op.targetGeneration;
-    if (!committed && stage !== 'SWITCHING') {
-      // 提交点前（含 restoreTargetHash 独立事务、restore-rebuild 之外的任何抛错）——库已回滚，净退出
+    if (!committed && dbStage !== 'SWITCHING') {
       stage = await this.advance(maintenanceId, 'ABORTED', { detail: { reason: 'restore-rebuild-failed' } });
       this.frozen.delete(pid);
+      this.logger.error(`restore pre-commit abort for ${pid}: ${msg}`);
       return { result: 'aborted', stage, detail: 'restore-rebuild-failed' };
     }
-    // committed ⇒ 已换代：仍 FAILED 只许 resume；SWITCHING 且代数未前进 ⇒ 损坏态：持锁 FAILED，禁走 ABORTED（转移表）
+    // committed ⇒ FAILED 只许 resume；库内 SWITCHING 且代数未前进 ⇒ 持锁 FAILED（转移表禁 SWITCHING→ABORTED）
   }
   await this.persistError(maintenanceId, stage, msg);
   this.logger.error(`maintenance run failed at ${stage} for ${pid}: ${msg}`);
@@ -523,13 +527,13 @@ Expected: FAIL——`buildRestorePayload` 不存在、REBUILDING 仍先装载。
 
 `buildRestorePayload` 按 §3.3.2 原文（`readSnapshotRow` → SHA-256 校验 → `schemaVersion` 校验 → 单次 `applyUpdate` → `rebuildDocFaithful` → `vacuumEquivalent` → `expectedNodes = frameNodeIdsOf(src)` → `updateRowCount: await repo.count(pid)`）。`frameNodeIdsOf` 从 T10 的 `collab-restore-align.service.ts` import——**若 T10 未派则本任务先内联一份并在 T10 改 import**（Ruling 9）。
 
-`run()` 的 REBUILDING 分支：`if (op.kind === 'restore') { payload = await this.buildRestorePayload(...) 包 try/catch(A2) } else { const hydrate = await loadForHydration; …原逻辑 }`——**restore 分支不调 `loadForHydration`**。
+`run()` 的 REBUILDING 分支：`if (op.kind === 'restore') { payload = await this.buildRestorePayload(...) } else { const hydrate = await loadForHydration; …原逻辑 }`——**restore 分支不调 `loadForHydration`**。`buildRestorePayload` 的抛错不在这里接，落到 T8 外层 catch。
 
-REBUILDING 末：`restoreTargetHash` + `RESTORE_TARGET` 审计行写在**换代之前的独立 `lockProject` 事务**（§3.3.3 原文）。**这段抛错的落点=T8 外层 catch 的 restore 未提交档**（ABORTED+解冻）——本任务的局部 try/catch 只包 `buildRestorePayload`，hash 写事务不包（不产生第二条 ABORTED 写路径）。
+REBUILDING 末：`restoreTargetHash` + `RESTORE_TARGET` 审计行写在**换代之前的独立 `lockProject` 事务**（§3.3.3 原文）。这段和 `buildRestorePayload` 的抛错都落到 T8 外层 catch（§0.4-4）。本任务不写局部 catch。
 
 `verifyingStage` 加 `if (op.kind === 'restore')` 分支：空 hash → FAILED；`loadForHydration` → `recordsOfHydration` → 比对；`schemaVersion` 不符 → FAILED。**不读审计行**、**不做对齐**。**EXPORTING 段动作零改动**（§3.3.6——`exportStage` 保持无条件 `loadForHydration`，不为其加 kind 分叉；它只是活态审计，通过条件只看 `restoreTargetHash`）。
 
-`collab-compact.metrics.ts` 加 `collab_restore_total{result}` 与 `collab_restore_duration_seconds`。
+`collab-compact.metrics.ts` 加 `collab_restore_total{result}` 与 `collab_restore_duration_seconds`——**在 `run()` 的 restore 三终态返回点各记一次**（`completed` / `aborted` / `failed`），时长从本次 `run()` 进入算起（§0.4-5）。
 
 - [ ] **Step 4: 跑测试**
 
@@ -562,7 +566,7 @@ export async function alignLifecycleProjectionInTx(tx: Prisma.TransactionClient,
 
 - [ ] **Step 1: 写失败测试（用例 35 七档 + 用例 42 第三腿）**
 
-①**甲被恢复**：快照后删甲 → 恢复 → 甲当前行 `state='ACTIVE'`（新 `lifecycleSeq`）、`DeliveryFence.state='ACTIVE'` 且 `fenceSeq` = 新行值、甲旧行 `isCurrent=false` 仍在；②**乙被拿掉**：快照后新建乙 → 恢复 → 乙当前行 `DELETED`、fence `DELETED`、`LifecycleObligation` 计数不变；③`RefundObligation` 行数不变、已 `DONE` 的义务不改写；④**同事务回滚**：注入抛错桩 → `CanvasDoc.generation` 不变、`CanvasDocUpdate` 行集不变、`CanvasDocSnapshot` 无新行、`maintenanceId` 由后续 ABORTED 清掉；⑤**清扫一轮**：`LifecycleObligationSweeper.tick()` → 新代 `RuntimeEvent` 无甲 `node.deleted`、甲的在飞 `ArtifactProjection` 不 `orphaned`、`RefundObligation` 不新增；⑥**空期望集仍跑**：恢复到无帧节点的画布 → 所有当前 ACTIVE 帧节点收成 `DELETED`（锁死「空集不是跳过」）；⑦`kind='maintenance'` 不跑对齐（维护换代后 `NodeLifecycle` 行数不变）；⑧**非帧节点不进期望集（v2——Ruling 11 不变量锚）**：手工插一条**非帧** nodeId 的当前 `ACTIVE` 行（模拟表内历史脏数据）→ 恢复后该行 `state` 不变、不翻 DELETED（「`NodeLifecycle` 只有帧节点」不变量的守卫测试；**对齐函数本身禁写类型过滤**——期望集只含帧节点已由 `frameNodeIdsOf` 的 `isFrameNodeTypeName` 门保证）；⑨**用例 42 第三腿**：对齐桩抛错时 `run()` 返回 `{result:'aborted', detail:'switch-tx-rolled-back'}` 且 `frozen` 已清（补 T8 之外的对齐档，见 Ruling 3）。
+①**甲被恢复**：快照后删甲 → 恢复 → 甲当前行 `state='ACTIVE'`（新 `lifecycleSeq`）、`DeliveryFence.state='ACTIVE'` 且 `fenceSeq` = 新行值、甲旧行 `isCurrent=false` 仍在；②**乙被拿掉**：快照后新建乙 → 恢复 → 乙当前行 `DELETED`、fence `DELETED`、`LifecycleObligation` 计数不变；③`RefundObligation` 行数不变、已 `DONE` 的义务不改写；④**同事务回滚**：注入抛错桩 → `CanvasDoc.generation` 不变、`CanvasDocUpdate` 行集不变、`CanvasDocSnapshot` 无新行、`maintenanceId` 由后续 ABORTED 清掉；⑤**清扫一轮**：`LifecycleObligationSweeper.tick()` → 新代 `RuntimeEvent` 无甲 `node.deleted`、甲的在飞 `ArtifactProjection` 不 `orphaned`、`RefundObligation` 不新增；⑥**空期望集仍跑**：恢复到无帧节点的画布 → 所有当前 ACTIVE 帧节点收成 `DELETED`（锁死「空集不是跳过」）；⑦`kind='maintenance'` 不跑对齐（维护换代后 `NodeLifecycle` 行数不变）；⑧**非帧脏行被收成 DELETED（spec §0.4-7）**：手工插一条非帧 nodeId 的当前 `ACTIVE` 行 → 恢复后该行 `DELETED`，`frameNodeIdsOf` 不含该 id。对齐函数不加类型过滤；⑨**用例 42 第三腿**：对齐桩抛错时 `run()` 返回 `{result:'aborted', detail:'switch-tx-rolled-back'}` 且 `frozen` 已清（补 T8 之外的对齐档，见 Ruling 3）。
 
 - [ ] **Step 2: 跑测试确认失败**
 
@@ -771,7 +775,7 @@ Expected: FAIL——①② 红（`LIMIT 2` 字面量）、④ 红（无 prune �
 
 - [ ] **Step 3: 落 K/N 与收敛**
 
-`pruneSnapshots`：当代 `LIMIT ${keep}`；旧代两段（`generation >= current-N` 各保 `MAX(rev)`、`< current-N` 整代删）；三条 DELETE 全带 pin 豁免 + restore 目标行 `NOT EXISTS`（§3.2 原文 SQL）；`void currentRev` 保留。
+`pruneSnapshots`：当代 `generation = current AND snapshotRev < MIN(top-K)`。旧代保留窗 `generation < current AND generation >= current - N`，各代留 `MAX(rev)`。更早 `generation < current - N` 整代删。三条 DELETE 全带 pin 豁免 + restore 目标行 `NOT EXISTS`（§0.4-2；保留窗必须写 `< current`，否则当代被收成一份）。`void currentRev` 保留。
 
 `postSwitchActions` 加 `void repo.pruneSnapshots(pid, targetGeneration, 0n).catch(WARN)`（**在换代提交之后**，不放进 `vacuumReplace` 事务）。
 
