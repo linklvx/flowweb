@@ -58,6 +58,8 @@ maybe('Y6 T8 A2：提交点前失败落 ABORTED 并解冻（真 PG——用例 4
       try { Y.applyUpdate(fresh, Y.encodeStateAsUpdate(source)); return fresh; }
       catch (e) { fresh.destroy(); throw e; }
     },
+    // Y6 T9：恢复档等价断言缝（本档编排面不消费——形态占位满足 host 接口）
+    vacuumEquivalent: () => true,
   };
   service.bindHost(host);
 
@@ -161,16 +163,18 @@ maybe('Y6 T8 A2：提交点前失败落 ABORTED 并解冻（真 PG——用例 4
     expect(op.stage, '重新读库').toBe('ABORTED');
   });
 
-  // ═══ ②′ 外层 catch 的 restore 未提交档（brief ②③ 的代偿——真身归 T9）═══
-  it("②′ buildRebuildPayload 注入抛错（kind='restore'，未提交）→ {result:'aborted', detail:'restore-rebuild-failed'}、frozen 已清、代数不变、重新读库 stage='ABORTED'", async () => {
+  // ═══ ②′ 外层 catch 的 restore 未提交档（T9 起真身：buildRestorePayload 内部抛错）═══
+  it("②′ buildRestorePayload 内部抛错（kind='restore'，未提交）→ {result:'aborted', detail:'restore-rebuild-failed'}、frozen 已清、代数不变、重新读库 stage='ABORTED'", async () => {
     const mid = uid('restore-rebuild');
     await seedDoc(0);
     await placeOp(mid, { ...restoreCoords, kind: 'restore', stage: 'REBUILDING', status: 'ACTIVE' });
     await service.freezeForStage(mid);
     expect(service.isFrozen(PID)).toBe(true);
+    // T9 真身注入腿：恢复分支只消费 readSnapshotRow+count（buildRebuildPayload 注入面在恢复档不再被调）
+    vi.spyOn(repo, 'readSnapshotRow').mockRejectedValueOnce(new Error('db-down'));
 
     const run = await service.run(mid, {
-      buildRebuildPayload: async () => { throw new Error('db-down'); },
+      buildRebuildPayload: async () => { throw new Error('must-not-be-called'); },
     });
 
     // 修前：外层 catch 直落 FAILED 且 frozen 未清（库干净却被钉在只读闸——本档必红）
@@ -187,7 +191,9 @@ maybe('Y6 T8 A2：提交点前失败落 ABORTED 并解冻（真 PG——用例 4
   it('④ 已提交后（代数≥target）VERIFYING 抛错仍 {result:"failed"} 且 frozen 保留（重新读库 stage=FAILED、闸持留）', async () => {
     const mid = uid('verify-fail');
     await seedDoc(1);   // 已换代：generation(1) >= targetGeneration(1)
-    await placeOp(mid, { ...restoreCoords, kind: 'restore', stage: 'VERIFYING', status: 'ACTIVE' });
+    // T9：restore 档 VERIFYING 先比维护行列 hash（空=FAILED「restore target hash missing」）——
+    // 本档要覆盖「loadForHydration 抛错」的已提交边界，故先放一个非空 hash 让流程走到装载。
+    await placeOp(mid, { ...restoreCoords, kind: 'restore', stage: 'VERIFYING', status: 'ACTIVE', restoreTargetHash: 'a'.repeat(64) });
     await service.freezeForStage(mid);
     vi.spyOn(repo, 'loadForHydration').mockRejectedValueOnce(new Error('verify-load-boom'));
 

@@ -458,6 +458,8 @@ export class CollabGateway implements OnModuleInit, OnApplicationShutdown {
         switchWalGeneration: (pid, generation) => this.spool.switchGeneration(pid, generation),
         // Y4a T2（spec §0 条 7）rebuildDocFaithful 单源转发：maintenance canonical 重建委托 DR 唯一拷贝器。
         rebuildDocFaithful: (source) => this.docRegistry.rebuildDocFaithful(source),
+        // Y6 T9（spec §3.3.2）：恢复重建等价断言同源转发（gateway.vacuumEquivalent:781 → DR 单源）。
+        vacuumEquivalent: (oldDoc, newDoc) => this.docRegistry.vacuumEquivalent(oldDoc, newDoc),
       });
     }
     this.frameGate = frameGate ?? new CollabFrameGateService(this.docRegistry, this.projectActor);

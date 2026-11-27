@@ -2,7 +2,7 @@
 // Y6 T3（spec §7）：compact 门限判定 + 快照剪枝删除观测面（api=maybeCompact / worker=poller 两侧同发）。
 // 形态照 collab-maintenance.metrics.ts：模块级单例 + prom-client 缺省 registers（=globalRegistry）；
 // 本仓无统一 registerMetric 逻辑（collab-observability-wiring.ts 只挂 gauge collect reader，非注册面）。
-import { Counter } from 'prom-client';
+import { Counter, Histogram } from 'prom-client';
 
 /** 门限判定结果（result=rows|age|bytes|interval|below-threshold|stats-error|maintenance；need 中间态不计数） */
 export const collabCompactGateTotal = new Counter({
@@ -16,4 +16,20 @@ export const collabSnapshotPruneDeletedTotal = new Counter({
   name: 'collab_snapshot_prune_deleted_total',
   help: 'Y6 T15 快照剪枝删除行数（scope=current 当代超 top-K/old-generation 旧代收敛/sweep 全库扫描；pin 豁免与未终态 restore 目标行不计）',
   labelNames: ['scope'] as const,
+});
+
+/** Y6 T9（spec §0.4-5 / §7）：恢复终态计数（result=completed|aborted|failed——**只在
+ *  `kind='restore'` 的 run() 三终态返回点各记一次**；maintenance 档零计数）。 */
+export const collabRestoreTotal = new Counter({
+  name: 'collab_restore_total',
+  help: 'Y6 恢复操作终态结果（result=completed 换代+校验通过/aborted 提交点前净退出/failed 已提交后校验失败只读；仅 kind=restore 计数）',
+  labelNames: ['result'] as const,
+});
+
+/** Y6 T9（spec §0.4-5）：恢复单次 run() 耗时秒（从本次 run() 进入算起——三终态同观测；仅
+ *  kind='restore'，maintenance 档不 observe）。 */
+export const collabRestoreDurationSeconds = new Histogram({
+  name: 'collab_restore_duration_seconds',
+  help: 'Y6 恢复操作单次 run() 耗时秒（从进入 run() 到终态返回；completed/aborted/failed 三档同观测，仅 kind=restore）',
+  buckets: [0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60],
 });

@@ -602,7 +602,7 @@ const ENCODE_WHITELIST = {
   'apps/web/src/stores/canvasCollabRuntime.ts': 2,   // Y5 T14：旧层 buildCacheRecord 编码随旧层退役（3→2）
   'apps/web/src/collab/canvas-local-backup.ts': 1,
   'apps/api/src/modules/collab/collab-recovery-import.service.ts': 4,   // Y4a T5：+1=effectiveDeletions 块预演量法 temp doc 快照编码（measureDeletionFrames——量完即弃；Y1c T25 候选 clone 快照/temp diff/commitDiff 三点不变）
-  'apps/api/src/modules/collab/collab-maintenance.service.ts': 1,   // Y1c T27：维护 REBUILDING canonical 新代快照编码（fresh clientID rebuild payload——§6.6）
+  'apps/api/src/modules/collab/collab-maintenance.service.ts': 2,   // Y1c T27：维护 REBUILDING canonical 新代快照编码（fresh clientID rebuild payload——§6.6）→Y6 T9：+1=buildRestorePayload 恢复重建编码（快照行字节经 rebuildDocFaithful 后 encode——§3.3.2）
   'apps/api/src/modules/collab/collab-project-actor.service.ts': 1,   // Y1c T27 收尾 M-b：replay derive 基线 clone 编码（memo 轮间复用——load 档）
   'apps/api/src/modules/collab/collab-replay-canary.service.ts': 1,   // C2-2a：canary 捕获 canonical hash 编码（冻结临界区活 doc encodeStateAsUpdate——compact stateHash 同口径，快照权威读非装载面）
   'apps/web/src/stores/timelineUndo.ts': 2,   // Y4a T4：撤销闸量法 temp doc 快照编码 ×2（measureChunkFrames+两帧量法/temp doc 两级自检——量法忠实性装置：applyUpdate 之后 temp.clientID=live.clientID；量完即弃非装载非写回）
@@ -916,7 +916,7 @@ if (isMain()) {
       'hocuspocus-server-import': { n: 1, until: '片D' },   // beforeSyncPayload type-only import（零运行时边）
     },
     'apps/api/src/modules/collab/collab-maintenance.service.ts': {
-      applyUpdate: { n: 4, until: '片D' },                  // Y1c T27：EXPORTING/VERIFYING recordsOfHydration+REBUILDING canonical 重建——快照+增量尾装载重放（load 档语义同 repository compact scratch；㉜ 同批登记）
+      applyUpdate: { n: 5, until: '片D' },                  // Y1c T27：EXPORTING/VERIFYING recordsOfHydration+REBUILDING canonical 重建——快照+增量尾装载重放（load 档语义同 repository compact scratch；㉜ 同批登记）→Y6 T9：+1=buildRestorePayload 快照行单次 applyUpdate（零增量尾——§3.3.2）
     },
     // C3a-6（水位不变量闭环）：rebuild 服务经 gateway 入闭包——applyUpdate=loadForHydrationAt 定代
     // 重放 doc@S 两点（load 档语义同 maintenance recordsOfHydration：PG 前缀重放非 inbound；㉜ 同批登记）。
@@ -935,7 +935,7 @@ if (isMain()) {
     // Y1c T12：collab-frame-gate decodeStateVector 1→0 随 SV 代际门退役删除（偏离 27——条目同步移除）
     'apps/api/src/modules/collab/collab-project-actor.service.ts': { mergeUpdates: 1, decodeStateVector: 1, encodeStateAsUpdate: 1 },   // Y1c T9：PG drain 批合并+批内 pending 预检 SV 基准（覆盖演进）——decode 随续作补登；encode=T27 收尾 M-b replay derive 基线 clone 编码（④ 同批登记）
     'apps/api/src/modules/collab/collab-persistence.service.ts': { mergeUpdates: 6 },   // T40 B1 8→6（Y1c T9：PG 腿/降级支换轨维护 sink——coalesce/handoff×2/force-spool/detached retry 四位残留）
-    'apps/api/src/modules/collab/collab-maintenance.service.ts': { encodeStateAsUpdate: 1 },   // Y1c T27：REBUILDING canonical 新代快照编码（④同源）
+    'apps/api/src/modules/collab/collab-maintenance.service.ts': { encodeStateAsUpdate: 2 },   // Y1c T27：REBUILDING canonical 新代快照编码（④同源）→Y6 T9：+1=buildRestorePayload 恢复重建编码（④同源）
     // Y1c T9：spool mergeUpdates 条目撤销（replayAll 改 per-frame 批行——帧合并归 actor PG 腿）
   };
   {
@@ -1578,7 +1578,7 @@ if (isMain()) {
     'apps/api/src/modules/collab/collab-doc-registry.service.ts': 1,     // loadDocument spool 帧重放
     'apps/api/src/modules/collab/collab-persistence.service.ts': 1,     // withReplaySuppressed 重放抑制窗
     'apps/api/src/modules/execution/execution-request.service.ts': 2,   // Y1c T21：PG 前缀重建候选 doc（freeze 回退档——snapshot+updates 装载重放，load 档语义；G4 受理冻结读面）
-    'apps/api/src/modules/collab/collab-maintenance.service.ts': 4,   // Y1c T27：EXPORTING/VERIFYING recordsOfHydration（快照+增量尾装载重放 ×2 处）+REBUILDING canonical 重建（load 档语义——§6.6 维护导出/复核/重建）
+    'apps/api/src/modules/collab/collab-maintenance.service.ts': 5,   // Y1c T27：EXPORTING/VERIFYING recordsOfHydration（快照+增量尾装载重放 ×2 处）+REBUILDING canonical 重建（load 档语义——§6.6 维护导出/复核/重建）→Y6 T9：+1=buildRestorePayload 快照行单次 apply（零增量尾——§3.3.2 恢复只读快照行）
     // （apps/web/src/stores/canvasCollabRuntime.ts: 1 已删——Y5 收尾终审钉 1）
     // import 档（备份导入）
     'apps/web/src/collab/canvas-local-backup.ts': 1,                     // applyLocalBackup（origin=provider 抑制回发；:64 注释提及不计——census⑨ 同注）

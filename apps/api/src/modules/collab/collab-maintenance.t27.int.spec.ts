@@ -129,6 +129,8 @@ maybe('Y1c T27 维护状态机（真 PG）', () => {
         try { Y.applyUpdate(fresh, Y.encodeStateAsUpdate(source)); return fresh; }
         catch (e) { fresh.destroy(); throw e; }
       }),
+      // Y6 T9：恢复档等价断言缝（本档 canonical/维护编排面不消费——形态占位满足 host 接口）
+      vacuumEquivalent: () => true,
     });
     // gateway 生产接线形态复刻：actor freeze 面经 host 读 maintenance（4413 拒帧判定源）
     actor.bindHost({

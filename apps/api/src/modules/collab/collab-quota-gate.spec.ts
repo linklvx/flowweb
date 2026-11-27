@@ -505,6 +505,8 @@ function buildVacuumSvc(kit: DualClientKit, repo: any) {
     switchWalGeneration: (pid: string, generation: number) => gw.switchWalGeneration(pid, generation),
     // Y4a T2：rebuildDocFaithful 单源缝（canonical 重建委托 DR 唯一拷贝器）
     rebuildDocFaithful: (source) => gw.rebuildDocFaithful(source),
+    // Y6 T9：恢复档等价断言缝（同一 DR 单源）
+    vacuumEquivalent: (oldDoc, newDoc) => gw.vacuumEquivalent(oldDoc, newDoc),
   });
   return new CollabShrinkService(perm as any, docs as any, kit.gateway, {} as any, {} as any, repo, maintenance);
 }

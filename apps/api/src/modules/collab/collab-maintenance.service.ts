@@ -65,6 +65,8 @@ import { createCanvasDoc } from './canvas-doc.factory';
 import { readCanvasDocHead } from './canvas-doc-head';   // 契约 1 豁免读面（缺头三态——CanvasDoc 头行读不绕 repository 装载单源）
 import { stableStringify, exportTimelineView, exportThreadsView } from './collab-canary-semantic';   // Y4a T2：records hash 面 timelines 稳定序列化单源；Y4a T9：读回视图单源（三消费面同源）；Y4b T8：threads 腿同源
 import { collabMaintenanceCloseTotal, collabMaintenanceRequestedTotal, collabMaintenanceStageAdvanceTotal } from './collab-maintenance.metrics';
+import { collabRestoreDurationSeconds, collabRestoreTotal } from './collab-compact.metrics';   // Y6 T9（spec §0.4-5）：restore 三终态结果+时长
+import { frameNodeIdsOf } from './collab-restore-align.service';   // Y6 T9（spec §3.3.2）：恢复期望节点集单源（T10 对齐消费）
 import { fenceProject, lockProject } from './project-lock';
 
 /** 4413 Retry-After（wire 载荷 retryAfterMs——T25 I-4 30s 档同口径）。 */
@@ -99,11 +101,16 @@ export interface CollabMaintenanceHost {
   /** Y4a T2（spec §0 条 7）rebuildDocFaithful 单源消费缝：canonical 重建委托 DR 侧唯一拷贝器
    *  （gateway 1 行转发族——DR.rebuildDocFaithful；禁 canonical 自手搓第二套 fillDoc 拷贝器）。 */
   rebuildDocFaithful(source: Y.Doc): Y.Doc | null;
+  /** Y6 T9（spec §3.3.2）：恢复重建的等价断言缝——与 vacuum 同一 DR 单源（gateway 1 行转发族
+   *  DR.vacuumEquivalent；「把信任 fillDoc 变成验证 fillDoc」在恢复档同样必跑）。 */
+  vacuumEquivalent(oldDoc: Y.Doc, newDoc: Y.Doc): boolean;
 }
 
-/** rebuild payload 提供方（vacuum 委托=shrink 注入 rebuildVacuumDoc+equivalence；canonical=本服务内置）。 */
+/** rebuild payload 提供方（vacuum 委托=shrink 注入 rebuildVacuumDoc+equivalence；canonical=本服务内置）。
+ *  Y6 T9（spec §3.3.2）：`expectedNodes`=恢复档期望帧节点集（从重建前快照字节算出；T10 换代事务
+ *  inTx 生命周期对齐消费）。vacuum 委托档不提供（缺省 undefined=不做对齐）。 */
 export type BuildRebuildPayload = (ctx: { hydrate: HydrationRow; sourceGeneration: number }) => Promise<
-  | { ok: true; state: Buffer; updateRowCount: number }
+  | { ok: true; state: Buffer; updateRowCount: number; expectedNodes?: ReadonlySet<string> }
   | { ok: false; reason: string }   // payload abort（unsupported-root/equivalence-failed）——SWITCHING 前净 abort
 >;
 
@@ -611,9 +618,51 @@ export class CollabMaintenanceService {
     } finally { oldDoc.destroy(); }
   }
 
+  /** Y6 T9（spec §3.3.2 原文）：恢复 payload——**PK 点读快照行**（不走 readAt/loadForHydration：
+   *  尾 SQL 的拼接语义在恢复面是错的），字节自证+schema 门→单次 `applyUpdate`（零增量尾）→
+   *  `rebuildDocFaithful`（与 vacuum 同一拷贝器）→ `vacuumEquivalent`（把信任 fillDoc 变成验证
+   *  fillDoc）→ 期望节点集从**快照字节**算出。`src`/`rebuilt` 双 destroy（同 rebuildCanonical 形）。
+   *  失败档一律 `{ok:false, reason}`（业务语义→SWITCHING 前净 abort）；DB/重建异常**不在此接**
+   *  ——落到 run() 外层 catch（§0.4-4 restore-rebuild-failed 档）。 */
+  async buildRestorePayload(
+    pid: string,
+    restore: { generation: number; snapshotRev: bigint },
+    /** 源代（brief 定形第三参；坐标已定——快照行按 (g,rev) PK 点读，本档不消费）。 */
+    _sourceGeneration: number,
+  ): Promise<{ ok: true; state: Buffer; updateRowCount: number; expectedNodes: ReadonlySet<string> } | { ok: false; reason: string }> {
+    const snap = await this.repo.readSnapshotRow(pid, restore.generation, restore.snapshotRev);
+    if (!snap) return { ok: false, reason: 'restore-point-unavailable' };   // 请求后、重建前被 prune（可达）
+    if (createHash('sha256').update(snap.state).digest('hex') !== snap.stateHash) return { ok: false, reason: 'restore-snapshot-corrupt' };
+    if (snap.schemaVersion !== CANVAS_DOC_SCHEMA_VERSION) return { ok: false, reason: 'restore-schema-mismatch' };
+    if (!this.host) throw new Error('REBUILD_NO_HOST: 恢复重建须 host.rebuildDocFaithful/vacuumEquivalent 缝（gateway 转发 DR 单源）');
+    const registry = this.host;
+    const src = createCanvasDoc();
+    try {
+      Y.applyUpdate(src, new Uint8Array(snap.state));   // 一次 apply，零增量尾
+      const rebuilt = registry.rebuildDocFaithful(src);   // 与 vacuum 同一拷贝器
+      if (rebuilt === null) return { ok: false, reason: 'restore-unsupported-root' };
+      try {
+        if (!registry.vacuumEquivalent(src, rebuilt)) return { ok: false, reason: 'restore-equivalence-failed' };
+        const expected = frameNodeIdsOf(src);   // 期望集从重建前快照字节算（等价已断言——§3.3.10）
+        return {
+          ok: true,
+          state: Buffer.from(Y.encodeStateAsUpdate(rebuilt)),
+          updateRowCount: await this.repo.count(pid),
+          expectedNodes: expected,
+        };
+      } finally { rebuilt.destroy(); }
+    } finally { src.destroy(); }
+  }
+
   /** SWITCHING 段动作：单 PG 事务（vacuumReplace DB 族+同事务 stage 写）→提交后 close 4410+切 WAL+清进程态。
    *  幂等：generation≥target=前次提交已落 → 跳重切只做事务后动作。 */
-  private async switchingStage(pid: string, maintenanceId: string, sourceGeneration: number, targetGeneration: number, payload: { state: Buffer; updateRowCount: number }): Promise<{ ok: true } | { ok: false; reason: 'generation-drift' | 'gate-frozen' | 'canary-pin-active' | 'switch-tx-rolled-back' }> {
+  private async switchingStage(
+    pid: string,
+    maintenanceId: string,
+    sourceGeneration: number,
+    targetGeneration: number,
+    payload: { state: Buffer; updateRowCount: number; expectedNodes?: ReadonlySet<string> },
+  ): Promise<{ ok: true } | { ok: false; reason: 'generation-drift' | 'gate-frozen' | 'canary-pin-active' | 'switch-tx-rolled-back' }> {
     const live = await readCanvasDocHead(this.prisma, pid);
     if (live.status === 'found' && live.row.generation >= targetGeneration) {
       // 前次 SWITCHING 已提交（崩溃窗 roll-forward）——只补事务后动作
@@ -672,8 +721,31 @@ export class CollabMaintenanceService {
     this.bindingBackfill?.enqueue(pid);
   }
 
-  /** VERIFYING 段动作：PG 重载新代→records hash 对比 EXPORTING 基准（audit 行）。 */
-  private async verifyingStage(pid: string, maintenanceId: string): Promise<{ ok: true } | { ok: false; reason: string }> {
+  /** VERIFYING 段动作：PG 重载新代→records hash 对比 EXPORTING 基准（audit 行）。
+   *  Y6 T9（spec §3.3.4）：restore 档**只比维护行 restoreTargetHash**（不读审计行、不做对齐——
+   *  对齐已随换代事务落定，T10）：空 hash=FAILED（非空由 VERIFYING 判，CHECK 不强制）；
+   *  loadForHydration 读的是**换代后的活态读模型**（尾 SQL 无代谓词=漂移探测面——冻结期写穿
+   *  会被读进来、hash 不符、落 FAILED）。 */
+  private async verifyingStage(
+    pid: string,
+    maintenanceId: string,
+    isRestore: boolean,
+  ): Promise<{ ok: true } | { ok: false; reason: string }> {
+    if (isRestore) {
+      // 维护行列真值**重读**（run() 入口的 op 快照是 REBUILDING 前的——hash 由本次 run 稍后写入）
+      const row = await this.prisma.maintenanceOperation.findUnique({
+        where: { maintenanceId }, select: { restoreTargetHash: true },
+      });
+      const restoreTargetHash = row?.restoreTargetHash ?? null;
+      if (restoreTargetHash == null) return { ok: false, reason: 'restore target hash missing' };
+      const hydrate = await this.repo.loadForHydration(pid);
+      if (hydrate.schemaVersion != null && hydrate.schemaVersion !== CANVAS_DOC_SCHEMA_VERSION) {
+        return { ok: false, reason: `schemaVersion mismatch: ${hydrate.schemaVersion}` };
+      }
+      const actual = createHash('sha256').update(JSON.stringify(this.recordsOfHydration(hydrate))).digest('hex');
+      if (restoreTargetHash !== actual) return { ok: false, reason: `restore hash mismatch: expected ${restoreTargetHash} got ${actual}` };
+      return { ok: true };
+    }
     const auditRow = await this.prisma.docAuditEvent.findFirst({
       where: { requestId: maintenanceId, kind: 'maintenance' },
       orderBy: { createdAt: 'desc' }, select: { payload: true },
@@ -705,6 +777,8 @@ export class CollabMaintenanceService {
     // 单项目运行互斥（重入合并）
     const inFlightRun = this.running.get(pid);
     if (inFlightRun) return inFlightRun;
+    // Y6 T9（spec §0.4-5）：restore 指标从本次 run() 进入算起
+    const restoreStartedAtMs = Date.now();
     const p = (async (): Promise<MaintenanceRunResult> => {
       let stage = (await this.readStage(maintenanceId))?.stage ?? 'FAILED';
       let payload: { state: Buffer; updateRowCount: number } | undefined;
@@ -762,22 +836,54 @@ export class CollabMaintenanceService {
               break;
             }
             case 'REBUILDING': {
-              const hydrate = await this.repo.loadForHydration(pid);
-              if (opts?.buildRebuildPayload) {
-                const built = await opts.buildRebuildPayload({ hydrate, sourceGeneration: op.sourceGeneration });
+              let expectedNodes: ReadonlySet<string> | undefined;
+              if (op.kind === 'restore') {
+                // Y6 T9（spec §0.4-6 / 用例 40）：恢复档**不装载**——读面只有快照行 PK 点读+count
+                // （快照行字节=唯一输入；loadForHydration 的尾 SQL 会把活文档尾巴拼回快照）。
+                const built = await this.buildRestorePayload(pid, {
+                  generation: op.restoreGeneration!, snapshotRev: op.restoreSnapshotRev!,
+                }, op.sourceGeneration);
                 if (!built.ok) {
-                  // payload abort（vacuum：unsupported-root/equivalence-failed）——SWITCHING 前净 abort
+                  // 恢复 payload abort（缺行/损坏/schema/unsupported-root/equivalence-failed）——净 abort
                   stage = await this.advance(maintenanceId, 'ABORTED', { detail: { reason: built.reason } });
                   this.frozen.delete(pid);
                   return { result: 'aborted', stage, detail: built.reason };
                 }
                 payload = { state: built.state, updateRowCount: built.updateRowCount };
+                expectedNodes = built.expectedNodes;   // T10 换代事务 inTx 生命周期对齐消费（本任务先随 payload 传下去）
+                // Y6 T9（spec §3.3.3 / §3.3.4）：restoreTargetHash + RESTORE_TARGET 审计行——**换代之前**
+                // 的独立 lockProject 事务（MaintenanceOperation/DocAuditEvent 在 GUARDED_WRITE_MODELS 内）。
+                // 不包 catch：抛错落 run() 外层 catch（T8 四档——未提交且库内 stage≠SWITCHING ⇒ ABORTED）。
+                const hash = createHash('sha256')
+                  .update(JSON.stringify(this.recordsOfHydration({ state: built.state, updates: [], stateSeq: 0n })))
+                  .digest('hex');
+                await this.prisma.$transaction(async (tx) => {
+                  await lockProject(tx, pid);
+                  await tx.maintenanceOperation.updateMany({ where: { maintenanceId }, data: { restoreTargetHash: hash } });
+                  await tx.docAuditEvent.create({ data: {
+                    id: randomUUID(), projectId: pid, kind: 'maintenance', userId: 'maintenance-service', requestId: maintenanceId,
+                    payload: { stage: 'RESTORE_TARGET', targetHash: hash },
+                  } });
+                });
               } else {
-                payload = this.rebuildCanonical(hydrate);
+                const hydrate = await this.repo.loadForHydration(pid);
+                if (opts?.buildRebuildPayload) {
+                  const built = await opts.buildRebuildPayload({ hydrate, sourceGeneration: op.sourceGeneration });
+                  if (!built.ok) {
+                    // payload abort（vacuum：unsupported-root/equivalence-failed）——SWITCHING 前净 abort
+                    stage = await this.advance(maintenanceId, 'ABORTED', { detail: { reason: built.reason } });
+                    this.frozen.delete(pid);
+                    return { result: 'aborted', stage, detail: built.reason };
+                  }
+                  payload = { state: built.state, updateRowCount: built.updateRowCount };
+                  expectedNodes = built.expectedNodes;
+                } else {
+                  payload = this.rebuildCanonical(hydrate);
+                }
               }
               // **SWITCHING 不经 advance**——stage 写与换代 DB 族同事务（vacuumReplace inTx：
               // 事务回滚=stage 留 REBUILDING 幂等重试；事务前写=回滚后 stage 已前移的错误形态）
-              const built = payload;
+              const built = { state: payload.state, updateRowCount: payload.updateRowCount, expectedNodes };
               const sw = await this.switchingStage(pid, maintenanceId, op.sourceGeneration, op.targetGeneration, built);
               if (!sw.ok) {
                 stage = await this.advance(maintenanceId, 'ABORTED', { detail: { reason: sw.reason } });
@@ -803,7 +909,7 @@ export class CollabMaintenanceService {
               break;
             }
             case 'VERIFYING': {
-              const v = await this.verifyingStage(pid, maintenanceId);
+              const v = await this.verifyingStage(pid, maintenanceId, op.kind === 'restore');
               if (!v.ok) {
                 await this.persistError(maintenanceId, 'VERIFYING', v.reason);
                 return { result: 'failed', stage: 'FAILED', error: v.reason };
@@ -851,8 +957,19 @@ export class CollabMaintenanceService {
         this.running.delete(pid);
       }
     })();
-    this.running.set(pid, p);
-    return p;
+    // Y6 T9（spec §0.4-5）：restore 三终态各记一次（completed/aborted/failed），时长从本次 run()
+    // 进入算起。**单点发**（终态返回点有八处——逐点插 inc 易漏易重）：`.then` 挂在本 run 的唯一
+    // 出口上，按 result 值分档；`kind!=='restore'` 零计数（maintenance 档不记）。重入合并的
+    // 后续调用方直接返回本 promise，不重复挂观测。
+    const tracked = p.then((result) => {
+      if (op.kind === 'restore' && (result.result === 'completed' || result.result === 'aborted' || result.result === 'failed')) {
+        collabRestoreTotal.inc({ result: result.result });
+        collabRestoreDurationSeconds.observe((Date.now() - restoreStartedAtMs) / 1000);
+      }
+      return result;
+    });
+    this.running.set(pid, tracked);
+    return tracked;
   }
 
   /** SWITCHING 续跑（stage=SWITCHING 在档但进程内 payload 丢失——重启窗）：canonical 内置重建。

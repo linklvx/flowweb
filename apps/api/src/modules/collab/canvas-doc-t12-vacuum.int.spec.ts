@@ -198,6 +198,8 @@ maybe('Y1c T12 复核残留 I1.2：era 定格 DB 真值化+expectedGeneration �
       // Y4a T2：rebuildDocFaithful host 缝（canonical 重建——生产=gateway 转发 DR 唯一拷贝器；
       // 本 kit 有真 gateway ⇒ 直连其 DR 单源〔vacuum 委托档断言面=rebuildVacuumDoc 等价链〕）。
       rebuildDocFaithful: (source) => gateway.rebuildDocFaithful(source),
+      // Y6 T9：恢复档等价断言缝（同一 DR 单源）
+      vacuumEquivalent: (oldDoc, newDoc) => gateway.vacuumEquivalent(oldDoc, newDoc),
     });
     const svc = new CollabShrinkService(
       { assertEditorWithTeam: vi.fn().mockResolvedValue({ role: 'PROJECT_EDITOR', teamId: 't1' }) } as any,

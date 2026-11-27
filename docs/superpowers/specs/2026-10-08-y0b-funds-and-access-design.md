@@ -1076,6 +1076,8 @@ Y0b-3 准入与版本（含 heap 闸+防放大三防线+Origin 403+空闲保活�
 - collab_quota_writes_dropped_total
 - collab_residency_reconcile_drift_total
 - collab_residency_release_inflight_total
+- collab_restore_duration_seconds
+- collab_restore_total
 - collab_role_info
 - collab_slow_consumer_disconnect_total
 - collab_snapshot_prune_deleted_total
