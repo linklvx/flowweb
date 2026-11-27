@@ -1,7 +1,7 @@
 // apps/api/src/modules/collab/collab-restore-align.int.spec.ts
 // Y6 T10（spec §3.3.10 / §0.4-7——用例 35 对齐档 + 用例 42 第三腿）：生命周期对齐搬进
 // `vacuumReplace` 的 `inTx`——与换代同一个事务（代数 +1、增量整删、`lockProject` 仍持）。
-// 八档（无 skip）：
+// 九档（无 skip）：
 //  ① 甲被恢复：快照后删甲 → 恢复 → 甲当前行 `ACTIVE`（新 lifecycleSeq）、`DeliveryFence.state='ACTIVE'`
 //     且 `fenceSeq` = 新行值、甲旧行 `isCurrent=false` 仍在。
 //  ② 乙被拿掉：快照后新建乙 → 恢复 → 乙当前行 `DELETED`、fence `DELETED`、`LifecycleObligation` 计数不变
@@ -16,6 +16,7 @@
 //  ⑦ 非帧脏行被收成 `DELETED`（§0.4-7——对齐函数不加类型过滤；`frameNodeIdsOf` 不含该 id）。
 //  ⑧ 用例 42 第三腿：对齐桩抛错 → `run()` 返回 `{result:'aborted', detail:'switch-tx-rolled-back'}` 且
 //     `frozen` 已清。
+//  ⑤ 用例 35⑤（T13）：恢复后清扫一轮——三条 PENDING 义务全 DONE（零墓碑/零 orphaned/零退款）。
 // 用例 35 的「清扫一轮」归 T13（本任务的清扫器还不认当前行——在这里跑 tick() 要么红、要么假绿）。
 // ④/⑧ 的桩：`alignLifecycleProjectionInTx` 是模块级导出（非注入面）——vi.mock 模块并 pass-through
 // 到真身，由 failMode 控制抛错点位（before=事务内零对齐写；after=对齐写完再抛=锁死整笔回滚含对齐写）。
@@ -34,6 +35,10 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { ensureProjectFixture, cleanupProjectFixture } from '../../test-utils/db-fixtures';
 import { createCanvasDoc } from './canvas-doc.factory';
 import { frameNodeIdsOf } from './collab-restore-align.service';
+import { RuntimeFeedService } from './runtime-feed.service';
+import { LifecycleObligationSweeper } from './lifecycle-obligation.sweeper';
+import { TeamCreditService } from '../team/team-credit.service';
+import { CreditLedgerService } from '../team/credit-ledger.service';
 
 const hasDb = !!process.env.DATABASE_URL;
 const maybe = hasDb ? describe : describe.skip;
@@ -456,4 +461,60 @@ maybe('Y6 T10 生命周期对齐搬进 vacuumReplace.inTx（真 PG——用例 3
     expect(await fenceRows(), 'DeliveryFence 原样').toEqual(before.fences);
     expect((await prisma.maintenanceOperation.findUniqueOrThrow({ where: { maintenanceId: mid } })).stage, '重新读库').toBe('ABORTED');
   });
+
+  // ═══ ⑤（用例 35⑤——T13）恢复后清扫一轮 ═══
+  // 用例 35⑤ 从 T10 移来——没有 PENDING 义务的清扫断言不算通过；本档依赖 §3.3.11 已落地。
+  it('⑤ 恢复后清扫一轮：甲的三条 PENDING 义务全部 DONE 且零副作用（用例 35⑤——T13）', async () => {
+    const rev1 = stateOf((d) => { d.getMap('nodes').set('n1', nodeMap('textInput')); });
+    await seedRestoreDoc(rev1);
+    // 快照后删甲：当前行 DELETED（seq1）+ fence DELETED
+    await seedLifecycle([{ nodeId: 'n1', seq: 1n, state: 'DELETED' }]);
+    await seedFence('n1', 1n, 'DELETED');
+    // 重跑卫生：本档断言的 RuntimeEvent/投影为本文件清单外模型（fixture 不清理）——先清掉旧跑残留
+    await prisma.runtimeEvent.deleteMany({ where: { projectId: PID } });
+    await prisma.artifactProjection.deleteMany({ where: { projectId: PID, nodeId: 'n1' } });
+    const artifactId = uid('art-35e');
+    await prisma.artifactProjection.create({
+      data: { artifactId, artifactRev: 1, projectId: PID, nodeId: 'n1', targetField: 'mediaId', targetItemId: '', mediaId: 'm-35e', state: 'pending' },
+    });
+    // 甲删除时留下的三条 PENDING 义务（walSeq=1n 与本行一致——清扫器按 claim 行值直用）
+    await prisma.lifecycleObligation.createMany({ data: [
+      { projectId: PID, nodeId: 'n1', kind: 'FEED_TOMBSTONE', walSeq: 1n, state: 'PENDING', attempts: 0 },
+      { projectId: PID, nodeId: 'n1', kind: 'NODE_DELETED', walSeq: 1n, state: 'PENDING', attempts: 0 },
+      { projectId: PID, nodeId: 'n1', kind: 'EXEC_FINALIZE', walSeq: 1n, state: 'PENDING', attempts: 0 },
+    ] });
+    const obligationsBefore = await prisma.lifecycleObligation.findMany({ where: { projectId: PID }, orderBy: { id: 'asc' } });
+    const refundBefore = await prisma.refundObligation.count();
+    const mid = uid('cleanup-35e');
+
+    // 先证恢复成功（否则后面是假绿）
+    const run = await runRestore(mid);
+    expect(run).toEqual({ result: 'completed', generation: GEN + 1 });
+
+    // 清扫一轮：第三参 reconciler=null（不关心 MediaBinding 入队）；第四参真资金面（EXEC_FINALIZE 路径）
+    const feed = new RuntimeFeedService(prismaService as never);
+    const teamCredit = new TeamCreditService(prismaService as never, new CreditLedgerService(prismaService as never));
+    const sweeper = new LifecycleObligationSweeper(prismaService as never, feed, null, teamCredit);
+    const summary = await sweeper.tick();
+    expect(summary.done, '一轮清扫至少收口本档三条').toBeGreaterThanOrEqual(3);
+
+    // ① 三条义务全 DONE（按执行前 id 逐条查）
+    for (const ob of obligationsBefore) {
+      const after = await prisma.lifecycleObligation.findUnique({ where: { id: ob.id } });
+      expect(after!.state, `义务 ${ob.kind} 收口`).toBe('DONE');
+    }
+    // ② 新代无甲的墓碑（pre-fix 会写 1 条 ⇒ 红锚）
+    const tombstones = await prisma.runtimeEvent.findMany({ where: { projectId: PID, kind: 'node.deleted' } });
+    expect(tombstones.filter((e) => (e.payload as { nodeId?: string }).nodeId === 'n1'), '甲零 node.deleted 事件').toHaveLength(0);
+    // ③ 甲的在飞投影仍 pending、lastError 为 null（pre-fix 会变 orphaned ⇒ 红锚）
+    const proj = await prisma.artifactProjection.findUnique({ where: { artifactId_artifactRev: { artifactId, artifactRev: 1 } } });
+    expect(proj!.state, '在飞投影不被打成 orphaned').toBe('pending');
+    expect(proj!.lastError, '无 orphaned 错误标记').toBeNull();
+    // ④ EXEC_FINALIZE 在 ACTIVE 档不 collect：退款义务零新增
+    expect(await prisma.refundObligation.count(), '零退款新增').toBe(refundBefore);
+    // ⑤ 布景自证：对齐确实把甲翻回 ACTIVE（否则本用例无意义）
+    expect((await currentOf('n1'))!.state, '布景自证：甲当前行 ACTIVE').toBe('ACTIVE');
+
+    await prisma.artifactProjection.deleteMany({ where: { artifactId } });
+  }, 30_000);
 });
