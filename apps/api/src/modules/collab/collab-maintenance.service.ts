@@ -66,7 +66,7 @@ import { readCanvasDocHead } from './canvas-doc-head';   // 契约 1 豁免读�
 import { stableStringify, exportTimelineView, exportThreadsView } from './collab-canary-semantic';   // Y4a T2：records hash 面 timelines 稳定序列化单源；Y4a T9：读回视图单源（三消费面同源）；Y4b T8：threads 腿同源
 import { collabMaintenanceCloseTotal, collabMaintenanceRequestedTotal, collabMaintenanceStageAdvanceTotal } from './collab-maintenance.metrics';
 import { collabRestoreDurationSeconds, collabRestoreTotal } from './collab-compact.metrics';   // Y6 T9（spec §0.4-5）：restore 三终态结果+时长
-import { frameNodeIdsOf } from './collab-restore-align.service';   // Y6 T9（spec §3.3.2）：恢复期望节点集单源（T10 对齐消费）
+import { frameNodeIdsOf, alignLifecycleProjectionInTx } from './collab-restore-align.service';   // Y6 T9/T10（spec §3.3.2/§3.3.10）：恢复期望节点集单源+换代事务内生命周期对齐
 import { fenceProject, lockProject } from './project-lock';
 
 /** 4413 Retry-After（wire 载荷 retryAfterMs——T25 I-4 30s 档同口径）。 */
@@ -673,6 +673,13 @@ export class CollabMaintenanceService {
     const replaced = await this.repo.vacuumReplace(pid, payload.state, payload.updateRowCount, sourceGeneration, async (tx) => {
       // 同事务 stage 写（SWITCHING=唯一不可回退点在档——崩溃后重启 roll-forward 判据）
       await tx.maintenanceOperation.updateMany({ where: { maintenanceId, stage: 'REBUILDING' }, data: { stage: 'SWITCHING', status: 'ACTIVE', attempt: { increment: 1 } } });
+      // Y6 T10（spec §3.3.10）：恢复档生命周期对齐——**与换代同一个事务**（代数 +1/增量整删/
+      // lockProject 仍持——提交则投影与代数一起可见，回滚则一起回滚）。放在既有 stage 写之后。
+      // `op.kind === 'restore'` 门在调用方：maintenance/vacuum 委托与 SWITCHING roll-forward 档
+      // 都不转发 expectedNodes（undefined=跳过——§3.3.10「只在 restore 时把对齐钩子传进 inTx」）。
+      if (payload.expectedNodes != null) {
+        await alignLifecycleProjectionInTx(tx, pid, payload.expectedNodes);
+      }
     }).catch((err: { vacuumRowsDrifted?: boolean; dbGeneration?: number }) => {
       // T27 收口 M-1(quality)：透传 drift throw 附着的锁内实读 dbGeneration（roll-forward 判据真值——
       // 修前回填 sourceGeneration=恒假死分支）
@@ -883,7 +890,9 @@ export class CollabMaintenanceService {
               }
               // **SWITCHING 不经 advance**——stage 写与换代 DB 族同事务（vacuumReplace inTx：
               // 事务回滚=stage 留 REBUILDING 幂等重试；事务前写=回滚后 stage 已前移的错误形态）
-              const built = { state: payload.state, updateRowCount: payload.updateRowCount, expectedNodes };
+              // Y6 T10（spec §3.3.10）：`op.kind === 'restore'` 门——maintenance/vacuum 委托档
+              // 不传对齐钩子（vacuum 内容不变，再写一轮生命周期行没有意义）。
+              const built = { state: payload.state, updateRowCount: payload.updateRowCount, expectedNodes: op.kind === 'restore' ? expectedNodes : undefined };
               const sw = await this.switchingStage(pid, maintenanceId, op.sourceGeneration, op.targetGeneration, built);
               if (!sw.ok) {
                 stage = await this.advance(maintenanceId, 'ABORTED', { detail: { reason: sw.reason } });
@@ -897,6 +906,9 @@ export class CollabMaintenanceService {
             case 'SWITCHING': {
               // 在档=前次提交已落（vacuumReplace inTx 同事务写）→ roll-forward 事务后动作+VERIFYING；
               // 进程内 payload 丢失（重启窗）→ derivePayloadForResume 重建（generation≥target=roll-forward）
+              // Y6 T10（spec §3.3.10「幂等与崩溃」）：**本档 expectedNodes 恒 undefined（正确，非漏接线）**
+              // ——roll-forward 档代数已前进、对齐已随前次换代事务提交落定，不再重跑对齐（重跑=无意义
+              // 的二次写；derivePayloadForResume 也不返回期望集）。
               const built = payload ?? await this.derivePayloadForResume(pid, maintenanceId, opts);
               const sw = await this.switchingStage(pid, maintenanceId, op.sourceGeneration, op.targetGeneration, built);
               if (!sw.ok) {

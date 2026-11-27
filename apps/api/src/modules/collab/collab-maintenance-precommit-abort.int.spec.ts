@@ -6,11 +6,12 @@
 //    {result:'aborted', detail:'switch-tx-rolled-back'}、frozen 已清、CanvasDoc.generation 不变、增量行集不变、
 //    无新快照行、闸已清。kind='maintenance'（隔离面：只有 switchingStage 的收口能产出该 aborted——外层 catch
 //    对 maintenance 恒 FAILED，若收口缺失本档必红）。
-//  ②′ brief ②③ 的代偿档（控制器 Ruling 3）：run() 既有的 buildRebuildPayload 注入口在 kind='restore' 行上抛错
-//    （buildRestorePayload / restoreTargetHash 写事务 T9 才存在——先写真身注入腿只能 skip，触零 skip 硬门）→
-//    外层 catch → {result:'aborted', detail:'restore-rebuild-failed'}、frozen 已清、代数不变、重新读库 stage='ABORTED'。
+//  ②′ brief ②③ 的代偿档（控制器 Ruling 3）：REBUILDING 段的恢复真身（T9 落地：`buildRestorePayload`
+//    + restoreTargetHash 写事务）任一步抛错 → 外层 catch → {result:'aborted', detail:'restore-rebuild-failed'}、
+//    frozen 已清、代数不变、重新读库 stage='ABORTED'。本档注入 `readSnapshotRow` 抛错（真身首步），
+//    并断言 `loadForHydration` **零调用**（restore 分支不该装载——T9 的 REBUILDING 不装载契约在此
+//    同档锚定，禁「把恢复分支改回先装载再分叉」的静默回退）。
 //    与 brief ②③ 同一 catch、同一 detail 固定值：同时覆盖「恢复重建抛错」与「换代前 hash 事务抛错」的落点面。
-//    T9 落地真身后补真身注入腿。
 //  ④ 已提交后（代数 ≥ target）VERIFYING 抛错仍 {result:'failed'} 且 frozen 保留（只许 resume）。
 //  ⑤ kind='maintenance' 的外层 catch 保持今天的 FAILED（零改动行为）。
 //  ⑥ 库内 SWITCHING 且代数未前进（switch-without-generation 损坏态）→ 持锁 FAILED（重新读库），不误折 ABORTED。
@@ -172,6 +173,7 @@ maybe('Y6 T8 A2：提交点前失败落 ABORTED 并解冻（真 PG——用例 4
     expect(service.isFrozen(PID)).toBe(true);
     // T9 真身注入腿：恢复分支只消费 readSnapshotRow+count（buildRebuildPayload 注入面在恢复档不再被调）
     vi.spyOn(repo, 'readSnapshotRow').mockRejectedValueOnce(new Error('db-down'));
+    const loadSpy = vi.spyOn(repo, 'loadForHydration');
 
     const run = await service.run(mid, {
       buildRebuildPayload: async () => { throw new Error('must-not-be-called'); },
@@ -179,6 +181,7 @@ maybe('Y6 T8 A2：提交点前失败落 ABORTED 并解冻（真 PG——用例 4
 
     // 修前：外层 catch 直落 FAILED 且 frozen 未清（库干净却被钉在只读闸——本档必红）
     expect(run).toEqual({ result: 'aborted', stage: 'ABORTED', detail: 'restore-rebuild-failed' });
+    expect(loadSpy, '恢复分支不装载（REBUILDING 不装载契约）').not.toHaveBeenCalled();
     expect(service.isFrozen(PID), 'ABORTED 解冻').toBe(false);
     const head = await prisma.canvasDoc.findUniqueOrThrow({ where: { projectId: PID }, select: { generation: true, maintenanceId: true } });
     expect(head.generation, '代数不变').toBe(0);
