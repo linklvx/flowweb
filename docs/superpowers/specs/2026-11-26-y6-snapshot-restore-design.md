@@ -110,6 +110,7 @@
 7. **对齐不保留表外脏行。** `frameNodeIdsOf` 只用 `isFrameNodeTypeName`。`alignLifecycleProjectionInTx` 不写类型过滤。`needDeleted` = 当前 `ACTIVE` 且不在期望集。`NodeLifecycle` 没有 type 列；手工插入的非帧 `nodeId` 当前行会被收成 `DELETED`。投影的含义是当前可交付帧集合，不为脏行留第二套过滤。用例 35⑧按「该行变为 DELETED，且期望集不含该 id」断言。
 8. **清扫器先提交再进资金事务。** `executeExecFinalize` 用一把短事务（`lockProject` → 读当前行 → 提交）。提交之后：当前行 `ACTIVE` 则跳过 `collectExecFinalize`，**仍调用** `drainRefundObligations`。持有 `lockProject` 期间禁止进入资金事务。退款是否零资金动作，只在 `drainRefundObligation` 里、`lockBalance` 之后的 `NodeLifecycle … FOR UPDATE` 判定。§9 第 21 条登记的 TOCTOU 窗口关闭。
 9. **最小间隔早退要计数。** `maybeCompact` 与 poller 在查库之前用 import 的 `COMPACT_INTERVAL_MS` 早退，并计 `collab_compact_gate_total{result='interval'}`，此轮 `readCompactFoldHead` 零调用。config 不读 `COMPACT_INTERVAL_MS`。census ㉒ 是 config 文件七键各一次（§8.3）。§3.1「census 计数 6」作废。无 `CanvasDoc` 行时 `readCompactFoldHead` 返回 `null`，调用方跳过，不计 `stats-error`。
+10. **§3.3.5 判据块只对 boot 续跑生效。** `run()` 新增 opts `entry?: 'boot'`，代数判据块仅在 `entry === 'boot'` 时生效；`resumeActiveOnBoot` 传标记，恢复控制器 POST/resume 不传。新鲜恢复从 REQUESTED 走到 COMPLETED（§3.3.9/用例 40）不受判据拦截。§3.3.5 伪码块的字面（无 entry 标记）作废，动机段不变。
 
 ---
 
@@ -691,6 +692,7 @@ if (op.kind === 'restore') {
 
 ```ts
 let stage = (await this.readStage(maintenanceId))?.stage ?? 'FAILED';
+// v8 勘误：本块仅 entry==='boot' 生效（§0.4-10）。
 if (op.kind === 'restore' && !['COMPLETED', 'ABORTED', 'FAILED'].includes(stage)) {
   const head = await readCanvasDocHead(this.prisma, pid);
   const committed = head.status === 'found' && head.row.generation >= op.targetGeneration;

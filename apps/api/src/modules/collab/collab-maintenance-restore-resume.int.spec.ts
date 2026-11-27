@@ -1,18 +1,23 @@
 // apps/api/src/modules/collab/collab-maintenance-restore-resume.int.spec.ts
 // Y6 T11（spec §3.3.5 / §0.4-4——用例 21/21b/22/33 + 用例 41 的 ①③）：`run()` 入口代数判据 + 损坏态。
-// 判据块位置=readStage 之后、段循环之前（restore 且非终态才判）：
+// fix-round-1（Ruling D / §0.4-10）：判据块只对 **boot 续跑语境** 生效——`run()` opts 新增 `entry?: 'boot'`；
+// `resumeActiveOnBoot` 传标记，恢复控制器 POST/resume 不传（新鲜驱动=POST 刚落库的 REQUESTED 与
+// REBUILDING/SWITCHING 中间态一律放行到段循环，§3.3.9 POST→run 到终态/§4 用例 40）。
+// 判据块位置=readStage 之后、段循环之前（restore 且非终态且 entry='boot' 才判）：
 //   committed（CanvasDoc.generation >= targetGeneration）⇒ roll-forward 由现有 stage 分支承载；
 //   未提交 ⇒ SWITCHING 档=损坏态落 FAILED（persistError，转移表禁 SWITCHING→ABORTED）；
 //   其余未提交 ⇒ ABORTED + 解冻（detail='restore-resume-unsupported'）。
-// 四档（无 skip）：
-//  ① 单元（用例 33）：run(mid)（不带 buildRebuildPayload）对停在 REBUILDING 且 generation < target 的
-//     restore op → {result:'aborted', detail:'restore-resume-unsupported'}、frozen 清、闸清、
-//     loadForHydration 零调用。布景给合法快照行 → 修前会直接续跑（快照重建→换代）故必红。
+// 六档（无 skip）：
+//  ① 单元（用例 33）：run(mid, {entry:'boot'})（不带 buildRebuildPayload）对停在 REBUILDING 且
+//     generation < target 的 restore op → {result:'aborted', detail:'restore-resume-unsupported'}、
+//     frozen 清、闸清、loadForHydration 零调用。判据只在 boot 杀——测试必须同语境断言。
 //  ② 端到端（用例 21）：REBUILDING 段「kill」（=直接造 stage='REBUILDING' 的行）→ resumeActiveOnBoot()
-//     → op ABORTED、解冻、generation 不变。修前会跑到 COMPLETED（generation+1）故必红。
-//  ③ 损坏态（用例 21b + 41①③）：手工 stage='SWITCHING' 且代数未前进 → failed + 返回 error 含
-//     'switch-without-generation' + 重新读库 stage='FAILED' + loadForHydration 零调用 + 再跑不改写
-//     （stage/error/attempt 三列不变）。修前走 SWITCHING 续跑分支（装载+换代+VERIFYING FAILED）故必红。
+//     → op ABORTED、解冻、generation 不变。走 service 真身路径（resumeActiveOnBoot 传 entry:'boot'）。
+//  ②′ fresh 不拦（Ruling D 核心）：同 REBUILDING 未提交坐标、run(mid) 不带 entry → 不 abort
+//     （段循环真跑：非 aborted 返回、stage 离开 REBUILDING、若到 COMPLETED 则代数前进）。
+//  ③ 损坏态（用例 21b + 41①③）：run(mid, {entry:'boot'}) 手工 stage='SWITCHING' 且代数未前进 →
+//     failed + 返回 error 含 'switch-without-generation' + 重新读库 stage='FAILED' + loadForHydration
+//     零调用 + 再跑不改写（stage/error/attempt 三列不变）。
 //  ④ 不假绿（用例 22）：restoreTargetHash 清空 → VERIFYING FAILED（重新读库）；最新审计是 EXPORTING
 //     且 exportHash 与活态读模型 hash **相等** → 仍 FAILED（锁死「禁止回落 EXPORTING 判据」）；失败后
 //     CanvasDoc.maintenanceId 仍非空（FAILED 持留=只读维持）。T5 A1 后 persistError 真落库——本档为
@@ -162,8 +167,8 @@ maybe('Y6 T11：run() 入口代数判据 + 损坏态（真 PG——用例 21/21b
     await prismaService.$disconnect();
   });
 
-  // ═══ ① 单元：续跑入口（用例 33）═══
-  it("① REBUILDING + generation < target 的 restore op：run(mid) 不带 buildRebuildPayload → aborted/restore-resume-unsupported、解冻、闸清、零装载", async () => {
+  // ═══ ① 单元：boot 续跑入口（用例 33）═══
+  it("① REBUILDING + generation < target 的 restore op：run(mid, {entry:'boot'}) 不带 buildRebuildPayload → aborted/restore-resume-unsupported、解冻、闸清、零装载", async () => {
     const mid = uid('rebuilding');
     await seedDoc(GEN, makeState(GEN));
     await placeOp(mid, { ...restoreCoords, stage: 'REBUILDING', status: 'ACTIVE' });
@@ -171,7 +176,7 @@ maybe('Y6 T11：run() 入口代数判据 + 损坏态（真 PG——用例 21/21b
     expect(service.isFrozen(PID), '布景前提：frozen 在档').toBe(true);
     const loadSpy = vi.spyOn(repo, 'loadForHydration');
 
-    const run = await service.run(mid);   // 不带 buildRebuildPayload（resumeActiveOnBoot 同形态）
+    const run = await service.run(mid, { entry: 'boot' });   // boot 续跑语境（resumeActiveOnBoot 同形态——判据只在 boot 杀）
 
     // 修前：restore 分支从快照重建并续跑到 COMPLETED（generation+1）——detail/代数断言必红
     expect(run).toEqual({ result: 'aborted', stage: 'ABORTED', detail: 'restore-resume-unsupported' });
@@ -202,6 +207,26 @@ maybe('Y6 T11：run() 入口代数判据 + 损坏态（真 PG——用例 21/21b
     expect((await opOf(mid))?.stage, '重新读库').toBe('ABORTED');
   });
 
+  // ═══ ②′ fresh 驱动不拦（Ruling D 核心——POST/控制器路径不带 entry）═══
+  it("②′ REBUILDING + 未提交：run(mid) 不带 entry（新鲜驱动语境）→ 不被入口判据杀（非 aborted 返回、段循环真跑）", async () => {
+    const mid = uid('fresh-rebuilding');
+    await seedDoc(GEN, makeState(GEN));
+    await placeOp(mid, { ...restoreCoords, stage: 'REBUILDING', status: 'ACTIVE' });
+    await service.freezeForStage(mid);
+
+    const run = await service.run(mid);   // 不带 entry=新鲜驱动（POST /restore 后 fire-and-forget 同形态）
+
+    // 修前（判据块无 entry 缝）：同坐标被入口判据杀成 aborted/restore-resume-unsupported——本档必红
+    expect(run.result, '新鲜驱动不被入口判据杀（非 aborted 返回）').not.toBe('aborted');
+    expect((run as { detail?: string }).detail, '不落 restore-resume-unsupported').not.toBe('restore-resume-unsupported');
+    // 段循环真跑的三面：非 aborted 返回、stage 未落 ABORTED、若跑完则代数前进。
+    // 装载分布不禁 loadForHydration：全链路 REBUILDING 后进 VERIFYING（T9 契约=VERIFYING 装载 1 次）。
+    expect((await opOf(mid))?.stage, 'stage 已离开 REBUILDING（段循环真跑）').not.toBe('ABORTED');
+    if (run.result === 'completed') {
+      expect((await headOf()).generation, '跑完则代数前进').toBe(TARGET);
+    }
+  });
+
   // ═══ ③ 损坏态：SWITCHING 在档但代数未前进（用例 21b + 41①③）═══
   it("③ stage='SWITCHING' 且代数未前进 → failed + error 含 switch-without-generation、重新读库 FAILED、零装载、再跑不改写", async () => {
     const mid = uid('switch-damaged');
@@ -210,9 +235,7 @@ maybe('Y6 T11：run() 入口代数判据 + 损坏态（真 PG——用例 21/21b
     await service.freezeForStage(mid);
     const loadSpy = vi.spyOn(repo, 'loadForHydration');
 
-    const run = await service.run(mid);
-
-    // 修前：走 SWITCHING 续跑分支（装载→重建→换代→VERIFYING FAILED）——error/零装载/代数断言必红
+    const run = await service.run(mid, { entry: 'boot' });   // boot 续跑语境（判据只在 boot 杀——用例 21b 真身入口）
     expect(run.result).toBe('failed');
     expect((run as { error: string }).error, '返回 error 含 switch-without-generation').toContain('switch-without-generation');
     expect(loadSpy, '未以当前态重建（零装载）').not.toHaveBeenCalled();
@@ -223,7 +246,7 @@ maybe('Y6 T11：run() 入口代数判据 + 损坏态（真 PG——用例 21/21b
     expect(service.isFrozen(PID), 'FAILED 只读维持（frozen 保留）').toBe(true);
 
     // ④（用例 41④）：再跑一次不改写（stage 已 FAILED，无出边；attempt/error/stage 三列不变）
-    const run2 = await service.run(mid);
+    const run2 = await service.run(mid, { entry: 'boot' });
     expect(run2.result).toBe('failed');
     expect((run2 as { error: string }).error, '第二次 run 返回持留的 error').toBe(afterFirst?.error ?? '');
     const afterSecond = await opOf(mid);

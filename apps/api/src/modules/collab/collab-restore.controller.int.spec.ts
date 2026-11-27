@@ -34,11 +34,13 @@ import { PrismaClient } from '@prisma/client';
 import { createHash, randomUUID } from 'node:crypto';
 import * as Y from 'yjs';
 import { ForbiddenException } from '@nestjs/common';
+import type { Logger } from '@nestjs/common';
 import type { Request } from 'express';
 import { CANVAS_DOC_SCHEMA_VERSION, toReadModel } from '@flowweb/shared';
 import { CollabRestoreController } from './collab-restore.controller';
-import { CollabMaintenanceService } from './collab-maintenance.service';
+import { CollabMaintenanceService, type CollabMaintenanceHost } from './collab-maintenance.service';
 import { CanvasDocUpdateRepository } from './canvas-doc-update.repository';
+import { CollabDocRegistryService } from './collab-doc-registry.service';
 import { ProjectPermissionService } from '../team/project-permission.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { ensureProjectFixture, cleanupProjectFixture, FIXTURE_TEAM } from '../../test-utils/db-fixtures';
@@ -60,6 +62,7 @@ const UID_ADMIN = 'u-t12-admin';
 
 const sha256hex = (b: Buffer) => createHash('sha256').update(b).digest('hex');
 const uid = (tag: string) => `y6-t12-${tag}-${randomUUID().slice(0, 8)}`;
+const noopLogger = { log: () => {}, warn: () => {}, error: () => {}, debug: () => {}, verbose: () => {}, fatal: () => {} } as unknown as Logger;
 
 /** 节点构造（toReadModel 读面形态——与 T9/T10 夹具同款）。 */
 function nodeMap(tag: string): Y.Map<unknown> {
@@ -124,7 +127,22 @@ maybe('Y6 T12 恢复控制器五端点（真 PG——用例 23/36/46 + T6 字符
   let prisma: PrismaClient;
   const prismaService = new PrismaService();   // service 面（测试态 writeGateProxy 生效）
   const repo = new CanvasDocUpdateRepository(prismaService as never);
+  const registry = new CollabDocRegistryService(repo as never, {} as never);   // ④′ 全链路档：DR 真身（rebuild/equivalence）
   const service = new CollabMaintenanceService(prismaService as never, repo);
+  // fix-round-1 ④′：POST→REBUILDING 恢复重建须 host 缝（rebuildDocFaithful/vacuumEquivalent 真身——
+  // T11/T9 int 同款 host 形态）。既有档（resume roll-forward、abort、拒绝映射）不消费 host 面零影响。
+  const host: CollabMaintenanceHost = {
+    logger: noopLogger,
+    docConnections: () => [],
+    hardClose: () => {},
+    thawQuotaAndWait: async () => {},
+    isQuotaFrozen: () => false,
+    releaseResidentDoc: async () => {},
+    switchWalGeneration: async () => {},
+    rebuildDocFaithful: (source) => registry.rebuildDocFaithful(source),
+    vacuumEquivalent: (a, b) => registry.vacuumEquivalent(a, b),
+  };
+  service.bindHost(host);
   const perm = new ProjectPermissionService(prismaService);
   const ctl = new CollabRestoreController(perm, prismaService as never, service);
 
@@ -421,6 +439,37 @@ maybe('Y6 T12 恢复控制器五端点（真 PG——用例 23/36/46 + T6 字符
     expect(head.generation, '同键重放不换代').toBe(GEN);
     expect(head.maintenanceId, '终态重放不开闸').toBeNull();
     expect(await opCount(), '重放不新建 op 行').toBe(2);
+  });
+
+  // ═══ ④′ fresh POST 全链路（fix-round-1 Ruling D——锁死「POST 合法坐标全链路可达 COMPLETED」）═══
+  it("④′ POST 合法坐标 → 后台 run() 轮询到 COMPLETED、代数=target、快照恢复生效（入口判据不拦新鲜驱动）", async () => {
+    // 夹具形态复用 committed-resume 档：头行 + 指针快照 (GEN, rev0)——restore 坐标=同 GEN/rev0（代数<target）
+    const state = makeState('fresh-post');
+    await seedDoc(GEN, state);
+    const key = `k-${randomUUID()}`;
+
+    const out = await ctl.restore(PID_TEAM, reqOf(UID_TEAM_OWNER, { key }), restoreBody());
+
+    // 修前（判据块无 entry 缝）：POST 后 fire-and-forget run() 入口即杀——op 落 ABORTED/restore-resume-unsupported，
+    // 轮询永不达 COMPLETED（超时红）。修后：POST→run 不带 entry=新鲜驱动，全链路跑到终态。
+    expect(out).toEqual({ ok: true, maintenanceId: expect.any(String), stage: 'REQUESTED' });
+    const mid = out.maintenanceId;
+    const stage = await waitTerminal(mid);
+    expect(stage, 'POST 合法坐标全链路可达 COMPLETED（§3.3.9/用例 40）').toBe('COMPLETED');
+    const head = await headOf();
+    expect(head.generation, '代数=targetGeneration').toBe(TARGET);
+    expect(head.maintenanceId, 'COMPLETED 清闸').toBeNull();
+    expect((await opOf(mid))!.stage).toBe('COMPLETED');
+    // 快照恢复生效：新代 rev0 指针快照的字节=restoreTargetHash 输入（=rev1 可见态——seedDoc 同款独立断言面）
+    const restored = await prisma.canvasDocSnapshot.findUniqueOrThrow({
+      where: { projectId_generation_snapshotRev: { projectId: PID_TEAM, generation: TARGET, snapshotRev: 0n } },
+    });
+    const doc = createCanvasDoc();
+    try {
+      Y.applyUpdate(doc, new Uint8Array(restored.state));
+      expect(doc.getMap('nodes').get('n0'), '恢复后新代快照含源态节点').toBeTruthy();
+    } finally { doc.destroy(); }
+    expect(await opCount(), '恰一个 op').toBe(1);
   });
 
   // ═══ ⑤ abort ═══
