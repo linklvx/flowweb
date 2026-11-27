@@ -203,7 +203,6 @@ async function waitForLifecycleWaiter(timeoutMs = 10_000): Promise<boolean> {
     const nodeId = `mid-${randomUUID().slice(0, 8)}`;
     await seedDeleted(nodeId);   // R0: DELETED 当前行（seq1）
     const ob = await seedObligation(nodeId);
-    const probe = new PrismaClient();
 
     // F1（删除翻转）未提交：R0 → isCurrent=false，插入 R1 DELETED（当前）
     let f1Prepared = false;
@@ -230,19 +229,32 @@ async function waitForLifecycleWaiter(timeoutMs = 10_000): Promise<boolean> {
       }, { timeout: 60_000, maxWait: 5_000 });
     };
 
-    // 注入点：族锁语句返回后（第一条）起 F2 并等它就绪，再让被测事务继续读当前行
-    const realQueryRaw = prisma.$queryRaw.bind(prisma);
+    // 注入点：族锁语句返回后（第一条）起 F2 并等它就绪，再让被测事务继续读当前行。
+    // **必须保持事务亲和性**（评审 I-1）：spy root `prisma.$queryRaw` 会让语句走自动提交连接、
+    // 脱离被测事务（自证实测 ownVisible=false）。改为 spy `ledger.ledgerTx`，先取真身完成
+    // SET LOCAL（通行证），再把 $queryRaw 包一层同事务 Proxy——其余方法原样绑定 tx。
+    const realLedgerTx = ledger.ledgerTx.bind(ledger);
     let injected = false;
-    const spy = vi.spyOn(prisma, '$queryRaw').mockImplementation((async (q: unknown, ...args: unknown[]) => {
-      const res = await (realQueryRaw as unknown as (a: unknown, ...b: unknown[]) => Promise<unknown>)(q, ...args);
-      const sql = Array.isArray(q) ? (q as string[]).join('') : String(q);
-      if (!injected && sql.includes('FROM "NodeLifecycle"') && !sql.includes('isCurrent')) {
-        injected = true;
-        startF2();
-        for (let i = 0; i < 500 && !f2Prepared; i += 1) await new Promise((r) => setTimeout(r, 5));
-        expect(f2Prepared, 'F2 必须已写两行并持锁').toBe(true);
-      }
-      return res;
+    const ledgerTxSpy = vi.spyOn(ledger, 'ledgerTx').mockImplementation((async (raw: unknown) => {
+      const tx = await (realLedgerTx as unknown as (r: unknown) => Promise<Record<string | symbol, unknown>>)(raw);
+      return new Proxy(tx, {
+        get(target, prop, receiver) {
+          if (prop !== '$queryRaw') return Reflect.get(target, prop, target);
+          const real = Reflect.get(target, prop, target) as (a: unknown, ...b: unknown[]) => Promise<unknown>;
+          return async (q: unknown, ...args: unknown[]) => {
+            const res = await real.call(target, q, ...args);
+            const sql = Array.isArray(q) ? (q as string[]).join('') : String(q);
+            if (!injected && sql.includes('FROM "NodeLifecycle"') && !sql.includes('isCurrent')) {
+              injected = true;
+              startF2();
+              for (let i = 0; i < 500 && !f2Prepared; i += 1) await new Promise((r) => setTimeout(r, 5));
+              expect(f2Prepared, 'F2 必须已写两行并持锁').toBe(true);
+            }
+            return res;
+          };
+        },
+        // 保留原 receiver 语义（对象恒等/内部私有槽不因 Proxy 换绑）
+      } as ProxyHandler<Record<string | symbol, unknown>>);
     }) as never);
 
     try {
@@ -260,10 +272,9 @@ async function waitForLifecycleWaiter(timeoutMs = 10_000): Promise<boolean> {
       if (f2Done) await f2Done;
       await drainP;
     } finally {
-      spy.mockRestore();
+      ledgerTxSpy.mockRestore();
       releaseF1();
       releaseF2();
-      await probe.$disconnect();
     }
 
     const intent = await prisma.generationIntent.findUniqueOrThrow({ where: { id: ob.intentRowId } });

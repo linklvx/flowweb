@@ -1085,7 +1085,7 @@ if (curRows[0]?.state === 'ACTIVE') {
 - **只跳过这一笔**：`drainRefundObligations` 的 for 循环照常推进，其它项目的义务不受影响。
 - **不把 `lockProject` 塞进资金事务**：恢复事务是「项目锁 → 生命周期行」，资金事务是「余额锁 → 生命周期行」——两边都不会反过来等对方，**锁序不成环**。资金域「先 `lockBalance`」的契约不动。
 - **清扫器侧**：当前行 ACTIVE 时跳过 `collectExecFinalize`（不新造义务），**仍调 `drainRefundObligations`**（队列继续转）。
-- **公平抢到锁的旧删除可以先退款再被恢复盖过**：这是 v6 已接受的「扣费不随快照回滚」。判定与退款同一事务之后，不再存在「画布上节点已活着、这笔退款还按删除收口」——**该结论以两语句形态为前提**（Ruling E 勘误：单语句 `AND isCurrent FOR UPDATE` 在 EPQ 下会返回 0 行而误判删除；见上）。
+- **公平抢到锁的旧删除可以先退款再被恢复盖过**：这是 v6 已接受的「扣费不随快照回滚」。判定与退款同一事务之后，不再存在「画布上节点已活着、这笔退款还按删除收口」——**该结论以「族锁两次 + 平读」形态为前提**（Ruling E 勘误：单语句与「一次族锁 + `AND isCurrent FOR UPDATE`」在 EPQ 下都会返回 0 行而误判删除；见上）。
 - **Ruling F（2026-11-28 边界登记，未在本次实现）**：A3 结清走 `RefundObligation` 的 `unique(intentRowId,execSeq)` 槽并置 `SETTLED`，而 intent 保持 `RUNNING`；若节点随后**再次被删除**，`collectExecFinalize` 的 `skipDuplicates` 无法重建 PENDING 义务——该 intent 的冻结只能由 deadline reaper（`rollbackRunning`）兜底释放，而非删除义务即时收口。义务语义（「节点当前不可交付」）在第二次删除时不成立。**处置未定**：可选 SETTLED 可再武装、或把唯一键并入 lifecycleSeq/义务代；属 spec 设计缺口，移交终审 triage，不在 T13 内改。
 - `GenerationIntent` 已有 `projectId`/`nodeId`（`schema.prisma:1464-1465`），无需 join。
 
