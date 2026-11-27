@@ -94,7 +94,7 @@
 14. **A1 `persistError` 必须真的落库**：先读 `projectId`、`lockProject` 事务内 `updateMany`、**无空 catch**；写失败就抛出。调用方不得报告「已 FAILED」而库行仍是原 stage。所有 FAILED 写入（损坏态、VERIFYING 失败、DRAINING 超时、外层 catch）与 `resume()` 的拨回 VERIFYING 全走持锁写。
 15. **A2 提交点前的失败必须 ABORTED 且解冻**：`vacuumReplace` 抛错且锁内代数 `< target` ⇒ `switchingStage` 返 `{ok:false, reason:'switch-tx-rolled-back'}`；恢复重建抛错 ⇒ `reason='restore-rebuild-failed'`。两者都由 `run()` 走 ABORTED 分支 + `frozen.delete`。已提交的失败才落 FAILED。
 16. **A4 墓碑去重带代且与判定同事务**：`FEED_TOMBSTONE`/`NODE_DELETED` 各自一把事务、首句 `lockProject`、重读当前行；墓碑去重加 `generation = 当时 CanvasDoc.generation`；事件写入用 `appendEventInTx(tx)`，**不用 `appendEvent()`**（另开连接，看不到未提交代数、不能同生共死）。
-17. **A5 关闸事务锁住目标快照行**：四项校验的 PK 点读用 `SELECT … FOR SHARE`；`pruneSnapshots` 的 DELETE 会等这把锁，`NOT EXISTS` 提交后可见 op。
+17. **A5 关闸事务锁住目标快照行**：四项校验的 PK 点读用 `SELECT … FOR SHARE`；`pruneSnapshots` 的 DELETE 会等这把锁。**且剪枝必须两段式**（先 `SELECT … FOR NO KEY UPDATE` 取候选并等锁、再单独 `DELETE`）——单语句 `DELETE … NOT EXISTS` 在锁等待后不会重判子查询，`NOT EXISTS` 仍用语句起始快照（T7 PG16 实测，§3.3.1 A5）。
 18. **A6 所有者能 resume**：恢复控制器加 `POST …/restore/resume`，鉴权同另四端点；只接代数已前进的 FAILED。同键重放不论终态都返回原 op、不换代；重试必须换键。同项目并发的对账主路径是关闸 `UPDATE` 的 **0 行分支**（`lockProject` 把同项目请求串行）；`P2002` 只兜「两笔都已过事务外 `findUnique`、且不共享同一把项目锁」的窗口。跨项目同键 = `IDEMPOTENCY_KEY_MISMATCH`，响应不含对方 `maintenanceId`。
 
 ### 0.4 第六轮对齐（v8 定死；下文及 plan 与本节冲突时以本节为准）
@@ -546,6 +546,7 @@ FOR SHARE
 ```
 
 - 剪枝的 DELETE 会等这把锁：**请求先提交** ⇒ 剪枝随后见 `NOT EXISTS` 为假（op 已在）并保留该行；**剪枝先提交** ⇒ 请求见缺行抛 404，闸一并回滚。
+- **但光有 `FOR SHARE` + 单语句 `DELETE … NOT EXISTS` 抗不住（T7 真库实测，PG16）**：被行锁挡住的 DELETE 在锁释放后只对**目标行谓词**做 EvalPlanQual 重判，`NOT EXISTS` 子查询**仍用语句起始快照**——看不见阻塞者事务提交时插入的 op，于是照删目标行。因此 `pruneSnapshots` 必须**两段式**：第一段对删除域候选行 `SELECT … FOR NO KEY UPDATE`（等请求事务的 `FOR SHARE` 释放、并取到新快照），第二段单独发 `DELETE`（此时 `NOT EXISTS` 看得见已提交的 op）。两段同一事务；候选锁按 `snapshotRev` 升序取（无环）。**只加 `NOT EXISTS` 不加两段式 = 用例 45① 红。**
 - 这把锁只在请求事务内存活（毫秒级：一次 PK 点读 + SHA-256 + op INSERT），不进九段。
 - 事务外的坐标预读（`restore-points` 目录同源）**不加锁**、不作判据。
 
@@ -1420,7 +1421,7 @@ if (curRows[0]?.state === 'ACTIVE') {
 | A2 | 提交前失败落 ABORTED | `vacuumReplace` 非 drift 抛错 ⇒ `switchingStage` 返 `switch-tx-rolled-back`。其余未预期抛错（含换代前 hash 事务）走 `run()` 外层 catch 一条路径，按库内代数与库内 stage 分档（§0.4-4）。已提交的失败仍 FAILED，只许 resume |
 | A3 | 退款判定进资金事务 | `drainRefundObligation` 在 `lockBalance` **之后**对 `NodeLifecycle` 当前行 `SELECT … FOR UPDATE`：`ACTIVE` ⇒ 该笔 `SETTLED` 零资金动作；`DELETED`/无行 ⇒ 原逻辑。**只跳这一笔**（不整段 return，不饿死他人）。清扫器跳过 `collect` 但**仍调 `drain`**。不把 `lockProject` 放进资金事务 |
 | A4 | 墓碑去重带当前代 | `FEED_TOMBSTONE`/`NODE_DELETED` 各自一把事务、首句 `lockProject`、重读当前行；去重加 `generation = 当时 CanvasDoc.generation`；事件写 `appendEventInTx(tx)`（**不用 `appendEvent()`**——另开连接、看不到未提交代数、不能同生共死） |
-| A5 | 关闸事务锁快照行 | 校验 #3 的 PK 点读改 `SELECT … FOR SHARE`；剪枝 DELETE 等锁，请求先提交则 `NOT EXISTS` 见 op 保留、剪枝先提交则请求 404 闸回滚 |
+| A5 | 关闸事务锁快照行 | 校验 #3 的 PK 点读改 `SELECT … FOR SHARE`；`pruneSnapshots` 两段式（`FOR NO KEY UPDATE` 候选后单独 `DELETE`）——单语句 `NOT EXISTS` 在锁等待后不重判子查询，会照删目标行（§3.3.1 A5 实测）。请求先提交则 `NOT EXISTS` 见 op 保留、剪枝先提交则请求 404 闸回滚 |
 | A6 | 所有者能 resume | 恢复控制器加 `POST …/restore/resume`（鉴权同另四端点）；只接代数已前进的 FAILED；同键重放不论终态返回原 op、不换代。同项目并发对账走 0 行分支；`P2002` 是跨锁窗兜底（§0.4-3） |
 
 **五轮评审收口位置**：B1→§3.3.2；B2→§3.3.3；B3→§3.3.4；B4→§3.1；第二轮 ①→§3.1；②→§3.2；③→§3.3.5；④→§3.3.3/§3.3.4；第三轮 16→§3.3.10（落点被 20 取代）；17→§3.2；18→§3.3.1/§3.3.9；19→§3.2；第四轮 20(+21 为其第二半)→§3.3.10+§3.3.11；22→§3.3.1/§3.3.3；23→§3.3.2/§3.3.6；24→**被 A1 吸收**；第五轮 A1→§3.3.5；A2→§3.3.5/§3.3.8；A3→§3.3.11；A4→§3.3.11；A5→§3.3.1；A6→§3.3.9。
