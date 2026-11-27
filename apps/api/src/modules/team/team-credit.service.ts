@@ -435,19 +435,29 @@ export class TeamCreditService {
       // （清扫器侧的预判有窗口：判定后恢复可把节点翻回 ACTIVE，随后仍按「已删除」退款）。
       // 锁序：资金事务恒为 lockBalance → 生命周期行（禁在本事务加 lockProject——不成环）。
       //
-      // **两语句形态（Y6 T13 fix round 1 / Ruling E，EPQ 实测）**：单语句
-      // `WHERE … AND isCurrent FOR UPDATE` 若在翻转事务（旧行 isCurrent=false + 新 ACTIVE 行 INSERT，
-      // 与恢复/撤销同形）未提交时开始，会阻塞在旧行锁上；提交后按 EvalPlanQual 只重判**旧行**谓词
-      // （isCurrent=false 不再匹配），而新插入行不在该语句快照里 ⇒ 返回 0 行 ⇒ 按「缺失=DELETED」退款。
-      // 拆两步：先锁节点族行（不带 isCurrent）等翻转提交，再新开语句读当前行（新快照可见新行）。
+      // **两族锁 + 平读（Y6 T13 fix round 2 / Ruling E，EPQ 实测）**。翻转形态=旧行 UPDATE
+      // isCurrent=false + 新 ACTIVE 行 INSERT（恢复/撤销同形）。三种写法在 READ COMMITTED 下都不对：
+      //  ① 单语句 `WHERE … AND isCurrent FOR UPDATE`：语句在翻转未提交时开始会阻塞在旧行锁上，
+      //     提交后按 EvalPlanQual 只重判**旧行**谓词（isCurrent=false 不再匹配），新插入行不在该
+      //     语句快照里 ⇒ 0 行 ⇒ 按「缺失=DELETED」退款。
+      //  ② 一次族锁 + 再 `AND isCurrent FOR UPDATE`：族锁快照可能漏掉上一笔翻转刚插入的当前行
+      //     （提交落在两条语句之间），第二条语句仍落进 ① 的 EPQ 空集。
+      //  ③ 一次族锁 + 平读：族锁漏锁的那行可被下一笔翻转更新，平读会看到「翻转未提交的旧版本」。
+      // 定案=族锁两次（谓词只含 projectId+nodeId ⇒ EPQ 恒可重判；第二次的新快照覆盖两锁之间存在
+      // 提交的翻转，并把新当前行真正锁住）+ 平读（新快照取最新提交态）。此后再有翻转必须先改当前
+      // 行=阻塞在本事务的行锁上，故平读结论在提交前不会被推翻（仅余「抢锁在判定之后」的
+      // spec 已接受竞态）。
+      await tx.$queryRaw`
+        SELECT 1::int AS one FROM "NodeLifecycle"
+        WHERE "projectId" = ${intent.projectId}::text AND "nodeId" = ${intent.nodeId}::text
+        FOR UPDATE`;
       await tx.$queryRaw`
         SELECT 1::int AS one FROM "NodeLifecycle"
         WHERE "projectId" = ${intent.projectId}::text AND "nodeId" = ${intent.nodeId}::text
         FOR UPDATE`;
       const curRows = await tx.$queryRaw<{ state: string }[]>`
         SELECT state FROM "NodeLifecycle"
-        WHERE "projectId" = ${intent.projectId}::text AND "nodeId" = ${intent.nodeId}::text AND "isCurrent"
-        FOR UPDATE`;
+        WHERE "projectId" = ${intent.projectId}::text AND "nodeId" = ${intent.nodeId}::text AND "isCurrent"`;
       if (curRows[0]?.state === 'ACTIVE') {
         // 节点已回到画布：这笔义务零资金动作结清——不 CAS FAILED、不冲销冻结。只跳过这一笔
         // （外层 for 继续下一笔，不饿死其它项目的义务）。

@@ -1053,19 +1053,27 @@ v6 的形态是「清扫器先开短事务判 ACTIVE → 提交 → 再调 `coll
 const tx = await this.ledger.ledgerTx(raw);
 await this.ledger.lockBalance(tx, intent.teamId);
 // A3：这笔意图对应的节点当前还在册且活着？
-// **两语句（Ruling E，2026-11-28 EPQ 实测勘误）**：单语句 `WHERE … AND isCurrent FOR UPDATE`
-// 若在翻转事务（旧行 isCurrent=false + 新 ACTIVE 行 INSERT——恢复/撤销同形）未提交时开始，
-// 会阻塞在旧行锁上；该翻转提交后按 EvalPlanQual 只重判**旧行**谓词（isCurrent=false 不再匹配），
-// 而新插入行不在该语句快照里 ⇒ 返回 0 行 ⇒ 按「缺失=DELETED」退款（窗口并未关闭）。
-// 拆两步：先锁节点族行（不带 isCurrent）等翻转提交，再新开语句读当前行（新快照可见新行）。
+// **两族锁+平读（Ruling E，2026-11-28 EPQ 实测勘误）**：翻转形态=旧行 UPDATE isCurrent=false
+// + 新 ACTIVE 行 INSERT（恢复/撤销同形）。三种写法在 READ COMMITTED 下都有洞：
+//  ① 单语句 `WHERE … AND isCurrent FOR UPDATE`：翻转未提交时开始会阻塞在旧行锁上，提交后
+//     EvalPlanQual 只重判**旧行**谓词（isCurrent=false 不再匹配），新插入行不在该语句快照里
+//     ⇒ 0 行 ⇒ 按「缺失=DELETED」退款。
+//  ② 一次族锁 + `AND isCurrent FOR UPDATE`：族锁快照可能漏掉上一笔翻转刚插入的当前行
+//     （提交落在两条语句之间），第二条语句仍落进 ① 的 EPQ 空集。
+//  ③ 一次族锁 + 平读：族锁漏锁的行可被下一笔翻转更新，平读看到「翻转未提交的旧版本」。
+// 定案=族锁两次（谓词只含 projectId+nodeId ⇒ EPQ 恒可重判；第二次的新快照覆盖存在提交的
+// 翻转并锁住新当前行）+ 平读（新快照取最新提交态）。
+await tx.$queryRaw`
+  SELECT 1::int AS one FROM "NodeLifecycle"
+  WHERE "projectId" = ${intent.projectId}::text AND "nodeId" = ${intent.nodeId}::text
+  FOR UPDATE`;
 await tx.$queryRaw`
   SELECT 1::int AS one FROM "NodeLifecycle"
   WHERE "projectId" = ${intent.projectId}::text AND "nodeId" = ${intent.nodeId}::text
   FOR UPDATE`;
 const curRows = await tx.$queryRaw<{ state: string }[]>`
   SELECT state FROM "NodeLifecycle"
-  WHERE "projectId" = ${intent.projectId}::text AND "nodeId" = ${intent.nodeId}::text AND "isCurrent"
-  FOR UPDATE`;
+  WHERE "projectId" = ${intent.projectId}::text AND "nodeId" = ${intent.nodeId}::text AND "isCurrent"`;
 if (curRows[0]?.state === 'ACTIVE') {
   // 节点已回到画布：这笔义务零资金动作结清（不 CAS FAILED、不冲销冻结）
   await tx.refundObligation.updateMany({ where: { id: ob.id, state: 'PENDING' }, data: { state: 'SETTLED' } });

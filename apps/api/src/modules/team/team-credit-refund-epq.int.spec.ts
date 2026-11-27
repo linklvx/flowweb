@@ -18,7 +18,7 @@
 // 运行：cd apps/api && DATABASE_URL="postgresql://flowweb:flowweb_dev@localhost:5432/flowweb" \
 //   pnpm exec vitest run -c vitest.int.config.ts src/modules/team/team-credit-refund-epq.int.spec.ts
 // 前提：真 PG（dev 库）；无 DATABASE_URL 整档 skip。
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -146,17 +146,21 @@ async function waitForLifecycleWaiter(timeoutMs = 10_000): Promise<boolean> {
     await seedDeleted(nodeId);
     const flip2 = await startFlipUncommitted(nodeId);
     const twoP = prisma.$transaction(async (tx) => {
+      // 首锁：等翻转提交（EPQ 重判后可能一行都锁不到——正是本档要复现的形态）
       await tx.$queryRaw`SELECT 1::int AS one FROM "NodeLifecycle"
         WHERE "projectId" = ${PID}::text AND "nodeId" = ${nodeId}::text FOR UPDATE`;
+      // 再锁一次：新快照能看见翻转插入的行，且谓词不含 isCurrent ⇒ EPQ 重判仍命中、锁得住
+      await tx.$queryRaw`SELECT 1::int AS one FROM "NodeLifecycle"
+        WHERE "projectId" = ${PID}::text AND "nodeId" = ${nodeId}::text FOR UPDATE`;
+      // 平读（无 FOR UPDATE）：此时该节点已无在飞翻转
       return tx.$queryRaw<{ state: string }[]>`
         SELECT state FROM "NodeLifecycle"
-        WHERE "projectId" = ${PID}::text AND "nodeId" = ${nodeId}::text AND "isCurrent"
-        FOR UPDATE`;
+        WHERE "projectId" = ${PID}::text AND "nodeId" = ${nodeId}::text AND "isCurrent"`;
     });
     await waitForLifecycleWaiter(10_000);
     await flip2.release();
     const two = await twoP;
-    expect(two, '两语句形态必须见到翻转后的 ACTIVE 行').toHaveLength(1);
+    expect(two, '两族锁+平读形态必须见到翻转后的 ACTIVE 行').toHaveLength(1);
     expect(two[0]!.state).toBe('ACTIVE');
     const actual = await prisma.nodeLifecycle.findFirst({ where: { projectId: PID, nodeId, isCurrent: true } });
     expect(actual!.state, '库内真值').toBe('ACTIVE');
@@ -193,6 +197,81 @@ async function waitForLifecycleWaiter(timeoutMs = 10_000): Promise<boolean> {
     expect(frozenAfter, '冻结额不变').toBe(frozenBefore);
     expect(drained.collected, '这一笔不得计入 collected').toBe(0);
   }, 60_000);
+
+  // ═══ ④ 第一族锁与读当前行之间的窗口（复评 C1 剩余面）═══
+  it('④ 翻转在第一族锁之后、读当前行之前完成：drain 必须仍判 ACTIVE（EPQ 窗不得从第二条语句漏回）', async () => {
+    const nodeId = `mid-${randomUUID().slice(0, 8)}`;
+    await seedDeleted(nodeId);   // R0: DELETED 当前行（seq1）
+    const ob = await seedObligation(nodeId);
+    const probe = new PrismaClient();
+
+    // F1（删除翻转）未提交：R0 → isCurrent=false，插入 R1 DELETED（当前）
+    let f1Prepared = false;
+    let releaseF1!: () => void;
+    const f1Gate = new Promise<void>((r) => { releaseF1 = r; });
+    const f1Done = prisma.$transaction(async (tx) => {
+      await tx.nodeLifecycle.updateMany({ where: { projectId: PID, nodeId, isCurrent: true }, data: { isCurrent: false } });
+      await tx.nodeLifecycle.create({ data: { projectId: PID, nodeId, lifecycleSeq: 2n, isCurrent: true, state: 'DELETED', walSeq: 0n } });
+      f1Prepared = true;
+      await f1Gate;
+    }, { timeout: 60_000, maxWait: 5_000 });
+
+    // F2（恢复翻转）在第一族锁之后启动：R1 → isCurrent=false，插入 R2 ACTIVE（当前）
+    let f2Prepared = false;
+    let releaseF2!: () => void;
+    const f2Gate = new Promise<void>((r) => { releaseF2 = r; });
+    let f2Done: Promise<unknown> | null = null;
+    const startF2 = () => {
+      f2Done = prisma.$transaction(async (tx) => {
+        await tx.nodeLifecycle.updateMany({ where: { projectId: PID, nodeId, isCurrent: true }, data: { isCurrent: false } });
+        await tx.nodeLifecycle.create({ data: { projectId: PID, nodeId, lifecycleSeq: 3n, isCurrent: true, state: 'ACTIVE', walSeq: 0n } });
+        f2Prepared = true;
+        await f2Gate;
+      }, { timeout: 60_000, maxWait: 5_000 });
+    };
+
+    // 注入点：族锁语句返回后（第一条）起 F2 并等它就绪，再让被测事务继续读当前行
+    const realQueryRaw = prisma.$queryRaw.bind(prisma);
+    let injected = false;
+    const spy = vi.spyOn(prisma, '$queryRaw').mockImplementation((async (q: unknown, ...args: unknown[]) => {
+      const res = await (realQueryRaw as unknown as (a: unknown, ...b: unknown[]) => Promise<unknown>)(q, ...args);
+      const sql = Array.isArray(q) ? (q as string[]).join('') : String(q);
+      if (!injected && sql.includes('FROM "NodeLifecycle"') && !sql.includes('isCurrent')) {
+        injected = true;
+        startF2();
+        for (let i = 0; i < 500 && !f2Prepared; i += 1) await new Promise((r) => setTimeout(r, 5));
+        expect(f2Prepared, 'F2 必须已写两行并持锁').toBe(true);
+      }
+      return res;
+    }) as never);
+
+    try {
+      for (let i = 0; i < 500 && !f1Prepared; i += 1) await new Promise((r) => setTimeout(r, 5));
+      expect(f1Prepared, 'F1 必须已写两行并持锁').toBe(true);
+      const drainP = teamCredit.drainRefundObligations();
+      // 等 drain 的第一族锁阻塞在 F1 上，再放行 F1
+      const waiter1 = await waitForLifecycleWaiter(10_000);
+      expect(waiter1, '第一族锁必须真阻塞在 F1 上').toBe(true);
+      releaseF1();
+      await f1Done;
+      // 此时注入点已把 F2 起好并持锁；等 drain 的后续语句阻塞在 F2 上（或已完成）
+      await new Promise((r) => setTimeout(r, 300));
+      releaseF2();
+      if (f2Done) await f2Done;
+      await drainP;
+    } finally {
+      spy.mockRestore();
+      releaseF1();
+      releaseF2();
+      await probe.$disconnect();
+    }
+
+    const intent = await prisma.generationIntent.findUniqueOrThrow({ where: { id: ob.intentRowId } });
+    const actual = await prisma.nodeLifecycle.findFirst({ where: { projectId: PID, nodeId, isCurrent: true } });
+    expect(actual!.state, '布景自证：当前行 ACTIVE').toBe('ACTIVE');
+    expect(intent.status, '当前行 ACTIVE ⇒ 不 CAS FAILED（旧两语句形态在此红）').toBe('RUNNING');
+    expect((await prisma.refundObligation.findUniqueOrThrow({ where: { id: ob.obligationId } })).state).toBe('SETTLED');
+  }, 90_000);
 
   // ═══ ③ 反档：翻转先提交（用例 44 既有形态）——行为不变 ═══
   it('③ 反档：翻转先提交 → 同样按 ACTIVE 结清（既有用例 44 语义不回归）', async () => {
