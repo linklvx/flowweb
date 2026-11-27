@@ -143,7 +143,7 @@
 | `:870-898` | ② 前缀重放（`PAGE_ROWS=500`）+ `tombstone = encodeStateAsUpdate(temp, SV(temp))`（`:897`） |
 | `:900-945` | ③ 发布事务（`FOR SHARE` → fence → `FOR UPDATE` → 三元组 CAS → INSERT 快照 `ON CONFLICT DO NOTHING` → 指针 + `purgeBelowSeq`）；预算 `5s/2s` |
 | `:947-967` | ④ **发布事务之外** `purgeBelow`（`PURGE_BATCH_ROWS=500`）→ `pruneSnapshots` → `dischargePurgeObligation`；失败只 WARN |
-| **锁面** | `compact()` 全程**不拿 `lockProject`**（advisory 只在 `appendBatch` 约 `:249` 与 `vacuumReplace` 约 `:727`）；发布事务只拿 gate 行与 doc 行 |
+| **锁面** | `compact()` 发布事务**不拿 `lockProject`**（advisory 只在 `appendBatch` 约 `:249` 与 `vacuumReplace` 约 `:727`）；发布事务只拿 gate 行与 doc 行。**例外（Y6 T7 起）：`compact()` 成功路径会调 `pruneSnapshots`，其事务首句取 `lockProject`**——只做项目级串行化（消跨锚点锁序倒置），不改发布事务本身的锁面 |
 | `:1142-1177` | `pruneSnapshots`：当代 `rev < MIN(top2)`；旧代 `rev < MAX(同代)`；两式带 pin 排除；`:1176` `void currentRev` |
 | `:1198-1211` | `resumePurges` **只扫 `purgeBelowSeq IS NOT NULL`**，逐 doc `purgeBelow`+`pruneSnapshots`+`dischargePurgeObligation` |
 | `:619-621` | `count(projectId)` = `prisma.canvasDocUpdate.count({where:{projectId}})`，**生产零调用方**（死代码转活） |
@@ -458,7 +458,7 @@ ORDER BY d."projectId" ASC LIMIT 50
 
 **维护关闸的接线（收口 2：正确性落 DELETE，调用方跳过只是优化）**
 
-调用方跳过继续做（避免白跑一次全量重放）：折叠候选 SQL、`resumePurges` 扫描、旧代扫描、`maybeCompact` 前置判断、`hydrateWithRecovery` 前置判断。**但这些都不构成正确性保证**——`maybeCompact` 先读闸、再调 `compact()`，中间仍可能被 REQUESTED 插进来；`compact()` 本身不拿 `lockProject`，`purgeBelow` 在发布事务之外删行。因此**正确性只认删除语句自己的谓词**：
+调用方跳过继续做（避免白跑一次全量重放）：折叠候选 SQL、`resumePurges` 扫描、旧代扫描、`maybeCompact` 前置判断、`hydrateWithRecovery` 前置判断。**但这些都不构成正确性保证**——`maybeCompact` 先读闸、再调 `compact()`，中间仍可能被 REQUESTED 插进来；`compact()` 的**发布事务**不拿 `lockProject`（只有其成功路径调用的 `pruneSnapshots` 拿，见上表），`purgeBelow` 在发布事务之外删行。因此**正确性只认删除语句自己的谓词**：
 
 1. **`purgeBelow` 的两批 DELETE 各加闸谓词**（`repository:989-1000` 的 `CanvasDocUpdate` 批删 与 `:1009-1016` 的 `CanvasDocCoalesced` 单语句）：
 
