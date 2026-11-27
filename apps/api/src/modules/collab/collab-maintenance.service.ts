@@ -280,20 +280,20 @@ export class CollabMaintenanceService {
   /** 闸事务内的恢复点五校验（spec §3.3.1 #1-#5——**在 UPDATE 成功之后、create 之前**）。
    *  任一不过抛 typed error 让外层事务回滚（**禁 return {ok:false}**——会提交孤儿闸）。
    *  返回校验 #3 点读到的快照行 `stateSeq`（restoreStateSeq 抄它；请求体不传）。
-   *  A5 的 `FOR SHARE` 归 T7——本任务用 plain 读。 */
+   *  A5（Y6 T7）：校验 #3 的点读=**FOR SHARE**（`readSnapshotRowForShare` 显式传本事务 tx——
+   *  锁活到本事务结束）；plain 读不取锁，剪枝的候选行锁等不到它。 */
   private async validateRestorePointInTx(
     tx: Prisma.TransactionClient,
     projectId: string,
     gatedGeneration: number,
     restore: RestoreRequestCoords,
   ): Promise<{ stateSeq: bigint }> {
-    void tx;   // A5 的 FOR SHARE 归 T7（届时改 readSnapshotRowForShare(tx, …)）；本任务 plain 读
     // #1 确认代=锁内 CanvasDoc.generation（rebalance 后重发=stale）
     if (restore.confirmGeneration !== gatedGeneration) throw new RestoreRequestError('RESTORE_GENERATION_STALE');
     // #2 快照代不得晚于当前代
     if (restore.generation > gatedGeneration) throw new RestoreRequestError('RESTORE_POINT_FUTURE');
-    // #3 PK 点读快照行（缺行=404，不折空——恢复硬契约）
-    const snapshot = await this.repo.readSnapshotRow(projectId, restore.generation, restore.snapshotRev);
+    // #3 PK 点读快照行（缺行=404，不折空——恢复硬契约；A5：FOR SHARE 抗剪枝）
+    const snapshot = await this.repo.readSnapshotRowForShare(tx, projectId, restore.generation, restore.snapshotRev);
     if (snapshot == null) throw new RestoreRequestError('RESTORE_POINT_UNAVAILABLE');
     // #4 字节自证（请求事务内校验过的字节与重建时读的一致——快照行零 UPDATE）
     if (createHash('sha256').update(snapshot.state).digest('hex') !== snapshot.stateHash) throw new RestoreRequestError('RESTORE_SNAPSHOT_CORRUPT');
@@ -426,6 +426,28 @@ export class CollabMaintenanceService {
         // 恢复校验失败：事务已回滚（闸一并回滚）——映射为 outcome code
         collabMaintenanceRequestedTotal.inc({ source: opts.source, result: requestResultLabel(err.code) });
         return { ok: false, code: err.code };
+      }
+      if ((err as { code?: string }).code === 'P2002') {
+        // A6 唯一约束兜底（spec §0.4-3 ③）：`create` 撞 `idempotencyKey @unique`=跨锁窗并发（不同项目
+        // 才可能——同项目被 lockProject 串行进 0 行分支）。**捕获位置必须在事务回调之外**：P2002 抛出后
+        // PG 事务已 abort，回调内 catch 只会让 Prisma 静默把 COMMIT 变成 ROLLBACK（随后任何查询 P2010），
+        // 返回值看似成功而库零行。走到这里时事务已整笔回滚（闸/audit 一并撤销），故可在事务外重读在档行
+        // 再对账：同项目且 kind 与四坐标全同=返回在档 op（不第二次换代）；同项目任一不同=
+        // IDEMPOTENCY_PAYLOAD_MISMATCH；异项目=IDEMPOTENCY_KEY_MISMATCH（**不带对方 maintenanceId**）；
+        // 重读不到=极端并发回滚（保守拒、不重试）。三路共用同一 reconcileIdempotency（T6 口径）。
+        const reread = await this.prisma.maintenanceOperation.findUnique({ where: { idempotencyKey: opts.idempotencyKey } });
+        if (reread == null) {
+          collabMaintenanceRequestedTotal.inc({ source: opts.source, result: requestResultLabel('PROJECT_NOT_FOUND') });
+          return { ok: false, code: 'PROJECT_NOT_FOUND' };
+        }
+        const reconciled = this.reconcileIdempotency(reread, { projectId: opts.projectId, kind: opts.restore ? 'restore' : 'maintenance', restore: opts.restore });
+        if (!reconciled.ok) {
+          collabMaintenanceRequestedTotal.inc({ source: opts.source, result: requestResultLabel(reconciled.code) });
+          return reconciled;
+        }
+        // 撞键者的 create 说明对方事务已提交（若对方回滚则本 INSERT 会成功）——按「已提交重放」计口径
+        collabMaintenanceRequestedTotal.inc({ source: opts.source, result: 'idempotent-replay' });
+        return reconciled;
       }
       throw err;   // 其余错误照原样抛（现行为不变）
     }

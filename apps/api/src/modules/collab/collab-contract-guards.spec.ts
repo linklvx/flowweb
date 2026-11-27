@@ -83,10 +83,13 @@ describe('Y0a-1 冻结契约扫描', () => {
     expect(f.src).toMatch(/stateSeq: bigint;/);                                  // 形状字段声明在位
     expect(f.src).not.toMatch(/prisma|\$queryRaw|\$executeRaw|canvasDoc\.|canvasDocUpdate\./);   // 纯函数零 DB
   });
-  it('契约 10 Y6 T6 正向锚：collab-maintenance.service.ts 的 stateSeq token=快照行内容水位点读抄列（restoreStateSeq）——零 CanvasDoc 态列写、快照读经 repo.readSnapshotRow 单源', () => {
+  it('契约 10 Y6 T6 正向锚：collab-maintenance.service.ts 的 stateSeq token=快照行内容水位点读抄列（restoreStateSeq）——零 CanvasDoc 态列写、快照读经 repo.readSnapshotRow* 单源（Y6 T7 起=FOR SHARE 带 tx 形态）', () => {
     const f = prodFiles.find((f) => f.name === Y6_RESTORE_REQUEST)!;
-    // 点读取列在位（readSnapshotRow 单源——禁第二装载实现/禁直读 canvasDocSnapshot 拼装）
-    expect(f.src).toMatch(/this\.repo\.readSnapshotRow\(/);
+    // 点读取列在位（readSnapshotRow* 单源——禁第二装载实现/禁直读 canvasDocSnapshot 拼装）。
+    // Y6 T7：校验 #3 升级为 readSnapshotRowForShare（A5 锁面）——正向锚随锁面收紧：必须是
+    // **显式传调用方 tx** 的形态（自开事务=锁在返回前释放，等于没锁），且 plain 读形态不得回来。
+    expect(f.src).toMatch(/this\.repo\.readSnapshotRowForShare\(\s*tx,/);
+    expect(f.src).not.toMatch(/this\.repo\.readSnapshotRow\(/);
     expect(f.src).not.toMatch(/canvasDocSnapshot\./);
     // 抄列形态在位：快照行 stateSeq → MaintenanceOperation.restoreStateSeq（人读记录列）
     expect(f.src).toMatch(/return \{ stateSeq: snapshot\.stateSeq \}/);

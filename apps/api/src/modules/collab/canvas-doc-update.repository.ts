@@ -1216,37 +1216,83 @@ export class CanvasDocUpdateRepository {
   /** T11 保留策略：当前代 2 份（指针行+其前一 rev）+旧代各最终 1 份（新快照发布后删旧）。
    *  指针行恒保留（两式删除域均排除 top 集合；currentSnapshotRev∈当代 top-1）。
    *  C2-2a（红⑤-a）：pin 存活谓词进删除语句——canary pin 坐标引用的快照行不删（readAt 快照 PK
-   *  读面；pinned 快照落出 top-2 的发布窗内由本谓词幸存，pin 过期后下轮 resumePurges 收敛）。 */
+   *  读面；pinned 快照落出 top-2 的发布窗内由本谓词幸存，pin 过期后下轮 resumePurges 收敛）。
+   *  Y6 T7（spec §3.3.1 A5 / 用例 45①）：**两段式**——先对候选行取行锁（`FOR NO KEY UPDATE`，
+   *  与恢复请求事务里校验 #3 的 `FOR SHARE` 在同一行上互斥：请求持锁未提交时本段在此等待；
+   *  用 NO KEY 档而非 FOR UPDATE：只与 SHARE/NO KEY UPDATE/UPDATE 冲突，不与外键的 KEY SHARE 冲突），
+   *  再单独发 DELETE（新语句=新快照）。单语句 DELETE 做不到：被行锁挡住的 DELETE 走
+   *  EvalPlanQual 只重判**目标行**谓词，`NOT EXISTS(<op 子查询>)` 仍用语句起始快照 ⇒ 阻塞者
+   *  提交后看不见它新插入的 op 行，照删目标行（PG16 真库实测）。第二段还带「未终态 restore
+   *  目标行」保护谓词：请求先提交 ⇒ 新快照可见该 op ⇒ 目标行被排除（spec §0.4-2）。两代同形
+   *  （恢复可指向旧代快照——旧代 DELETE 同样是删除域）；行锁顺序两式均按 snapshotRev 升序
+   *  （LockRows 在 Sort 之上）⇒ 并发调用者取锁序一致，无环。 */
   async pruneSnapshots(projectId: string, currentGeneration: number, currentRev: bigint): Promise<void> {
-    // 当代：保留 top-2 rev（指针+前一发布）
-    await this.prisma.$executeRaw`
-      DELETE FROM "CanvasDocSnapshot" s
-      WHERE s."projectId" = ${projectId}::text AND s.generation = ${currentGeneration}::int
-        AND s."snapshotRev" < (
-          SELECT COALESCE(MIN(t.rev), 0) FROM (
-            SELECT "snapshotRev" AS rev FROM "CanvasDocSnapshot"
-            WHERE "projectId" = ${projectId}::text AND generation = ${currentGeneration}::int
-            ORDER BY "snapshotRev" DESC LIMIT 2
-          ) t
-        )
-        AND NOT EXISTS (
-          SELECT 1 FROM "CanaryPin" p
-          WHERE p."projectId" = s."projectId" AND p.generation = s.generation
-            AND p."snapshotRev" = s."snapshotRev" AND p."expiresAt" > now()
-        )`;
-    // 旧代：各代保留最大 rev 一份（vacuum 换代后的历史代快照收敛）
-    await this.prisma.$executeRaw`
-      DELETE FROM "CanvasDocSnapshot" s
-      WHERE s."projectId" = ${projectId}::text AND s.generation < ${currentGeneration}::int
-        AND s."snapshotRev" < (
-          SELECT MAX(s2."snapshotRev") FROM "CanvasDocSnapshot" s2
-          WHERE s2."projectId" = s."projectId" AND s2.generation = s.generation
-        )
-        AND NOT EXISTS (
-          SELECT 1 FROM "CanaryPin" p
-          WHERE p."projectId" = s."projectId" AND p.generation = s.generation
-            AND p."snapshotRev" = s."snapshotRev" AND p."expiresAt" > now()
-        )`;
+    await this.prisma.$transaction(async (tx) => {
+      // 第一段：当代候选行行锁（等恢复请求的 FOR SHARE；候选集=删除域超集即可，精确性交第二段）
+      await tx.$queryRaw`
+        SELECT s."snapshotRev" FROM "CanvasDocSnapshot" s
+        WHERE s."projectId" = ${projectId}::text AND s.generation = ${currentGeneration}::int
+          AND s."snapshotRev" < (
+            SELECT COALESCE(MIN(t.rev), 0) FROM (
+              SELECT "snapshotRev" AS rev FROM "CanvasDocSnapshot"
+              WHERE "projectId" = ${projectId}::text AND generation = ${currentGeneration}::int
+              ORDER BY "snapshotRev" DESC LIMIT 2
+            ) t
+          )
+        ORDER BY s."snapshotRev"
+        FOR NO KEY UPDATE`;
+      // 第一段（旧代同形）：删除域=非各代最大 rev 的旧代行
+      await tx.$queryRaw`
+        SELECT s.generation, s."snapshotRev" FROM "CanvasDocSnapshot" s
+        WHERE s."projectId" = ${projectId}::text AND s.generation < ${currentGeneration}::int
+          AND s."snapshotRev" < (
+            SELECT MAX(s2."snapshotRev") FROM "CanvasDocSnapshot" s2
+            WHERE s2."projectId" = s."projectId" AND s2.generation = s.generation
+          )
+        ORDER BY s.generation, s."snapshotRev"
+        FOR NO KEY UPDATE`;
+      // 第二段：当代真正删除（新语句快照 ⇒ NOT EXISTS 看得见先提交的 op）
+      await tx.$executeRaw`
+        DELETE FROM "CanvasDocSnapshot" s
+        WHERE s."projectId" = ${projectId}::text AND s.generation = ${currentGeneration}::int
+          AND s."snapshotRev" < (
+            SELECT COALESCE(MIN(t.rev), 0) FROM (
+              SELECT "snapshotRev" AS rev FROM "CanvasDocSnapshot"
+              WHERE "projectId" = ${projectId}::text AND generation = ${currentGeneration}::int
+              ORDER BY "snapshotRev" DESC LIMIT 2
+            ) t
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM "CanaryPin" p
+            WHERE p."projectId" = s."projectId" AND p.generation = s.generation
+              AND p."snapshotRev" = s."snapshotRev" AND p."expiresAt" > now()
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM "MaintenanceOperation" o
+            WHERE o."projectId" = s."projectId" AND o.kind = 'restore'
+              AND o.stage NOT IN ('COMPLETED', 'FAILED', 'ABORTED')
+              AND o."restoreGeneration" = s.generation AND o."restoreSnapshotRev" = s."snapshotRev"
+          )`;
+      // 旧代：各代保留最大 rev 一份（vacuum 换代后的历史代快照收敛）
+      await tx.$executeRaw`
+        DELETE FROM "CanvasDocSnapshot" s
+        WHERE s."projectId" = ${projectId}::text AND s.generation < ${currentGeneration}::int
+          AND s."snapshotRev" < (
+            SELECT MAX(s2."snapshotRev") FROM "CanvasDocSnapshot" s2
+            WHERE s2."projectId" = s."projectId" AND s2.generation = s.generation
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM "CanaryPin" p
+            WHERE p."projectId" = s."projectId" AND p.generation = s.generation
+              AND p."snapshotRev" = s."snapshotRev" AND p."expiresAt" > now()
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM "MaintenanceOperation" o
+            WHERE o."projectId" = s."projectId" AND o.kind = 'restore'
+              AND o.stage NOT IN ('COMPLETED', 'FAILED', 'ABORTED')
+              AND o."restoreGeneration" = s.generation AND o."restoreSnapshotRev" = s."snapshotRev"
+          )`;
+    }, { timeout: 10_000, maxWait: 5_000 });
     void currentRev;   // 指针行∈当代 top-1（rev 单调=pgSeq）——显式钉锚：删除域结构性排除指针行
   }
 
