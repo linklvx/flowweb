@@ -155,6 +155,15 @@ async function tombstonesOf(projectId: string, nodeId: string) {
       expect(await prisma.refundObligation.count({ where: { intentRowId: intentA.id } })).toBe(refundsBefore);
       // ⑤ ACTIVE 档只跳 collect 不跳 drain
       expect(drainSpy).toHaveBeenCalled();
+      // ⑤′ 指标锚（spec §7 / §3.3.11 观测）：三执行器 kind 各记一次 reason=node-revived
+      const { lifecycleObligationSkippedTotal } = await import('./collab-compact.metrics');
+      const skipped = (await lifecycleObligationSkippedTotal.get()).values;
+      for (const kind of ['FEED_TOMBSTONE', 'NODE_DELETED', 'EXEC_FINALIZE']) {
+        const series = skipped.find((v) => v.labels.kind === kind && v.labels.reason === 'node-revived');
+        expect(series, `指标 ${kind}/node-revived 必须有样本`).toBeDefined();
+        expect(series!.value, `指标 ${kind} 至少记一次`).toBeGreaterThanOrEqual(1);
+        expect(Object.keys(series!.labels).sort(), '禁 projectId 标签（spec §7）').toEqual(['kind', 'reason']);
+      }
       // ⑥ A3 不饿死：同 tick drain 收口 PID_B（SETTLED+FAILED+release）
       const intentBAfter = await prisma.generationIntent.findUniqueOrThrow({ where: { id: intentB.id } });
       expect(intentBAfter.status).toBe('FAILED');
@@ -171,13 +180,16 @@ async function tombstonesOf(projectId: string, nodeId: string) {
     }
   }, 30_000);
 
-  // ── Ruling 9 锁序锚：drain 时清扫器短事务已提交（项目 advisory 锁已释放）──
+  // ── Ruling 9 锁序锚（两条）：①短事务确实取过项目锁（正锚）；②drain 被调时该锁已释放 ──
   it('Ruling 9 锁序锚：drain 被调时清扫器判定短事务已提交', async () => {
     await prisma.lifecycleObligation.create({ data: {
       projectId: PID_A, nodeId: NODE_A, kind: 'EXEC_FINALIZE', walSeq: 53n,
     } });
     const probe = new PrismaClient();
     let lockFree: boolean | null = null;
+    // 正锚（评审 M3）：短事务必须**真取过**项目 advisory 锁——否则「锁已释放」在实现从不取锁时
+    // 也恒真。直接 spy 服务面 prisma 的 $executeRaw，记录 lockProject 的取锁语句是否被执行。
+    const execRaw = vi.spyOn(prisma as unknown as { $executeRaw: (...a: unknown[]) => Promise<unknown> }, '$executeRaw');
     const drainSpy = vi.spyOn(teamCredit, 'drainRefundObligations').mockImplementation(async () => {
       const rows = await probe.$queryRaw<{ ok: boolean }[]>`
         SELECT pg_try_advisory_xact_lock(hashtext(${PID_A})::bigint) AS ok`;
@@ -190,6 +202,10 @@ async function tombstonesOf(projectId: string, nodeId: string) {
       drainSpy.mockRestore();
       await probe.$disconnect();
     }
+    const tookProjectLock = execRaw.mock.calls.some((call) =>
+      String((call[0] as TemplateStringsArray)?.join?.('') ?? '').includes('pg_advisory_xact_lock'));
+    execRaw.mockRestore();
+    expect(tookProjectLock, '正锚：执行器短事务确实取过项目 advisory 锁').toBe(true);
     expect(lockFree).toBe(true);   // false=清扫器在持有项目锁的事务内进资金事务
     const ob = await prisma.lifecycleObligation.findFirst({
       where: { projectId: PID_A, nodeId: NODE_A, kind: 'EXEC_FINALIZE', walSeq: 53n },

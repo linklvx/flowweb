@@ -434,6 +434,16 @@ export class TeamCreditService {
       // A3（Y6 §3.3.11）：这笔义务对应节点当前还在册且活着？——判定必须在 lockBalance 之后
       // （清扫器侧的预判有窗口：判定后恢复可把节点翻回 ACTIVE，随后仍按「已删除」退款）。
       // 锁序：资金事务恒为 lockBalance → 生命周期行（禁在本事务加 lockProject——不成环）。
+      //
+      // **两语句形态（Y6 T13 fix round 1 / Ruling E，EPQ 实测）**：单语句
+      // `WHERE … AND isCurrent FOR UPDATE` 若在翻转事务（旧行 isCurrent=false + 新 ACTIVE 行 INSERT，
+      // 与恢复/撤销同形）未提交时开始，会阻塞在旧行锁上；提交后按 EvalPlanQual 只重判**旧行**谓词
+      // （isCurrent=false 不再匹配），而新插入行不在该语句快照里 ⇒ 返回 0 行 ⇒ 按「缺失=DELETED」退款。
+      // 拆两步：先锁节点族行（不带 isCurrent）等翻转提交，再新开语句读当前行（新快照可见新行）。
+      await tx.$queryRaw`
+        SELECT 1::int AS one FROM "NodeLifecycle"
+        WHERE "projectId" = ${intent.projectId}::text AND "nodeId" = ${intent.nodeId}::text
+        FOR UPDATE`;
       const curRows = await tx.$queryRaw<{ state: string }[]>`
         SELECT state FROM "NodeLifecycle"
         WHERE "projectId" = ${intent.projectId}::text AND "nodeId" = ${intent.nodeId}::text AND "isCurrent"

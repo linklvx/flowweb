@@ -4,8 +4,8 @@
 //
 // 消费分派（closed——kind 词表单源=lifecycle.ts OBLIGATION_KINDS）：
 //  - **FEED_TOMBSTONE → node.deleted feed 事件投递**（RuntimeEvent 写入——客户端清 Runtime Store
-//    投影；lifecycleSeq 自 NodeLifecycle 触发 walSeq 对应行取值；同代幂等：事件业务键
-//    (nodeId,generation) 已在档=直达 DONE）。
+//    投影；lifecycleSeq 自 NodeLifecycle 触发 walSeq 对应行取值；同代幂等：去重键
+//    (projectId,kind='node.deleted',generation,payload->>'nodeId') 已在档=直达 DONE）。
 //  - **NODE_DELETED → 两清扫面**（Y4a T8：VideoProject 级联臂随表整删；plan T26②卡主钉住范围收敛）：
 //    ①MediaBinding 漂移检测入队=BindingReconcileService.requestReconcile（只读检测；处置=置 dirty+runner rebuild）；
 //    ②ArtifactProjection 投递前拦截=该节点 pending/projecting 行置 orphaned（投递主拦截在
