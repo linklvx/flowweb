@@ -87,9 +87,15 @@ describe('Y0a-1 冻结契约扫描', () => {
     const f = prodFiles.find((f) => f.name === Y6_RESTORE_REQUEST)!;
     // 点读取列在位（readSnapshotRow* 单源——禁第二装载实现/禁直读 canvasDocSnapshot 拼装）。
     // Y6 T7：校验 #3 升级为 readSnapshotRowForShare（A5 锁面）——正向锚随锁面收紧：必须是
-    // **显式传调用方 tx** 的形态（自开事务=锁在返回前释放，等于没锁），且 plain 读形态不得回来。
+    // **显式传调用方 tx** 的形态（自开事务=锁在返回前释放，等于没锁）。
     expect(f.src).toMatch(/this\.repo\.readSnapshotRowForShare\(\s*tx,/);
-    expect(f.src).not.toMatch(/this\.repo\.readSnapshotRow\(/);
+    // 反向锚**只辖 validateRestorePointInTx 方法体**：A5 的锁面不得被 plain 读悄悄换回；
+    // 同文件的其它读面（T9 的 buildRestorePayload 按 spec 用 plain readSnapshotRow——零锁需求，
+    // 在事务外/REBUILDING 段消费）不受本条约束，故不做全文件否定断言。
+    const validateBody = /private async validateRestorePointInTx\([\s\S]*?\n  \}/.exec(f.src)?.[0] ?? '';
+    expect(validateBody, 'validateRestorePointInTx 方法体必须可定位（锚失效=守卫失真）').not.toBe('');
+    expect(validateBody).toMatch(/this\.repo\.readSnapshotRowForShare\(\s*tx,/);
+    expect(validateBody, 'A5：方法体内不得回退 plain 读').not.toMatch(/this\.repo\.readSnapshotRow\(/);
     expect(f.src).not.toMatch(/canvasDocSnapshot\./);
     // 抄列形态在位：快照行 stateSeq → MaintenanceOperation.restoreStateSeq（人读记录列）
     expect(f.src).toMatch(/return \{ stateSeq: snapshot\.stateSeq \}/);

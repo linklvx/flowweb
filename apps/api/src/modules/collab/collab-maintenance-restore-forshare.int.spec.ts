@@ -1,6 +1,6 @@
 // apps/api/src/modules/collab/collab-maintenance-restore-forshare.int.spec.ts
 // Y6 T7（spec §3.3.1 A5 / §0.4-3 / 用例 45）：关闸事务的 FOR SHARE 锁面 + 幂等三路的唯一约束兜底。
-// 八档（用例 45 五档 + A5 服务面锁面一档 + 跨项目快路径/P2002 各自单档）：
+// 七档（用例 45 五档 + A5 服务面锁面一档 + 跨项目 fast-path/P2002 各自单档）：
 //  ①A A5 服务面：旁路持目标快照行 FOR UPDATE ⇒ service.request() 在**校验 #3 的 FOR SHARE 点读**处
 //      阻塞（plain 读不等待——即本档 RED 的形态）；放锁后请求成功。
 //  ①  请求先提交：请求事务（闸已写+快照行 FOR SHARE 已读+op 行已建，未提交）⇒ 另一连接
@@ -112,10 +112,13 @@ maybe('Y6 T7 A5 FOR SHARE + A6 P2002 兜底（用例 45，真 PG 跨连接）', 
     .map((r) => r.snapshotRev.toString()).sort((a, b) => Number(a) - Number(b));
 
   /** 当前库上正等锁的后端数（排除轮询自身）——「对端真在等锁」的结构证据。 */
+  /** 本文件关心的「快照行锁等待者」数：只数当前语句触碰 CanvasDocSnapshot 的后端
+   *  （排除库内任何无关活动把『有等待』断言喂成真）。 */
   const lockWaiters = async () =>
     (await probe.$queryRaw<{ n: number }[]>`
       SELECT count(*)::int AS n FROM pg_stat_activity
-      WHERE datname = current_database() AND wait_event_type = 'Lock' AND pid <> pg_backend_pid()`)[0]!.n;
+      WHERE datname = current_database() AND wait_event_type = 'Lock' AND pid <> pg_backend_pid()
+        AND query LIKE '%CanvasDocSnapshot%'`)[0]!.n;
 
   /** 指定项目 lockProject 键上的 advisory 等待者数（键=hashtext 高低 32 位，与 project-lock.ts 同源）。 */
   const advisoryWaiters = async (pid: string) =>

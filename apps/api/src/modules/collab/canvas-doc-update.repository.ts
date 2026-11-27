@@ -1224,10 +1224,16 @@ export class CanvasDocUpdateRepository {
    *  EvalPlanQual 只重判**目标行**谓词，`NOT EXISTS(<op 子查询>)` 仍用语句起始快照 ⇒ 阻塞者
    *  提交后看不见它新插入的 op 行，照删目标行（PG16 真库实测）。第二段还带「未终态 restore
    *  目标行」保护谓词：请求先提交 ⇒ 新快照可见该 op ⇒ 目标行被排除（spec §0.4-2）。两代同形
-   *  （恢复可指向旧代快照——旧代 DELETE 同样是删除域）；行锁顺序两式均按 snapshotRev 升序
-   *  （LockRows 在 Sort 之上）⇒ 并发调用者取锁序一致，无环。 */
+   *  （恢复可指向旧代快照——旧代 DELETE 同样是删除域）。
+   *  **并发保证=per-project 串行化**：事务首句 `lockProject`（advisory xact 锁；本仓锁序①），
+   *  故同项目同时最多一个 prune 处于两段式区间内——跨**锚点**（并发调用者传不同
+   *  `currentGeneration`）的取锁序倒置结构性不成立（修前：T1 锚 5 先锁 gen5 再要 gen0-3、
+   *  T2 锚 3 先锁 gen3 再要 gen0 ⇒ 40P01）。两条语句必须**同在本锁定事务内**（行锁跨语句存活
+   *  才是两段式的意义；拆成两条 autocommit 语句＝没锁）。 */
   async pruneSnapshots(projectId: string, currentGeneration: number, currentRev: bigint): Promise<void> {
     await this.prisma.$transaction(async (tx) => {
+      // 锁序①（R15 单源）：per-project advisory xact 锁——同项目 prune 串行化，消跨锚点锁序倒置。
+      await lockProject(tx, projectId);
       // 第一段：当代候选行行锁（等恢复请求的 FOR SHARE；候选集=删除域超集即可，精确性交第二段）
       await tx.$queryRaw`
         SELECT s."snapshotRev" FROM "CanvasDocSnapshot" s
@@ -1292,7 +1298,7 @@ export class CanvasDocUpdateRepository {
               AND o.stage NOT IN ('COMPLETED', 'FAILED', 'ABORTED')
               AND o."restoreGeneration" = s.generation AND o."restoreSnapshotRev" = s."snapshotRev"
           )`;
-    }, { timeout: 10_000, maxWait: 5_000 });
+    }, { timeout: 15_000, maxWait: 5_000 });   // 预算>请求事务上界（10s）——等待者不得比被等者先超时
     void currentRev;   // 指针行∈当代 top-1（rev 单调=pgSeq）——显式钉锚：删除域结构性排除指针行
   }
 

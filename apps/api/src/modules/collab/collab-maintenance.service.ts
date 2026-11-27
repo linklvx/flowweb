@@ -435,6 +435,8 @@ export class CollabMaintenanceService {
         // 再对账：同项目且 kind 与四坐标全同=返回在档 op（不第二次换代）；同项目任一不同=
         // IDEMPOTENCY_PAYLOAD_MISMATCH；异项目=IDEMPOTENCY_KEY_MISMATCH（**不带对方 maintenanceId**）；
         // 重读不到=极端并发回滚（保守拒、不重试）。三路共用同一 reconcileIdempotency（T6 口径）。
+        // 假设：本事务内的 create 只有 idempotencyKey 这**一个**唯一约束可撞（该表其余唯一面=主键
+        // maintenanceId，由 randomUUID 生成、同事务内不重号）——故不按 err.meta.target 分列判定。
         const reread = await this.prisma.maintenanceOperation.findUnique({ where: { idempotencyKey: opts.idempotencyKey } });
         if (reread == null) {
           collabMaintenanceRequestedTotal.inc({ source: opts.source, result: requestResultLabel('PROJECT_NOT_FOUND') });

@@ -1662,7 +1662,9 @@ if (isMain()) {
   //  vacuumReplace 保留同键锁（T12 状态机化收口锚——census⑩ ⚠️ 注记兑现）。**Y1c T27 收尾 I-3'
   //  （Controller 裁定 (a) 接线）：appendBatch 恢复锁先行**=$transaction 首语句（lifecycle inTx 写面
   //  串行化——flush↔reconciler 并发窗 lifecycleSeq MAX+1 分配去重；T10 删锁论据只覆盖帙行面）——
-  //  期望值 1→2（vacuumReplace+appendBatch；compact 维持去锁）。CLI
+  //  期望值 1→2（vacuumReplace+appendBatch；compact 维持去锁）。**Y6 T7：pruneSnapshots 两段式加锁**——
+  //  两段式（行锁等 FOR SHARE → 新语句 DELETE）在并发调用者锚点不同时锁序倒置（40P01，真库实证），
+  //  修法=事务首句 lockProject（per-project 串行化，仓锁序①）——期望值 2→3。CLI
   //  collab-renumber-layer.mjs 离线锁保留（跨进程保险，api 停写前提）。canvas_doc_update_seq 全仓清零
   //  （DROP 迁移 20261024140000——nextval 生产消费=旧单帧 append 已随 T9 退役；CLI 改道 MAX(seq)+1）。
   //  计法：C1-0 起 lockProject 单源=collab/project-lock.ts（repo private 抽出改 import——this. 前缀随
@@ -1675,7 +1677,7 @@ if (isMain()) {
     const lockSrcFile = files.find((p) => relOf(p) === 'apps/api/src/modules/collab/project-lock.ts');
     const lockCalls = repoFile ? (byFile.get(repoFile).stripped.match(/\blockProject\(/g) ?? []).length : -1;
     const lockSrcDefs = lockSrcFile ? (byFile.get(lockSrcFile).stripped.match(/function lockProject\(|function lockScope\(/g) ?? []).length : -1;
-    const lockPass = lockCalls === 2 && lockSrcDefs === 2;   // T27 收尾 I-3'：vacuumReplace+appendBatch 恢复锁先行（lifecycle inTx 写面——裁定 (a)）；compact 维持清零；C1-0 抽出后单源定义面=project-lock.ts（+lockScope scope 维）
+    const lockPass = lockCalls === 3 && lockSrcDefs === 2;   // T27 收尾 I-3'：vacuumReplace+appendBatch 恢复锁先行（lifecycle inTx 写面——裁定 (a)）；Y6 T7：+pruneSnapshots（两段式跨锚点锁序倒置的串行化面）；compact 维持清零；C1-0 抽出后单源定义面=project-lock.ts（+lockScope scope 维）
     const seqDetails = [];
     for (const p of files) {
       const rel = relOf(p);
@@ -1692,10 +1694,10 @@ if (isMain()) {
     } catch { /* 结构性缺失由 cliLock=-1 兜底判红 */ }
     const cliPass = cliLock === 1 && cliSeq === 0;   // 离线 CLI 同键锁保留（与 vacuumReplace 互斥保险）+序列清零
     report('㉞',
-      `doc 写路径 advisory lock 面（census⑩ T10 锚+T27 收尾 I-3' 恢复——repo lockProject 恰 2 调用点=vacuumReplace〔T12 收口〕+appendBatch〔lifecycle inTx 写面串行化——Controller 裁定 (a)〕+CLI 离线锁保留；compact 维持清零+canvas_doc_update_seq src+CLI 面清零）`,
+      `doc 写路径 advisory lock 面（census⑩ T10 锚+T27 收尾 I-3' 恢复——repo lockProject 恰 3 调用点=vacuumReplace〔T12 收口〕+appendBatch〔lifecycle inTx 写面串行化——Controller 裁定 (a)〕+pruneSnapshots〔Y6 T7 两段式串行化〕+CLI 离线锁保留；compact 维持清零+canvas_doc_update_seq src+CLI 面清零）`,
       lockPass && seqDetails.length === 0 && cliPass,
       [
-      ...(!lockPass ? [`lockProject 调用点=${lockCalls}（期望恰 2=vacuumReplace+appendBatch〔I-3' 恢复〕）/单源定义=${lockSrcDefs}（期望恰 2=lockProject+lockScope——C1-0 抽出 project-lock.ts 后 this. 前缀退役）——compact 须清零`] : []),
+      ...(!lockPass ? [`lockProject 调用点=${lockCalls}（期望恰 3=vacuumReplace+appendBatch〔I-3' 恢复〕+pruneSnapshots〔Y6 T7〕）/单源定义=${lockSrcDefs}（期望恰 2=lockProject+lockScope——C1-0 抽出 project-lock.ts 后 this. 前缀退役）——compact 须清零`] : []),
         ...seqDetails,
         ...(!cliPass ? [`CLI renumber：锁消费点=${cliLock}（期望恰 1）/序列残留=${cliSeq}（期望 0）`] : []),
       ]);
