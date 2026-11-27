@@ -613,7 +613,7 @@ export class CollabMaintenanceService {
 
   /** SWITCHING 段动作：单 PG 事务（vacuumReplace DB 族+同事务 stage 写）→提交后 close 4410+切 WAL+清进程态。
    *  幂等：generation≥target=前次提交已落 → 跳重切只做事务后动作。 */
-  private async switchingStage(pid: string, maintenanceId: string, sourceGeneration: number, targetGeneration: number, payload: { state: Buffer; updateRowCount: number }): Promise<{ ok: true } | { ok: false; reason: 'generation-drift' | 'gate-frozen' | 'canary-pin-active' }> {
+  private async switchingStage(pid: string, maintenanceId: string, sourceGeneration: number, targetGeneration: number, payload: { state: Buffer; updateRowCount: number }): Promise<{ ok: true } | { ok: false; reason: 'generation-drift' | 'gate-frozen' | 'canary-pin-active' | 'switch-tx-rolled-back' }> {
     const live = await readCanvasDocHead(this.prisma, pid);
     if (live.status === 'found' && live.row.generation >= targetGeneration) {
       // 前次 SWITCHING 已提交（崩溃窗 roll-forward）——只补事务后动作
@@ -628,9 +628,18 @@ export class CollabMaintenanceService {
       // T27 收口 M-1(quality)：透传 drift throw 附着的锁内实读 dbGeneration（roll-forward 判据真值——
       // 修前回填 sourceGeneration=恒假死分支）
       if (err?.vacuumRowsDrifted) return { aborted: 'rows-drifted' as const, dbGeneration: err.dbGeneration ?? sourceGeneration };
-      throw err;
+      // Y6 T8（spec §3.3.5 A2）：事务内任何其他未预期抛错（对齐/投影/DB 错）⇒ 整笔回滚——
+      // 代数不变、增量行集不变、无新快照行。收成净 abort 档（非 FAILED：库是干净的，FAILED 会把
+      // 项目钉在只读闸上）。cause 只用于日志/分诊，不改变 detail 形状。
+      return { aborted: 'switch-tx-rolled-back' as const, cause: (err as Error).message };
     });
     if ('aborted' in replaced) {
+      // Y6 T8：换代事务整体回滚=SWITCHING 前净退出（run() → ABORTED+解冻，重试从同一 payload 重来）。
+      // 原始 message 只进日志（detail 固定值供外部按档匹配——spec §3.3.8 ⑦）。
+      if (replaced.aborted === 'switch-tx-rolled-back') {
+        this.logger.error(`switch tx rolled back for ${pid}: ${replaced.cause}`);
+        return { ok: false, reason: 'switch-tx-rolled-back' };
+      }
       // C2-1：换代前置 OpsGate 拒（FROZEN/fail-closed）——非 drift 档（解冻 ack 前重试恒拒；
       // ABORTED detail 如实分档，运维分诊=冻结处置序 runbook §14）
       if (replaced.aborted === 'gate-frozen') return { ok: false, reason: 'gate-frozen' };
@@ -813,8 +822,30 @@ export class CollabMaintenanceService {
         }
       } catch (err) {
         const msg = (err as Error).message;
-        await this.persistError(maintenanceId, stage, msg);
-        this.logger.error(`maintenance run failed at ${stage} for ${pid}: ${msg}`);
+        // Y6 T8（spec §3.3.5 A2 / §0.4-4）：未预期抛错的分档**唯一 ABORTED 写路径**（buildRestorePayload
+        // 与换代前 restoreTargetHash 事务都不包第二层 catch——异常落到这里）。分档读**库内**代数与
+        // 库内 stage（循环变量 stage 是进程内进度，不代表库真值）：
+        //  · kind='restore' 且未过提交点（generation < target）且库内 stage≠SWITCHING ⇒ 库是干净的
+        //    （重建/写 hash 失败，换代未发生）⇒ ABORTED+解冻，可重试；FAILED 会把项目钉在只读闸上。
+        //  · 已提交 ⇒ FAILED 只许 resume（roll-forward 重跑 VERIFYING）。
+        //  · 库内 SWITCHING 且代数未前进 ⇒ 损坏态（stage 写与换代同事务，结构性不可达）——转移表
+        //    禁 SWITCHING→ABORTED ⇒ 持锁 FAILED 人工核对（switch-without-generation）。
+        //  · kind='maintenance' ⇒ 零改动行为（FAILED 只读维持）。
+        let failStage: MaintenanceStage = stage;
+        if (op.kind === 'restore') {
+          const head = await readCanvasDocHead(this.prisma, pid);
+          const dbStage = (await this.readStage(maintenanceId))?.stage;
+          if (dbStage) failStage = dbStage;
+          const committed = head.status === 'found' && head.row.generation >= op.targetGeneration;
+          if (!committed && dbStage !== 'SWITCHING') {
+            stage = await this.advance(maintenanceId, 'ABORTED', { detail: { reason: 'restore-rebuild-failed' } });
+            this.frozen.delete(pid);
+            this.logger.error(`restore pre-commit abort for ${pid}: ${msg}`);
+            return { result: 'aborted', stage, detail: 'restore-rebuild-failed' };
+          }
+        }
+        await this.persistError(maintenanceId, failStage, msg);
+        this.logger.error(`maintenance run failed at ${failStage} for ${pid}: ${msg}`);
         return { result: 'failed', stage: 'FAILED', error: msg };
       } finally {
         this.running.delete(pid);
