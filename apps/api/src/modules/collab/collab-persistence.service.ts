@@ -14,6 +14,9 @@ import { CanvasDocUpdateRepository } from './canvas-doc-update.repository';
 import { CollabSpoolService } from './collab-spool.service';
 import { CollabPgBreakerService } from './collab-pg-breaker.service';
 import { ImportCoverageTracker } from './collab-import-tracker';
+import { decideCompactFoldHead, decideCompactFoldBytes } from './collab-compact-gate';
+import { readCompactFoldParams } from './collab-compact.config';
+import { collabCompactGateTotal } from './collab-compact.metrics';
 import { isFkGone } from './pg-error.util';
 import { isProjectErasedError } from './collab-erased-error';
 import { isGateApplyOrigin, classifyDocUpdateOrigin } from '@flowweb/shared';
@@ -736,10 +739,38 @@ export class CollabPersistenceService {
    *  Y0a-1（spec v2.4 §1.3）：仅 compacted===true 开新窗——abandoned 不开窗（窗口仍从上次成功起算，
    *  早已过期⇒下次 store 立即重试）；empty 同不开窗（无行时 attempt=一次 findMany(0)，代价可忽略）。
    *  Y0b-4 T3（Q-B 白名单点②）：成功后真值校准——仅 pending 队列空时采纳（newSnapshot=持久化真值
-   *  口径，活 doc 含未 store delta 时非空跳过，留待下一测量点）；truth 族留 gateway=经 host 缝。 */
+   *  口径，活 doc 含未 store delta 时非空跳过，留待下一测量点）；truth 族留 gateway=经 host 缝。
+   *  Y6 T14（spec §3.1/§0.4-9）：最小间隔早退**留在查库之前**（import COMPACT_INTERVAL_MS，计
+   *  gate{interval}，此轮 readCompactFoldHead 零调用）→ 段一 stats → 维护关闸 → 行数/行龄门 →
+   *  need 时段二 SUM → 字节门 → go 才调 repo.compact。段一/段二抛错 → gate{stats-error} 且不写
+   *  lastCompactAt（下一轮立即重试）；**catch 只包两段 stats 读取**——repo.compact 抛错仍向外传
+   *  （调用点计 compact_failure，本函数语义不变）。无 CanvasDoc 行=null → 静默跳过（不计错）。 */
   async maybeCompact(projectId: string): Promise<void> {
     const last = this.lastCompactAt.get(projectId);
-    if (last !== undefined && Date.now() - last < COMPACT_INTERVAL_MS) return;
+    if (last !== undefined && Date.now() - last < COMPACT_INTERVAL_MS) {
+      collabCompactGateTotal.inc({ result: 'interval' });   // §0.4-9：早退要计数（两侧同发）
+      return;
+    }
+    try {
+      const head = await this.repo.readCompactFoldHead(projectId);
+      if (head === null) return;   // 懒建档档：无 CanvasDoc 行——静默跳过（Ruling 13：不计 stats-error）
+      if (head.maintenanceId !== null) { collabCompactGateTotal.inc({ result: 'maintenance' }); return; }   // 维护关闸（调用方跳过=优化；正确性落 DELETE 谓词）
+      const p = { minIntervalMs: COMPACT_INTERVAL_MS, ...readCompactFoldParams() };   // 最小间隔单源=import 常量（禁读 env/写死 60000）
+      const decision = decideCompactFoldHead(head, last, Date.now(), p);
+      if ('go' in decision && decision.go) collabCompactGateTotal.inc({ result: decision.reason });
+      else if ('need' in decision) {
+        const pendingBytes = await this.repo.readCompactFoldBytes(projectId, head.generation, head.stateSeq);
+        const bytes = decideCompactFoldBytes(pendingBytes, head.baseBytes, p);
+        collabCompactGateTotal.inc({ result: bytes.reason });
+        if (!bytes.go) return;
+      } else { collabCompactGateTotal.inc({ result: 'interval' }); return; }   // interval：台账早退已过（时间只前进，纯函数再判不可达）——仍按接线次序计 interval 后返回
+    } catch (err) {
+      // 段一/段二失败（P2024 前科）：本轮不折 + 不写台账（下一轮立即重试）；不向调用点抛。
+      // 为什么失败不能折：段一失败只能解释为库/连接异常——此时折叠会让 worker 首 tick 把风暴放回来。
+      collabCompactGateTotal.inc({ result: 'stats-error' });
+      this.host.logger.warn(`compact stats 读取失败（本轮不折，下一轮重试）for ${projectId}: ${(err as Error).message}`);
+      return;
+    }
     const compactT0 = Date.now();   // Y0b-5 T10：compact 耗时（门早退不计时——只测 repo.compact 实跑）
     let r: Awaited<ReturnType<CanvasDocUpdateRepository['compact']>>;
     try {

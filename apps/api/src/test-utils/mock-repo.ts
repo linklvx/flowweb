@@ -16,6 +16,9 @@ export interface MockRepo {
   readWatermark: ReturnType<typeof vi.fn>;   // Y1c T12：withDoc canonical 名世代真值读面（缺省 null=gen0 裸名）
   readGeneration: ReturnType<typeof vi.fn>;   // Y1c T12：auth 世代准入真值读面（缺省 null=gen0）
   assertSchemaGenerationDiscipline: ReturnType<typeof vi.fn>;   // Y1c T12：schemaVersion⇒generation 启动断言（boot 消费——缺省放行）
+  readCompactFoldHead: ReturnType<typeof vi.fn>;   // Y6 T14：compact 段一 stats 读面（缺省=行数达标可折——既有「时间窗过⇒compact」用例语义保持）
+  readCompactFoldBytes: ReturnType<typeof vi.fn>;   // Y6 T14：compact 段二 SUM 读面（缺省 0——只在段一 need 时被调）
+  pruneSnapshots: ReturnType<typeof vi.fn>;   // Y6 T14：poller 旧代收敛扫描消费面（缺省 no-op）
 }
 
 export function createMockRepo(over: Partial<MockRepo> = {}): MockRepo {
@@ -32,6 +35,11 @@ export function createMockRepo(over: Partial<MockRepo> = {}): MockRepo {
     readWatermark: vi.fn(async () => null),   // Y1c T12：行缺失=gen0（canonical=裸名——存量装置零变化）
     readGeneration: vi.fn(async () => null),   // Y1c T12：行缺失=gen0（auth 世代准入缺省放行裸名）
     assertSchemaGenerationDiscipline: vi.fn(async () => undefined),   // Y1c T12：缺省无违例（用例可覆写拒启形态）
+    // Y6 T14：段一缺省=行数达标（32 行=MIN_ROWS）⇒「时间窗过即 compact」的既有用例语义保持；用例可覆写
+    // 任意 stats 形态（pendingRows/行龄/字节/维护关闸）。段二缺省 0（rows/age 放行时零调用），剪枝缺省 no-op。
+    readCompactFoldHead: vi.fn(async () => ({ generation: 1, stateSeq: 0n, pendingRows: 32, oldestPendingAgeMs: 0, baseBytes: 0, maintenanceId: null })),
+    readCompactFoldBytes: vi.fn(async () => 0),
+    pruneSnapshots: vi.fn(async () => undefined),
     ...over,
   };
   // 委托本身也是 vi.fn：用例可直接 repo.hydrateWithRecovery.mockResolvedValueOnce(...) 覆写；

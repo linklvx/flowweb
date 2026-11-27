@@ -1176,10 +1176,7 @@ if (isMain()) {
     'apps/api/src/modules/collab/collab-persistence.service.ts': {   // T40 B1：模块级 const 历史豁免 1（COMPACT_INTERVAL_MS——随 Persistence 域自 gateway 迁移，T34 复核保留结论沿承：值经 dotenv 先行在位、无 NODE_ENV 类 default 归一化需求、消费面 compact 判据非部署档位）
       COMPACT_INTERVAL_MS: 1,
     },
-    'apps/api/src/modules/collab/collab-compact.poller.ts': {   // Y1c T11：worker compact 轮询周期键（COMPACT_POLL_INTERVAL_MS——COMPACT_INTERVAL_MS 同族豁免形态：值经 dotenv 先行在位、Number()||默认缺省档、消费面=worker 轮询周期非部署档位）
-      COMPACT_POLL_INTERVAL_MS: 1,
-    },
-    'apps/api/src/modules/collab/collab-compact.config.ts': {   // Y6 T1：compact env 读面单点（函数内惰性读——七个 COLLAB_COMPACT_* 键各一次；默认值落读面/越界钳制不拒启；COMPACT_INTERVAL_MS 不在此文件——persistence 既有条目单点）
+    'apps/api/src/modules/collab/collab-compact.config.ts': {   // Y6 T1：compact env 读面单点（函数内惰性读——七个 COLLAB_COMPACT_* 键各一次；默认值落读面/越界钳制不拒启；COMPACT_INTERVAL_MS 不在此文件——persistence 既有条目单点）。Y6 T14：poller 侧原 COMPACT_POLL_INTERVAL_MS 条目整条删除（该文件改后零 process.env 读——setInterval 周期改经 readCompactPollIntervalMs，spec §8.2）
       COLLAB_COMPACT_POLL_INTERVAL_MS: 1,
       COLLAB_COMPACT_MIN_ROWS: 1,
       COLLAB_COMPACT_MIN_BYTES: 1,

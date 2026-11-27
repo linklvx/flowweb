@@ -1323,11 +1323,13 @@ export class CanvasDocUpdateRepository {
 
   /** T11 启动续跑（kill 在指针发布后/分批删完成前 ⇒ 重启不丢清理义务）：扫全部 purgeBelowSeq 已
    *  持久化 doc，续跑批删+保留策略收敛。幂等（无残留行=no-op）；消费方=CollabCompactPoller
-   *  onModuleInit（worker 进程）。返回续跑 doc 数（Q-M3 衰减后稳态=0——仅 kill 窗残留命中）。 */
+   *  onModuleInit（worker 进程）。返回续跑 doc 数（Q-M3 衰减后稳态=0——仅 kill 窗残留命中）。
+   *  Y6 T14（spec §3.2 缺口A 修复 3/Ruling G）：扫描加 `maintenanceId IS NULL`——维护窗内该项目的
+   *  purgeBelowSeq 义务留到终态清闸后由下一 tick 收敛（义务已持久，不丢）。 */
   async resumePurges(): Promise<number> {
     const pending = await this.prisma.$queryRaw<{ projectId: string; generation: number; purgeBelowSeq: bigint; currentSnapshotRev: bigint }[]>`
       SELECT "projectId", generation, "purgeBelowSeq", "currentSnapshotRev" FROM "CanvasDoc"
-      WHERE "purgeBelowSeq" IS NOT NULL`;
+      WHERE "purgeBelowSeq" IS NOT NULL AND "maintenanceId" IS NULL`;
     for (const p of pending) {
       await this.purgeBelow(p.projectId, p.generation, p.purgeBelowSeq);
       await this.pruneSnapshots(p.projectId, p.generation, p.currentSnapshotRev);

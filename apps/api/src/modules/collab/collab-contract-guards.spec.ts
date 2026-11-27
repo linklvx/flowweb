@@ -50,6 +50,11 @@ describe('Y0a-1 冻结契约扫描', () => {
   // SELECT 投影列，BigInt 转字符串返回人读目录）；只读 SELECT、零 CanvasDoc 态列写、零装载拼装
   //（正向形态锚见下 it）。
   const Y6_RESTORE_CONTROLLER = 'collab-restore.controller.ts';
+  // Y6 T14 登记：compact 门限两段式的两个调用方——stateSeq token=**段一出参形状字段的消费位**
+  //（CompactFoldHead.stateSeq 原样转发给 repo.readCompactFoldBytes 的 aboveSeq 入参；T3 纯函数本体
+  // 已登记同族）。两侧只经 repo 读面消费、零 canvasDoc/canvasDocUpdate 直查、零态列写（正向形态锚见下 it）。
+  const Y6_COMPACT_PERSISTENCE = 'collab-persistence.service.ts';
+  const Y6_COMPACT_POLLER = 'collab-compact.poller.ts';
 
   it('契约 1：装载读唯一入口——collab 生产文件（repository 外）不得直查 CanvasDoc+CanvasDocUpdate 拼装载', () => {
     for (const f of prodFiles) {
@@ -80,7 +85,20 @@ describe('Y0a-1 冻结契约扫描', () => {
       if (f.name === Y6_RESTORE_REQUEST) continue;   // Y6 T6 登记：恢复请求面快照行水位抄列（形态锚见下 it）
       if (f.name === Y6_COMPACT_GATE) continue;   // Y6 T3 登记：段一出参形状字段（形态锚见下 it）
       if (f.name === Y6_RESTORE_CONTROLLER) continue;   // Y6 T12 登记：目录端点快照行读列（形态锚见下 it）
+      if (f.name === Y6_COMPACT_PERSISTENCE) continue;   // Y6 T14 登记：段一出参消费位（形态锚见下 it）
+      if (f.name === Y6_COMPACT_POLLER) continue;   // Y6 T14 登记：同上（worker 侧）
       expect(f.src, f.name).not.toMatch(/stateSeq/);
+    }
+  });
+  it('契约 10 Y6 T14 正向锚：maybeCompact/poller 的 stateSeq token=段一出参原样转发（aboveSeq 入参）——零 CanvasDoc 直查、零态列写', () => {
+    for (const name of [Y6_COMPACT_PERSISTENCE, Y6_COMPACT_POLLER]) {
+      const f = prodFiles.find((x) => x.name === name)!;
+      // 消费形态在位：head.stateSeq 作为 readCompactFoldBytes 的第三实参（段二复用段一水位，不重读快照行）
+      expect(f.src, name).toMatch(/readCompactFoldBytes\([^)]*\.stateSeq/);
+      // 零直查/零态列写（读面单源=repo；装载入口不动摇）。咬 narrow 形态：raw CanvasDoc 写与
+      // canvasDocUpdate 直读一律禁；persistence 既有的 bindingsDirty 置脏（updateMany 单列）不受
+      // 本条约束（那是 binding 域既有写面，非段一水位面的载体）。
+      expect(f.src, name).not.toMatch(/canvasDocUpdate\.find|INSERT INTO "CanvasDoc"|UPDATE "CanvasDoc"/);
     }
   });
   it('契约 10 Y6 T3 正向锚：collab-compact-gate.ts 的 stateSeq token=段一出参形状字段——纯函数零 DB、零 CanvasDoc 态列写', () => {
