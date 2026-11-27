@@ -28,7 +28,7 @@
 | **A2** | **代数未前进的失败落 ABORTED 并解冻** | 对齐或重建抛错逃出 `switchingStage`，掉进 `run()` 的 catch（`:634-638`）→ `persistError` 写 FAILED，**且 catch 不清 `frozen`**。此时库是干净的（`inTx` 在 `generation+1`、整表删除之后，事务已回滚），项目却停在只读闸上 | `vacuumReplace` 抛错且锁内代数仍 `< targetGeneration` ⇒ `switchingStage` 返回 `{ok:false, reason:'switch-tx-rolled-back'}`，`run()` 走现有 ABORTED 分支并解冻。恢复重建在调 `switchingStage` **之前**抛错 ⇒ 同样 ABORTED、解冻、`reason='restore-rebuild-failed'`。等价失败/缺行/schema 不符继续用 `{ok:false}` 不抛。**已提交（代数 ≥ target）的失败仍是 FAILED**，只许 resume 重跑 VERIFYING |
 | **A3** | **退款判定放进资金事务（`lockBalance` 之后）** | v6 写「先开短事务判 ACTIVE → 再调 `drainRefundObligations`」：窗口里恢复可把节点翻回 ACTIVE，随后仍按「节点已删除」退款。且 `drainRefundObligations` 扫的是**全局 PENDING 队列**——节点已复活就整段 return 会把其它项目的退款一起饿死 | 资金事务首句仍是 `lockBalance`（`team-credit.service:433`）；**之后**按该笔意图的 `projectId + nodeId` 对 `NodeLifecycle` 当前行 `SELECT … FOR UPDATE`。当前行 `ACTIVE` ⇒ 这笔义务记 `SETTLED`，不把意图打 `FAILED`、不冲销冻结。`DELETED` 或无行 ⇒ 维持今天的 CAS 与冲销。**一批里只跳过这一笔**，后面照常收口。清扫器侧：当前行 ACTIVE 时跳过 `collectExecFinalize`，**仍调** `drainRefundObligations`。不把 `lockProject` 塞进资金事务 |
 | **A4** | **墓碑去重带当前代，且与判定同事务** | `executeFeedTombstone:177-181` 去重只看 `projectId + kind + nodeId`，**不看代**。`foldEventsToSnapshot` 只折当代事件。恢复换代后旧代 `node.deleted` 还在；用户再删该节点时去重直接返回成功 ⇒ 新代 feed 没有墓碑，**执行徽章仍显示节点活着**（交付被 fence 挡住，feed 已经错了） | `FEED_TOMBSTONE` 与 `NODE_DELETED` 各自一把事务：第一句 `lockProject`，重读当前行；`ACTIVE` ⇒ 义务记 `DONE`，不写墓碑、不打 orphaned。`DELETED` 才执行原副作用。墓碑去重加 `generation = 当时 CanvasDoc.generation`。事件写入调 `appendEventInTx(tx)` 与判定同事务提交——`appendEvent()` 另开连接，看不到未提交的代数，也不能同生共死。同代「删除→撤销→再删除」去重是原有行为，本批不改 |
-| **A5** | **关闸事务对目标快照 `FOR SHARE`** | `pruneSnapshots` 用 `NOT EXISTS` 保护未终态恢复目标行。请求事务顺序是「闸已写 → 点读快照 → create op」——在点读与插入之间剪枝事务看不见 op，把目标行删掉；请求随后提交，重建 404，操作 ABORTED | 四项校验里的 PK 点读改 `SELECT state, "stateHash", "schemaVersion", "stateSeq" … FOR SHARE`。剪枝 DELETE 等这把锁；请求先提交 ⇒ `NOT EXISTS` 能看见 op 并保留该行；剪枝先提交 ⇒ 请求见缺行抛 404，闸一并回滚 |
+| **A5** | **关闸事务对目标快照 `FOR SHARE`** | `pruneSnapshots` 用 `NOT EXISTS` 保护未终态恢复目标行。请求事务顺序是「闸已写 → 点读快照 → create op」——在点读与插入之间剪枝事务看不见 op，把目标行删掉；请求随后提交，重建 404，操作 ABORTED | 四项校验里的 PK 点读改 `SELECT state, "stateHash", "schemaVersion", "stateSeq" … FOR SHARE`。**剪枝侧两段式**：先 `SELECT … FOR NO KEY UPDATE` 候选行（等锁 + 取新快照）、再单独 `DELETE`；单语句 `DELETE … NOT EXISTS` 在锁等待后不重判子查询（T7 PG16 实测）。prune 事务**首句 `lockProject`** 做项目级串行化——不同 `currentGeneration` 锚点的两笔 prune 否则会锁序倒置（40P01）。请求先提交 ⇒ 第二段新快照见 op 并保留该行；剪枝先提交 ⇒ 请求见缺行抛 404，闸一并回滚 |
 | **A6** | **项目所有者能 resume** | 换代提交后哈希不符停在 FAILED（`maintenanceId` 仍在，重启会重新冻结）。`request()` 对「代数已 ≥ target 的 FAILED」返回 `FAILED_RESUME_REQUIRED`。现有 `POST …/maintenance/:projectId/resume`（`controller:55-62`）挂 `CollabAdminAuthGuard`，生产要 `COLLAB_ADMIN_TOKEN`——所有者把自己的项目锁死 | 恢复控制器增加 `POST …/restore/resume`，鉴权与另四个端点相同。只处理该项目**最新一条 `kind='restore'`**：代数已 ≥ target 且 stage FAILED ⇒ `resume()` 拨回 VERIFYING 再 `run()`；代数未前进 ⇒ 返回现有 `NEW_OPERATION_REQUIRED`（所有者换新幂等键走现成的 FAILED 接管）。**同键重放不论 op 已 COMPLETED/ABORTED/FAILED 都返回那一行、不再换代**；重试必须换键。并发双发撞 `idempotencyKey` 唯一约束 ⇒ 捕获后重读该行、按 `kind` 与四坐标对账，一致返回在档 op、不一致 `409 IDEMPOTENCY_PAYLOAD_MISMATCH` |
 
 ### 四轮已定、v7 维持（不再重开）
@@ -94,7 +94,7 @@
 14. **A1 `persistError` 必须真的落库**：先读 `projectId`、`lockProject` 事务内 `updateMany`、**无空 catch**；写失败就抛出。调用方不得报告「已 FAILED」而库行仍是原 stage。所有 FAILED 写入（损坏态、VERIFYING 失败、DRAINING 超时、外层 catch）与 `resume()` 的拨回 VERIFYING 全走持锁写。
 15. **A2 提交点前的失败必须 ABORTED 且解冻**：`vacuumReplace` 抛错且锁内代数 `< target` ⇒ `switchingStage` 返 `{ok:false, reason:'switch-tx-rolled-back'}`；恢复重建抛错 ⇒ `reason='restore-rebuild-failed'`。两者都由 `run()` 走 ABORTED 分支 + `frozen.delete`。已提交的失败才落 FAILED。
 16. **A4 墓碑去重带代且与判定同事务**：`FEED_TOMBSTONE`/`NODE_DELETED` 各自一把事务、首句 `lockProject`、重读当前行；墓碑去重加 `generation = 当时 CanvasDoc.generation`；事件写入用 `appendEventInTx(tx)`，**不用 `appendEvent()`**（另开连接，看不到未提交代数、不能同生共死）。
-17. **A5 关闸事务锁住目标快照行**：四项校验的 PK 点读用 `SELECT … FOR SHARE`；`pruneSnapshots` 的 DELETE 会等这把锁。**且剪枝必须两段式**（先 `SELECT … FOR NO KEY UPDATE` 取候选并等锁、再单独 `DELETE`）——单语句 `DELETE … NOT EXISTS` 在锁等待后不会重判子查询，`NOT EXISTS` 仍用语句起始快照（T7 PG16 实测，§3.3.1 A5）。
+17. **A5 关闸事务锁住目标快照行**：四项校验的 PK 点读用 `SELECT … FOR SHARE`。**剪枝侧必须两段式**：先 `SELECT … FOR NO KEY UPDATE` 取候选并等锁、再单独 `DELETE`——单语句 `DELETE … NOT EXISTS` 在锁等待后不会重判子查询，`NOT EXISTS` 仍用语句起始快照（T7 PG16 实测，§3.3.1 A5）。**prune 事务首句 `lockProject`**：两笔锚点不同的 prune 会锁序倒置（40P01），项目级串行化是唯一解。
 18. **A6 所有者能 resume**：恢复控制器加 `POST …/restore/resume`，鉴权同另四端点；只接代数已前进的 FAILED。同键重放不论终态都返回原 op、不换代；重试必须换键。同项目并发的对账主路径是关闸 `UPDATE` 的 **0 行分支**（`lockProject` 把同项目请求串行）；`P2002` 只兜「两笔都已过事务外 `findUnique`、且不共享同一把项目锁」的窗口。跨项目同键 = `IDEMPOTENCY_KEY_MISMATCH`，响应不含对方 `maintenanceId`。
 
 ### 0.4 第六轮对齐（v8 定死；下文及 plan 与本节冲突时以本节为准）
@@ -546,7 +546,7 @@ FOR SHARE
 ```
 
 - 剪枝的 DELETE 会等这把锁：**请求先提交** ⇒ 剪枝随后见 `NOT EXISTS` 为假（op 已在）并保留该行；**剪枝先提交** ⇒ 请求见缺行抛 404，闸一并回滚。
-- **但光有 `FOR SHARE` + 单语句 `DELETE … NOT EXISTS` 抗不住（T7 真库实测，PG16）**：被行锁挡住的 DELETE 在锁释放后只对**目标行谓词**做 EvalPlanQual 重判，`NOT EXISTS` 子查询**仍用语句起始快照**——看不见阻塞者事务提交时插入的 op，于是照删目标行。因此 `pruneSnapshots` 必须**两段式**：第一段对删除域候选行 `SELECT … FOR NO KEY UPDATE`（等请求事务的 `FOR SHARE` 释放、并取到新快照），第二段单独发 `DELETE`（此时 `NOT EXISTS` 看得见已提交的 op）。两段同一事务；候选锁按 `snapshotRev` 升序取（无环）。**只加 `NOT EXISTS` 不加两段式 = 用例 45① 红。**
+- **但光有 `FOR SHARE` + 单语句 `DELETE … NOT EXISTS` 抗不住（T7 真库实测，PG16）**：被行锁挡住的 DELETE 在锁释放后只对**目标行谓词**做 EvalPlanQual 重判，`NOT EXISTS` 子查询**仍用语句起始快照**——看不见阻塞者事务提交时插入的 op，于是照删目标行。因此 `pruneSnapshots` 必须**两段式**：第一段对删除域候选行 `SELECT … FOR NO KEY UPDATE`（等请求事务的 `FOR SHARE` 释放、并取到新快照），第二段单独发 `DELETE`（此时 `NOT EXISTS` 看得见已提交的 op）。两段同一事务；**事务首句 `lockProject(tx, projectId)`**——两笔锚点（`currentGeneration`）不同的 prune 会锁序倒置（40P01），项目级串行化是唯一解（T7 裸 PG 交叉锚实测）。**只加 `NOT EXISTS` 不加两段式 = 用例 45① 红；不加 `lockProject` = 并发 prune 可死锁。**
 - 这把锁只在请求事务内存活（毫秒级：一次 PK 点读 + SHA-256 + op INSERT），不进九段。
 - 事务外的坐标预读（`restore-points` 目录同源）**不加锁**、不作判据。
 
@@ -1441,6 +1441,6 @@ if (curRows[0]?.state === 'ACTIVE') {
 - §6 P8：生命周期对齐的 `MAX(lifecycleSeq)+1` 与 actor flush 并发——两写者都持同一 advisory 锁（`vacuumReplace:727` vs `persistFramesInTx`），理论无重号；探针只作实证锚。
 - §3.3.6 幂等档「换 key 重发同坐标」会产生第二次换代（内容相同）；接受并登记，不加额外幂等约束。
 - **A3 的锁面**：资金事务现在多读一次 `NodeLifecycle` 当前行（`FOR UPDATE`）。锁序是「余额 → 生命周期行」，恢复事务是「项目锁 → 生命周期行」——两者都在生命周期行上取 `FOR UPDATE`，但**没有任何一方在持生命周期行锁时去取对方的另一把锁**，因此不成环。plan 期用一条并发探针实证（余额锁与项目锁并持时无死锁）。
-- **A5 的锁面**：快照行的 `FOR SHARE` 与 `pruneSnapshots` 的 DELETE 是同一行的读写互斥；`vacuumReplace:750-753` 已有 `CanaryPin` 的 `FOR SHARE` 先例，语义同族。
+- **A5 的锁面**：快照行的 `FOR SHARE` 与 `pruneSnapshots` 第一段候选行的 `FOR NO KEY UPDATE` 是同一行的读写互斥（第二段 DELETE 才能拿到新快照）；`vacuumReplace:750-753` 已有 `CanaryPin` 的 `FOR SHARE` 先例，语义同族。prune 事务首句 `lockProject` 是**正确性组成部分**（跨锚点锁序倒置的唯一解），不是可选优化。
 - **A6 的 `P2002` 捕获点**：捕获 `idempotencyKey @unique` 冲突后重读；若重读也拿不到行（极端：另一事务回滚），按 `PROJECT_NOT_FOUND` 保守拒——不重试，避免把瞬时冲突放大成循环。
 - **对齐搬进 `vacuumReplace.inTx` 的连带面**：`switchingStage` 的第四参需扩 `expectedNodes?`，`BuildRebuildPayload` 返回联合需加 `expectedNodes?`（vacuum 分支不填）。这是签名扩宽，非冻结契约变更。

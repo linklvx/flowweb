@@ -29,7 +29,7 @@
 - **A2 边界**：只有「代数未前进」的失败落 ABORTED；**已提交（代数 ≥ target）的失败仍落 FAILED 只读**，只许 resume。
 - **A3 资金域锁序不动**：`drainRefundObligation` 事务第一句仍是 `ledger.lockBalance`；`NodeLifecycle` 的 `FOR UPDATE` 在其**之后**；**不把 `lockProject` 塞进资金事务**。判定只跳**那一笔**义务，不整段 return。
 - **A4 事件必须同事务**：`appendEventInTx(tx, …)`，**禁用 `appendEvent()`**（另开连接、看不到未提交代数）。
-- **A5**：请求事务里校验 #3 的 PK 点读必须 `FOR SHARE`，**方法签名显式传调用方 tx**（内部禁 `$transaction`——自开事务锁在返回前释放，等于没锁）。**剪枝侧必须两段式**：先 `SELECT … FOR NO KEY UPDATE` 候选行（等锁 + 取新快照）、再单独 `DELETE`；单语句 `DELETE … NOT EXISTS` 在锁等待后不会重判子查询，会照删目标行（T7 PG16 实测，spec §3.3.1 A5）。
+- **A5**：请求事务里校验 #3 的 PK 点读必须 `FOR SHARE`，**方法签名显式传调用方 tx**（内部禁 `$transaction`——自开事务锁在返回前释放，等于没锁）。**剪枝侧必须两段式**：先 `SELECT … FOR NO KEY UPDATE` 候选行（等锁 + 取新快照）、再单独 `DELETE`；单语句 `DELETE … NOT EXISTS` 在锁等待后不会重判子查询，会照删目标行（T7 PG16 实测，spec §3.3.1 A5）。**prune 事务首句 `lockProject`**（跨锚点锁序倒置的唯一解，T7 裸 PG 实测 40P01）。
 - **A6**：恢复控制器的 resume 只接「代数已前进的 FAILED」；同键重放不论终态返回原 op、不换代。
 - **幂等对账三路（开工勘误）**：一个 `reconcileIdempotency`，三处调用。规则：同项目且 `kind` 与四坐标全同=返回该 op；同项目任一不同=`IDEMPOTENCY_PAYLOAD_MISMATCH`；异项目=`IDEMPOTENCY_KEY_MISMATCH`，**绝不返回那一行**。①事务外 `findUnique`=**已提交重放**的快路径（现码 `:208-214` 只比 `projectId`，本批要补上载荷比对）；②`findUnique` 未见行、又被 `lockProject` 串到闸已写上时走 **0 行分支**，键不同才走 FAILED 接管；③`create` 撞 P2002=跨锁窗兜底，重读后规则相同，重读不到行才是 `PROJECT_NOT_FOUND`。已提交后再请求打不到 ②。同项目并发的对账主路径是 ② 不是 ③。
 - **A2 落点（对齐 spec §0.4-4）**：`restoreTargetHash` 写在换代之前的独立事务。这段抛错掉进 `run()` 外层 catch。外层 catch 是未预期抛错的**唯一** ABORTED 写路径（不在 `buildRestorePayload` 外再包一层 catch）。分档读**库内**事实：`readCanvasDocHead` 的代数 + `readStage` 的 stage。`kind='restore'` 且代数 `< target` 且库内 stage ≠ `SWITCHING` → `advance(ABORTED)` + `frozen.delete`，`detail.reason='restore-rebuild-failed'`（原始 message 进日志）。库内 `SWITCHING` 且代数未前进 → 持锁 FAILED。代数已 ≥ target → FAILED，`frozen` 保留。`kind='maintenance'` 保持今天的 FAILED。`vacuumReplace` 的非 drift 抛错仍由 `switchingStage` 收成 `switch-tx-rolled-back`，走现有 `!sw.ok` 分支，不进外层 catch。
@@ -784,7 +784,7 @@ Expected: FAIL——①② 红（`LIMIT 2` 字面量）、④ 红（无 prune �
 
 - [ ] **Step 3: 落 K/N 与收敛**
 
-`pruneSnapshots`：当代 `generation = current AND snapshotRev < MIN(top-K)`。旧代保留窗 `generation < current AND generation >= current - N`，各代留 `MAX(rev)`。更早 `generation < current - N` 整代删。三条 DELETE 全带 pin 豁免 + restore 目标行 `NOT EXISTS`（§0.4-2；保留窗必须写 `< current`，否则当代被收成一份）。`void currentRev` 保留。**两段式形态是 T7 已落地的既定结构（spec §3.3.1 A5）：各段的第一段候选 `SELECT … FOR NO KEY UPDATE` 必须与本任务的新删除域**逐段同步扩写**（K/N 参数、旧代保留窗、更早整代删三处都要有配对的候选锁查询）；删掉第一段 = 用例 45① 回红。**本任务把 T7 的两段式从「top-2/各代 MAX」扩为 K/N，不重新设计锁面。**
+`pruneSnapshots`：当代 `generation = current AND snapshotRev < MIN(top-K)`。旧代保留窗 `generation < current AND generation >= current - N`，各代留 `MAX(rev)`。更早 `generation < current - N` 整代删。三条 DELETE 全带 pin 豁免 + restore 目标行 `NOT EXISTS`（§0.4-2；保留窗必须写 `< current`，否则当代被收成一份）。`void currentRev` 保留。**两段式形态是 T7 已落地的既定结构（spec §3.3.1 A5）：事务首句 `lockProject`、各段的第一段候选 `SELECT … FOR NO KEY UPDATE` 必须与本任务的新删除域**逐段同步扩写**（K/N 参数、旧代保留窗、更早整代删三处都要有配对的候选锁查询）；删掉第一段 = 用例 45① 回红，删掉 `lockProject` = 并发 prune 可死锁。**本任务把 T7 的两段式从「top-2/各代 MAX」扩为 K/N，不重新设计锁面。**
 
 `postSwitchActions` 加 `void repo.pruneSnapshots(pid, targetGeneration, 0n).catch(WARN)`（**在换代提交之后**，不放进 `vacuumReplace` 事务）。
 
