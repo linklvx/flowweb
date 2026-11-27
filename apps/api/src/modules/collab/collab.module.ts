@@ -38,6 +38,7 @@ import { MediaReferenceService } from './media-reference.service';   // C3b-3：
 import { DeletionBarrierService } from './deletion-barrier.service';   // C3b-4a：持久 fence+admission 编排（seal registry/六步序）
 import { DeletionBarrierPort, DirectDeletionBarrierPort } from './deletion-barrier.port';   // C3b-4a：跨进程端口面（Direct=api 进程 GC 形态；Http=worker erasure 形态——消费接线归 C3b-5）
 import { CollabMaintenanceController } from './collab-maintenance.controller';   // Y1c T27：REST 控制面（admin guard+幂等键）
+import { CollabRestoreController } from './collab-restore.controller';   // Y6 T12：用户面恢复五端点（perm.resolve OWNER/ADMIN——不挂 admin guard）
 import { CollabShrinkService } from './collab-shrink.service';
 import { CollabCompactPoller } from './collab-compact.poller';   // Y1c T12：dev role=all compact 轮询面装配（硬输入 #4）
 import { CollabReplayCanaryPoller, CANARY_SERVING_PROBE, CANARY_MAINTENANCE_PROBE } from './collab-replay-canary.poller';   // C2-2a：canary 捕获 poller（api 进程——withFrozenPrefix 活 doc 载体）
@@ -55,7 +56,7 @@ import { ArtifactCoreModule } from '../artifact-core/artifact-core.module';   //
 
 @Module({
   imports: [TeamModule, CanvasModule, WorkerPresenceModule, ArtifactCoreModule],
-  controllers: [CollabReadyController, CollabDocController, CollabReadController, CollabWriteController, TelemetryController, CollabMediaController, RuntimeFeedController, CollabRecoveryImportController, CollabBindingController, CollabRecoveryAcceptController, CollabCanvasReadController, CollabMaintenanceController],   // Y1c T27：维护控制面（admin guard+幂等键）   // T25b 微批 C-1：用户面画布读端点（B 场景裁定 current 侧真值——worker 通道不动）   // T25b B5：server-restored 管理员接受面   // T25b 四读径③：复制/粘贴 typed BindMedia 命令端点（C3a-7：CloneBinding 删）   // Y1c T25：recovery import 端点   // Y1c T22：runtime-feed 游标端点（GET snapshot/events——HTTP 唯一交付）   // Y0a-3 T7（Z14）：providers 不注册路由——HTTP 面必须 controllers；Y0b-4 T8：shrink 端点；Y0b-5 T1：遥测端点；Y0c T26：worker 读端点（偏离 29）/T27：worker 写端点；Y1a T11：媒体命令端点
+  controllers: [CollabReadyController, CollabDocController, CollabReadController, CollabWriteController, TelemetryController, CollabMediaController, RuntimeFeedController, CollabRecoveryImportController, CollabBindingController, CollabRecoveryAcceptController, CollabCanvasReadController, CollabMaintenanceController, CollabRestoreController],   // Y6 T12：恢复控制器五端点（用户面 perm.resolve——类级不挂 CollabAdminAuthGuard〔dev fail-open+生产 OWNER 无停机令牌〕）   // Y1c T27：维护控制面（admin guard+幂等键）   // T25b 微批 C-1：用户面画布读端点（B 场景裁定 current 侧真值——worker 通道不动）   // T25b B5：server-restored 管理员接受面   // T25b 四读径③：复制/粘贴 typed BindMedia 命令端点（C3a-7：CloneBinding 删）   // Y1c T25：recovery import 端点   // Y1c T22：runtime-feed 游标端点（GET snapshot/events——HTTP 唯一交付）   // Y0a-3 T7（Z14）：providers 不注册路由——HTTP 面必须 controllers；Y0b-4 T8：shrink 端点；Y0b-5 T1：遥测端点；Y0c T26：worker 读端点（偏离 29）/T27：worker 写端点；Y1a T11：媒体命令端点
   providers: [
     // T34（Z45③）：三 token useValue→useFactory——useValue 实参在模块加载期求值（dotenv→validateEnv
     // 写回之前=Z79 违规面），useFactory 在 DI 解析期（NestFactory.create，恒在 main.ts validateEnv 后）

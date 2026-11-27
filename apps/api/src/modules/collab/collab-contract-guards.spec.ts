@@ -46,6 +46,10 @@ describe('Y0a-1 冻结契约扫描', () => {
   // 形状字段（CompactFoldHead.stateSeq——readCompactFoldHead 指针快照水位，段二谓词入参）——
   // 纯函数零 DB、非 CanvasDoc 态列写者（正向形态锚见下 it）。
   const Y6_COMPACT_GATE = 'collab-compact-gate.ts';
+  // Y6 T12 登记：恢复控制器目录端点——stateSeq token=**快照行目录读列**（spec §3.3.7 原文 SQL 的
+  // SELECT 投影列，BigInt 转字符串返回人读目录）；只读 SELECT、零 CanvasDoc 态列写、零装载拼装
+  //（正向形态锚见下 it）。
+  const Y6_RESTORE_CONTROLLER = 'collab-restore.controller.ts';
 
   it('契约 1：装载读唯一入口——collab 生产文件（repository 外）不得直查 CanvasDoc+CanvasDocUpdate 拼装载', () => {
     for (const f of prodFiles) {
@@ -75,6 +79,7 @@ describe('Y0a-1 冻结契约扫描', () => {
       if (f.name === C2_CANARY_VERIFY) continue;   // C2-2b 登记：canary verify 坐标读面（形态锚见下 it）
       if (f.name === Y6_RESTORE_REQUEST) continue;   // Y6 T6 登记：恢复请求面快照行水位抄列（形态锚见下 it）
       if (f.name === Y6_COMPACT_GATE) continue;   // Y6 T3 登记：段一出参形状字段（形态锚见下 it）
+      if (f.name === Y6_RESTORE_CONTROLLER) continue;   // Y6 T12 登记：目录端点快照行读列（形态锚见下 it）
       expect(f.src, f.name).not.toMatch(/stateSeq/);
     }
   });
@@ -82,6 +87,13 @@ describe('Y0a-1 冻结契约扫描', () => {
     const f = prodFiles.find((f) => f.name === Y6_COMPACT_GATE)!;
     expect(f.src).toMatch(/stateSeq: bigint;/);                                  // 形状字段声明在位
     expect(f.src).not.toMatch(/prisma|\$queryRaw|\$executeRaw|canvasDoc\.|canvasDocUpdate\./);   // 纯函数零 DB
+  });
+  it('契约 10 Y6 T12 正向锚：collab-restore.controller.ts 的 stateSeq token=目录端点快照行 SELECT 投影列（§3.3.7）——只读、零 CanvasDoc 态列写、零装载拼装', () => {
+    const f = prodFiles.find((f) => f.name === Y6_RESTORE_CONTROLLER)!;
+    // 目录 SQL 投影列在位（spec §3.3.7 原文——BigInt 转字符串返回）
+    expect(f.src).toMatch(/SELECT\s+generation,\s+"snapshotRev",\s+"stateSeq",/);
+    // 只读目录：零 CanvasDoc 态列写/零增量尾装载/零 delegate 直查（raw SELECT 是 spec 原文形态）
+    expect(f.src).not.toMatch(/INSERT INTO "CanvasDoc"|UPDATE "CanvasDoc"|canvasDocUpdate|canvasDoc\.find|canvasDocSnapshot\.find/);
   });
   it('契约 10 Y6 T6 正向锚：collab-maintenance.service.ts 的 stateSeq token=快照行内容水位点读抄列（restoreStateSeq）——零 CanvasDoc 态列写、快照读经 repo.readSnapshotRow* 单源（Y6 T7 起=FOR SHARE 带 tx 形态）', () => {
     const f = prodFiles.find((f) => f.name === Y6_RESTORE_REQUEST)!;
