@@ -431,6 +431,19 @@ export class TeamCreditService {
     await this.prisma.$transaction(async (raw) => {
       const tx = await this.ledger.ledgerTx(raw);
       await this.ledger.lockBalance(tx, intent.teamId);   // 锁序①（契约 20）
+      // A3（Y6 §3.3.11）：这笔义务对应节点当前还在册且活着？——判定必须在 lockBalance 之后
+      // （清扫器侧的预判有窗口：判定后恢复可把节点翻回 ACTIVE，随后仍按「已删除」退款）。
+      // 锁序：资金事务恒为 lockBalance → 生命周期行（禁在本事务加 lockProject——不成环）。
+      const curRows = await tx.$queryRaw<{ state: string }[]>`
+        SELECT state FROM "NodeLifecycle"
+        WHERE "projectId" = ${intent.projectId}::text AND "nodeId" = ${intent.nodeId}::text AND "isCurrent"
+        FOR UPDATE`;
+      if (curRows[0]?.state === 'ACTIVE') {
+        // 节点已回到画布：这笔义务零资金动作结清——不 CAS FAILED、不冲销冻结。只跳过这一笔
+        // （外层 for 继续下一笔，不饿死其它项目的义务）。
+        await tx.refundObligation.updateMany({ where: { id: ob.id, state: 'PENDING' }, data: { state: 'SETTLED' } });
+        return;
+      }
       // intent CAS（RUNNING∧pinned execSeq→FAILED）：0 命中=并发终态化/换代——让位零资金动作
       const cas = await tx.generationIntent.updateMany({
         where: { id: ob.intentRowId, status: 'RUNNING', execSeq: ob.execSeq },
