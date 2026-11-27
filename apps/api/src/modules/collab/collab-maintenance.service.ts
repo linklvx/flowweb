@@ -790,6 +790,31 @@ export class CollabMaintenanceService {
       let stage = (await this.readStage(maintenanceId))?.stage ?? 'FAILED';
       let payload: { state: Buffer; updateRowCount: number } | undefined;
       try {
+        // Y6 T11（spec §3.3.5——第二轮 ⑦ 原文）：恢复续跑中止点=run() 入口。resumeActiveOnBoot 调的是
+        // **不带 buildRebuildPayload 的 run()**，REBUILDING 分支在没有回调时走 rebuildCanonical(hydrate)
+        // （当前态）——只改 derivePayloadForResume 挡不住「崩溃在 REBUILDING 的恢复重启后续跑当前文档
+        // 并换代」。判据用**代数不用段名**（SWITCHING 与换代同事务：提交则代数必前进）。
+        // 终态跳过（advance 对 FAILED/ABORTED/COMPLETED 无出边——避免无意义 CAS）。
+        // 位置：readStage 之后、段循环之前；置于 try 内=所有 return 都经 finally 清 running 单飞。
+        if (op.kind === 'restore' && !['COMPLETED', 'ABORTED', 'FAILED'].includes(stage)) {
+          const head = await readCanvasDocHead(this.prisma, pid);
+          const committed = head.status === 'found' && head.row.generation >= op.targetGeneration;
+          if (!committed) {
+            if (stage === 'SWITCHING') {
+              // 结构性不可达（stage 写与换代同事务，提交则代数必前进）。防御档：转移表禁 SWITCHING→ABORTED，
+              // 也不能拿当前态重建——只能是损坏态，落 FAILED 只读等人工核对（不静默走重建路径）。
+              // A1 修好后 persistError 自身持锁且不吞错，本档直接复用。
+              await this.persistError(maintenanceId, 'SWITCHING', 'restore-resume-unsupported（SWITCHING 在档但代数未前进——损坏态，禁以当前态重建）');
+              return { result: 'failed', stage: 'FAILED', error: 'restore-resume-unsupported (switch-without-generation)' };
+            }
+            // head 缺失（项目已删）按未提交处理 → ABORTED（spec §3.3.5）
+            stage = await this.advance(maintenanceId, 'ABORTED', { detail: { reason: 'restore-resume-unsupported' } });
+            this.frozen.delete(pid);
+            return { result: 'aborted', stage, detail: 'restore-resume-unsupported' };
+          }
+          // committed ⇒ 已过提交点，roll-forward 由现有 stage 分支承载（不重建 payload——
+          // derivePayloadForResume 对 generation≥target 已返回空 payload，零改动）
+        }
         for (;;) {
           if (stage === 'COMPLETED') {
             this.frozen.delete(pid);
