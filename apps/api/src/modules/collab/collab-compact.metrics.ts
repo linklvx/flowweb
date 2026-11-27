@@ -33,3 +33,11 @@ export const collabRestoreDurationSeconds = new Histogram({
   help: 'Y6 恢复操作单次 run() 耗时秒（从进入 run() 到终态返回；completed/aborted/failed 三档同观测，仅 kind=restore）',
   buckets: [0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60],
 });
+
+/** Y6 T13（spec §3.3.11）：义务因节点已复活（恢复/撤销翻回 ACTIVE）而跳过副作用的计数
+ *  （reason=node-revived 单值；三执行器 ACTIVE 分支各记一次）。 */
+export const lifecycleObligationSkippedTotal = new Counter({
+  name: 'collab_lifecycle_obligation_skipped_total',
+  help: '义务因节点已复活（恢复/撤销翻回 ACTIVE）而跳过副作用的计数（reason=node-revived 单值；§3.3.11）',
+  labelNames: ['kind', 'reason'] as const,
+});

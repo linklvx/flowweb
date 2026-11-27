@@ -4,8 +4,8 @@
 //
 // 消费分派（closed——kind 词表单源=lifecycle.ts OBLIGATION_KINDS）：
 //  - **FEED_TOMBSTONE → node.deleted feed 事件投递**（RuntimeEvent 写入——客户端清 Runtime Store
-//    投影；lifecycleSeq 自 NodeLifecycle 触发 walSeq 对应行取值；DONE 幂等：事件业务键
-//    (nodeId,walSeq) 已在档=直达 DONE）。
+//    投影；lifecycleSeq 自 NodeLifecycle 触发 walSeq 对应行取值；同代幂等：事件业务键
+//    (nodeId,generation) 已在档=直达 DONE）。
 //  - **NODE_DELETED → 两清扫面**（Y4a T8：VideoProject 级联臂随表整删；plan T26②卡主钉住范围收敛）：
 //    ①MediaBinding 漂移检测入队=BindingReconcileService.requestReconcile（只读检测；处置=置 dirty+runner rebuild）；
 //    ②ArtifactProjection 投递前拦截=该节点 pending/projecting 行置 orphaned（投递主拦截在
@@ -25,6 +25,8 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { RuntimeFeedService } from './runtime-feed.service';
 import { BindingReconcileService } from '../media-delivery/binding-reconcile.service';
 import { TeamCreditService } from '../team/team-credit.service';   // Y1c T23：EXEC_FINALIZE 退款主体（@Optional——直构测试无资金面）
+import { lockProject } from './project-lock';   // Y6 T13-A（spec §3.3.11）：三执行器副作用事务首句项目锁
+import { lifecycleObligationSkippedTotal } from './collab-compact.metrics';   // Y6 T13-A（spec §3.3.11 观测）：ACTIVE 跳过计数
 
 /** sweeper tick 周期（义务面=秒级可见性足够——FEED_TOMBSTONE 投递延迟直接关系 UI 删除收敛）。 */
 const OBLIGATION_SWEEP_INTERVAL_MS = 3_000;
@@ -159,49 +161,94 @@ export class LifecycleObligationSweeper implements OnApplicationShutdown {
 
   /** EXEC_FINALIZE（Y1c T23）：在飞意图义务化（collect）+退款收口（drain）——资金主体=TeamCreditService
    *  （pinned execSeq fencing：命中=FAILED+release 逆转 exact reserve 行/迟到旧义务=让位零资金动作）。
-   *  @Optional 缺席（直构测试三参形态）=false 转 fail 档（生产装配恒注入——collab.module imports TeamModule）。 */
+   *  @Optional 缺席（直构测试三参形态）=false 转 fail 档（生产装配恒注入——collab.module imports TeamModule）。
+   *  Y6 T13-A（spec §3.3.11 表三 / Ruling 9）：先一把短事务判当前行（lockProject→读→提交），**提交之后**
+   *  才进资金面——持锁期间禁调 teamCredit.*（防与「退款等生命周期行」的债权事务成环）。ACTIVE 档只跳
+   *  collectExecFinalize；drainRefundObligations 无条件调（队列继续转，A3 判定在资金事务内兜底）。 */
   private async executeExecFinalize(pid: string, nodeId: string): Promise<boolean> {
     if (!pid) return true;
     if (!this.teamCredit) return false;
-    const created = await this.teamCredit.collectExecFinalize(pid, nodeId);
+    const revived = await this.prisma.$transaction(async (tx) => {
+      await lockProject(tx, pid);
+      const cur = await tx.nodeLifecycle.findFirst({
+        where: { projectId: pid, nodeId, isCurrent: true }, select: { state: true },
+      });
+      return cur?.state === 'ACTIVE';
+    });
+    let created = 0;
+    if (revived) {
+      lifecycleObligationSkippedTotal.inc({ kind: 'EXEC_FINALIZE', reason: 'node-revived' });
+    } else {
+      created = await this.teamCredit.collectExecFinalize(pid, nodeId);
+    }
     const drained = await this.teamCredit.drainRefundObligations();
     this.logger.log(`[obligation] EXEC_FINALIZE node=${nodeId}：collect ${created} 行义务化，drain settled=${drained.settled} collected=${drained.collected}`);
     return true;
   }
 
-  /** FEED_TOMBSTONE：node.deleted 事件投递（幂等：同 (nodeId,walSeq) 已在档=直达 true）。 */
+  /** FEED_TOMBSTONE：node.deleted 事件投递（幂等：同代同 nodeId 墓碑已在档=true）。
+   *  Y6 T13-A（spec §3.3.11 / Ruling 10 / A4）：判定与事件同事务——`appendEventTransaction` 包住
+   *  （appendEvent 自开连接看不到本事务未提交的代数，也不能与判定同生共死）；首句 lockProject；
+   *  重读当前行 ACTIVE=义务失效（记 DONE 零副作用）；去重带**事务内**读到的 CanvasDoc.generation
+   *  （事务持项目锁与恢复换代互斥⇒读到的即提交代；禁事务外预读传参）；notifyProject 在提交后。 */
   private async executeFeedTombstone(pid: string, nodeId: string, walSeq: bigint): Promise<boolean> {
-    // 项目已删判定：义务自身行在=项目域存在（claim 行值直用——I-9 删全库反查）；项目真删时
-    // 义务行随项目级联清除，此处行恒有项目——保留原「无项目=DONE 免重试风暴」防御形态经行值判空
     if (!pid) return true;
-    const dup = await this.prisma.$queryRaw<{ id: string }[]>`
-      SELECT "id" FROM "RuntimeEvent"
-      WHERE "projectId" = ${pid}::text AND "kind" = 'node.deleted'
-        AND payload->>'nodeId' = ${nodeId}::text
-      LIMIT 1`;
-    if (dup.length > 0) return true;   // 幂等（崩溃窗：事件已落义务未 DONE）
-    // lifecycleSeq=触发 walSeq 对应生命周期行（帧↔义务原子——同 walSeq 行必在）
-    const lifecycleRow = await this.prisma.nodeLifecycle.findFirst({
-      where: { projectId: pid, nodeId, walSeq },
-      select: { lifecycleSeq: true },
+    const ok = await this.feed.appendEventTransaction(pid, async (tx, append) => {
+      await lockProject(tx, pid);
+      const cur = await tx.nodeLifecycle.findFirst({
+        where: { projectId: pid, nodeId, isCurrent: true }, select: { state: true },
+      });
+      if (cur?.state === 'ACTIVE') {
+        lifecycleObligationSkippedTotal.inc({ kind: 'FEED_TOMBSTONE', reason: 'node-revived' });
+        return true;
+      }
+      const head = await tx.$queryRaw<{ generation: number }[]>`
+        SELECT generation FROM "CanvasDoc" WHERE "projectId" = ${pid}::text`;
+      const generation = head[0]?.generation ?? 0;
+      const dup = await tx.$queryRaw<{ id: string }[]>`
+        SELECT "id" FROM "RuntimeEvent"
+        WHERE "projectId" = ${pid}::text AND "kind" = 'node.deleted'
+          AND generation = ${generation}::int
+          AND payload->>'nodeId' = ${nodeId}::text
+        LIMIT 1`;
+      if (dup.length > 0) return true;   // 同代幂等（崩溃窗：事件已落义务未 DONE）
+      // lifecycleSeq=触发 walSeq 对应生命周期行（帧↔义务原子——同 walSeq 行必在）
+      const lifecycleRow = await tx.nodeLifecycle.findFirst({
+        where: { projectId: pid, nodeId, walSeq },
+        select: { lifecycleSeq: true },
+      });
+      await append('node.deleted', () => ({ nodeId, lifecycleSeq: (lifecycleRow?.lifecycleSeq ?? 0n).toString() }));
+      return true;
     });
-    const lifecycleSeq = (lifecycleRow?.lifecycleSeq ?? 0n).toString();
-    await this.feed.appendEvent(pid, 'node.deleted', () => ({ nodeId, lifecycleSeq }));
-    this.feed.notifyProject(pid);
-    return true;
+    if (ok) this.feed.notifyProject(pid);   // 提交后通知（事务内禁）
+    return ok;
   }
 
-  /** NODE_DELETED 两清扫：MediaBinding 惰性 reconcile 入队+ArtifactProjection 在飞行收尾（Y4a T8：VideoProject 级联臂随表整删）。 */
+  /** NODE_DELETED 两清扫：MediaBinding 惰性 reconcile 入队+ArtifactProjection 在飞行收尾（Y4a T8：VideoProject 级联臂随表整删）。
+   *  Y6 T13-A（spec §3.3.11 表二）：一把事务（首句 lockProject）重读当前行；ACTIVE=义务失效（不入队
+   *  reconcile、不打 orphaned）；事务返回枚举，外层映射布尔——ACTIVE 跳过必须 true（false 会被 tick
+   *  当失败记 attempts）。 */
   private async executeNodeDeletedCleanup(pid: string, nodeId: string): Promise<boolean> {
     if (!pid) return true;
-    // ②ArtifactProjection 在飞拦截：pending/projecting 行置 orphaned（投递主拦截=fence；退款归
-    // poller orphaned 路径/R3 窗⑥——本处只收尾行态，零资金动作）
-    await this.prisma.artifactProjection.updateMany({
-      where: { projectId: pid, nodeId, state: { in: ['pending', 'projecting'] } },
-      data: { state: 'orphaned', lastError: 'node-deleted:obligation-sweep' },
+    const outcome = await this.prisma.$transaction(async (tx) => {
+      await lockProject(tx, pid);
+      const cur = await tx.nodeLifecycle.findFirst({
+        where: { projectId: pid, nodeId, isCurrent: true }, select: { state: true },
+      });
+      if (cur?.state === 'ACTIVE') {
+        lifecycleObligationSkippedTotal.inc({ kind: 'NODE_DELETED', reason: 'node-revived' });
+        return 'skip' as const;
+      }
+      // ②ArtifactProjection 在飞拦截：pending/projecting 行置 orphaned（投递主拦截=fence；退款归
+      // poller orphaned 路径/R3 窗⑥——本处只收尾行态，零资金动作）
+      await tx.artifactProjection.updateMany({
+        where: { projectId: pid, nodeId, state: { in: ['pending', 'projecting'] } },
+        data: { state: 'orphaned', lastError: 'node-deleted:obligation-sweep' },
+      });
+      return 'run' as const;
     });
     // ①MediaBinding 漂移检测入队=BindingReconcile 惰性入队（fire-and-forget——处置=置 dirty+runner rebuild）
-    this.reconciler?.requestReconcile(pid);
+    if (outcome === 'run') this.reconciler?.requestReconcile(pid);
     return true;
   }
 
