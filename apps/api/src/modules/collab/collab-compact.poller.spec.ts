@@ -4,7 +4,7 @@
 // Y6 T14：候选 SQL 加维护关闸+keyset、门限判据接两段式 stats（readCompactFoldHead/Bytes）、
 // 旧代收敛扫描（pruneSnapshots）；模块级 COMPACT_POLL_INTERVAL_MS 裸读退役（setInterval 用
 // readCompactPollIntervalMs）——本 spec 的该常量断言删除（config 读面断言在 collab-compact.config.spec）。
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import { CollabCompactPoller } from './collab-compact.poller';
 import { COMPACT_INTERVAL_MS } from './collab-persistence.service';
 import type { CompactFoldHead } from './collab-compact-gate';
@@ -45,8 +45,30 @@ const buildRepo = (over: Record<string, unknown> = {}): {
 });
 
 describe('Y1c T11 CollabCompactPoller（unit——tick 行为）', () => {
+  afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); });
+
   it('最小间隔常量仍与 api 侧 maybeCompact 同源（COMPACT_INTERVAL_MS=60s；轮询周期读面归 config——本 spec 不钉模块常量）', () => {
     expect(COMPACT_INTERVAL_MS).toBe(60_000);   // 时间门与 api 侧 maybeCompact 同源常量（不抄第二份）
+  });
+
+  // 评审 I-2 正锚：onModuleInit 的 setInterval 周期必须来自 readCompactPollIntervalMs()（config 单点），
+  // 不是字面量 60_000——否则 COLLAB_COMPACT_POLL_INTERVAL_MS 被静默忽略且全绿。
+  it('setInterval 周期=readCompactPollIntervalMs()（COLLAB_COMPACT_POLL_INTERVAL_MS=1500 → 武装 1500ms；字面量 60_000 即红）', async () => {
+    vi.stubEnv('COLLAB_COMPACT_POLL_INTERVAL_MS', '1500');
+    const spy = vi.spyOn(globalThis, 'setInterval');
+    const repo = buildRepo();
+    const poller = new CollabCompactPoller(buildPrisma([]) as never, repo as never);
+    await poller.onModuleInit();
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy.mock.calls[0]![1]).toBe(1_500);   // 红相：写死 60_000 时此处=60000
+    await poller.onApplicationShutdown();
+    vi.unstubAllEnvs();
+    vi.stubEnv('COLLAB_COMPACT_POLL_INTERVAL_MS', '');   // 空串=未设 → 缺省 60_000（读面 blankToUnset 同义）
+    const spy2 = vi.spyOn(globalThis, 'setInterval');
+    const p2 = new CollabCompactPoller(buildPrisma([]) as never, buildRepo() as never);
+    await p2.onModuleInit();
+    expect(spy2.mock.calls[0]![1]).toBe(60_000);
+    await p2.onApplicationShutdown();
   });
 
   it('tick：候选 → compact 全管线；时间门（同窗二跳=skipped）；失败面分档计数不告警污染', async () => {
