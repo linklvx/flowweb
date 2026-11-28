@@ -115,10 +115,11 @@ export const RELATIONS_STATS_TIMEOUT_MS = 2_000;
  * 首个建 inflight、其余复用；settle 后清空（下一次 scrape 重新查）。
  * 返回 null=本次无样本（无 reader 或失败——keep-last：调用方不 set）。
  *
- * **清空必须挂 `p.finally(...)` 而不是 IIFE 体内的 `finally`**（复审 IMPORTANT）：IIFE 体若同步完成
+ * **清空必须挂在赋值之后**（复审 IMPORTANT）：IIFE 体若同步完成
  * （无 reader 的早退 / 同步抛错的 reader），体内 finally 会先于外层 `inflight = (async …)()` 赋值执行
  * ⇒ 赋值把已 settle 的 promise 重新装回 memo，进程余命内五 gauge 永久零样本、stats_fail_total 停止
- * 计数（膨胀门静默常绿）。改为：赋值后对**同一个** promise 挂微任务清理，且只在 memo 仍指向它时清
+ * 计数（膨胀门静默常绿）。改为：赋值后对**同一个** promise 挂微任务清理（`then(clear, clear)`——
+ * 不用 `finally`，它派生的链在 p reject 时是未处理拒绝），且只在 memo 仍指向它时清
  * （不清别的 scrape 后来建的新 entry）。
  */
 let inflight: Promise<RelationsAggregates | null> | null = null;
@@ -145,7 +146,9 @@ function readAggregates(): Promise<RelationsAggregates | null> {
   })();
   inflight = p;
   // 微任务上清（此刻 inflight 已赋值）：只清自己这一条，避免误清下一次 scrape 的新 entry。
-  void p.finally(() => { if (inflight === p) inflight = null; });
+  // 用 `then(onFulfilled, onRejected)` 而非 `finally`——后者派生链在 p reject 时成为未处理拒绝。
+  const clear = () => { if (inflight === p) inflight = null; };
+  void p.then(clear, clear);
   return p;
 }
 

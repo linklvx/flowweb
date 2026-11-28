@@ -2,7 +2,7 @@
 // Y6 T18（spec §3.5 + §7 / 用例 25）：CanvasDoc{Update,Snapshot,Coalesced} 三表的 pg_stat 膨胀面。
 // 覆盖：
 //  ① 纯聚合 helper（computeRelationsAggregates）——-1 排除 / 三表全缺 / _max 语义（无 DB 依赖）；
-//  ② 真 PG 查询路径：三表有样本、DELETE 后 n_dead_tup 与 gauge 同值（读数回比）；
+//  ② 真 PG 查询路径：三表有样本、人为 DELETE 后 n_dead_tup>0 且 gauge 与库内读数逐字同值（同事务 force flush）；
 //  ③ SQL 失败 → collab_relations_stats_fail_total 递增且三表 gauge 保持上次值（不置 0）；
 //  ④ last_autovacuum 为 NULL → 该表 -1 且 _max 排除（走纯函数+reader 双面）；
 //  ⑤ 三表全查不到 → _max = -1 且三表 label 全部不 set。
@@ -212,33 +212,31 @@ maybe('Y6 T18 用例 25——三表 pg_stat 真库路径', () => {
     else expect(Math.abs(ageMax - expectedAgeMax), '_max = 排除 -1 后的最大年龄（±5s）').toBeLessThanOrEqual(5);
   }, 60_000);
 
-  it('人为 DELETE 后：gauge 逐字等于库内 n_dead_tup 读数（pg_stat 估计值，不钉 >0）', async () => {
-    // 造一批可删数据（CanvasDocCoalesced 无 FK——直接插最小形态行），批量删后 ANALYZE 让统计刷新。
+  it('人为 DELETE 后：n_dead_tup > 0，且 gauge 逐字等于库内读数', async () => {
+    // 造一批可删数据（CanvasDocCoalesced 无 FK——直接插最小形态行）。
     const PID = 'y6-t18-relations-int';
-    const before = await prisma.$queryRawUnsafe<{ n_dead_tup: bigint }[]>(
-      `SELECT n_dead_tup::bigint AS n_dead_tup FROM pg_stat_user_tables WHERE relname = 'CanvasDocCoalesced'`,
-    );
     const bulk = Array.from({ length: 400 }, (_, i) => ({
       projectId: PID, generation: 1, seq: BigInt(990_100 + i), updateHash: '0'.repeat(64), sourceSeq: 990_000n, reason: 'y6-t18-probe', createdAt: new Date(),
     }));
     await prisma.canvasDocCoalesced.createMany({ data: bulk, skipDuplicates: true });
-    await prisma.canvasDocCoalesced.deleteMany({ where: { projectId: PID } });
-    await prisma.$executeRawUnsafe(`ANALYZE "CanvasDocCoalesced"`);
+    // `n_dead_tup` 是共享内存统计的滞后估计值（默认约 1s flush）：同事务内 `pg_stat_force_next_flush()`
+    // 让本用例自身的 DELETE 确定可见（PG16 统计函数；CI/本地服务端均为 PostgreSQL 16）。
+    await prisma.$transaction(async (tx) => {
+      await tx.canvasDocCoalesced.deleteMany({ where: { projectId: PID } });
+      await tx.$executeRawUnsafe('SELECT pg_stat_force_next_flush()');
+    });
 
-    const db = await prisma.$queryRawUnsafe<{ n_dead_tup: bigint; n_live_tup: bigint }[]>(
-      `SELECT n_dead_tup::bigint AS n_dead_tup, n_live_tup::bigint AS n_live_tup FROM pg_stat_user_tables WHERE relname = 'CanvasDocCoalesced'`,
+    const db = await prisma.$queryRawUnsafe<{ n_dead_tup: bigint }[]>(
+      `SELECT n_dead_tup::bigint AS n_dead_tup FROM pg_stat_user_tables WHERE relname = 'CanvasDocCoalesced'`,
     );
     expect(db.length).toBe(1);
     const dbDead = Number(db[0]!.n_dead_tup);
-    // `n_dead_tup` 是 ANALYZE/autovacuum 维护的**估计值**：本机 autovacuum 可能在断言前把它清零，
-    // 钉 `> 0` 会随机红（已实测）。本用例的真不变量=**gauge 与库内读数逐字相等**（读数可以是 0）。
-    expect(dbDead, 'n_dead_tup 非负（估计值域）').toBeGreaterThanOrEqual(0);
-    expect(dbDead).toBeGreaterThanOrEqual(Number(before[0]?.n_dead_tup ?? 0n) - 0);   // 不因本用例写入而减少（autovacuum 窗内可为 0）
+    expect(dbDead, 'DELETE 后 n_dead_tup 必须 > 0').toBeGreaterThan(0);
 
     registerRelationsStatsReader(() => collectRelationsStats(prisma as never));
     await (register.getSingleMetric('collab_relations_dead_tup') as { get(): Promise<unknown> }).get();
     const dead = await gaugeSnapshot('collab_relations_dead_tup');
-    expect(dead.samples.CanvasDocCoalesced, 'gauge 必须等于库内真值（不是 >0 的模糊断言）').toBe(dbDead);
+    expect(dead.samples.CanvasDocCoalesced, 'gauge 必须逐字等于库内读数').toBe(dbDead);
   }, 60_000);
 
   it('SQL 失败：**一次失败 scrape** 只 +1 stats_fail_total，三表 gauge 保持上次值（不置 0）', async () => {
