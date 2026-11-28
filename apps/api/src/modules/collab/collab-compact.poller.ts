@@ -22,7 +22,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { CanvasDocUpdateRepository } from './canvas-doc-update.repository';
 import { COMPACT_INTERVAL_MS } from './collab-persistence.service';
 import { decideCompactFoldHead, decideCompactFoldBytes } from './collab-compact-gate';
-import { readCompactFoldParams, readCompactPollIntervalMs } from './collab-compact.config';
+import { readCompactFoldParams, readCompactPollIntervalMs, readCompactRetentionParams } from './collab-compact.config';
 import { collabCompactGateTotal } from './collab-compact.metrics';
 import { refreshOpsGateFrozenAgeGauge } from './collab-ops-gate.service';
 
@@ -77,6 +77,13 @@ export class CollabCompactPoller implements OnModuleInit, OnApplicationShutdown 
     // C2-1：boot 扫行初始化 frozen_age gauge（spec §3 C2——worker 是该 gauge 的确定性维护面：
     // boot 一次+每 tick 聚合刷新；gauge 在 3002 可服务前落定=巡检零假窗，C3 worker boot 先例同族）
     await refreshOpsGateFrozenAgeGauge(this.prisma);
+    // Y6 T15（spec §3.2 :429「启动日志打印生效值」/§4 用例 8）：快照保留 K/N 生效值启动日志——越界
+    // 钳制不拒启（K/N 是运维旋钮非契约），故必须把**钳制后的实际生效值**打到启动日志：运维设
+    // COLLAB_COMPACT_SNAPSHOT_KEEP=1 时不会被静默吞成 2。本处读一次（poller=worker 确定性维护面，
+    // 与 frozen_age gauge 同族 boot 点）；`pruneSnapshots` 内仍按调用期惰性读一次（运行期可调），
+    // 不在此另建第二套读面。
+    const retention = readCompactRetentionParams();
+    this.logger.log(`快照保留生效值 keep=${retention.keep} oldGenerations=${retention.oldGenerations}（越界已钳制 K∈[2,10]/N∈[1,10]——COLLAB_COMPACT_SNAPSHOT_KEEP / COLLAB_COMPACT_SNAPSHOT_OLD_GENERATIONS）`);
     this.timer = setInterval(() => { void this.tick(); }, readCompactPollIntervalMs());   // Y6 T14：周期读面归 config 单点（原裸 env 读退役）
     this.timer.unref?.();
   }

@@ -5,6 +5,7 @@
 // 旧代收敛扫描（pruneSnapshots）；模块级 COMPACT_POLL_INTERVAL_MS 裸读退役（setInterval 用
 // readCompactPollIntervalMs）——本 spec 的该常量断言删除（config 读面断言在 collab-compact.config.spec）。
 import { describe, it, expect, vi, afterEach } from 'vitest';
+import { Logger } from '@nestjs/common';   // Y6 T15 I-1：启动日志生效值断言面
 import { CollabCompactPoller } from './collab-compact.poller';
 import { COMPACT_INTERVAL_MS } from './collab-persistence.service';
 import type { CompactFoldHead } from './collab-compact-gate';
@@ -125,6 +126,24 @@ describe('Y1c T11 CollabCompactPoller（unit——tick 行为）', () => {
     expect(repo.resumePurges).not.toHaveBeenCalled();   // 零 CanvasDoc 触碰（红：旧实现=1 次）
     expect(repo.compact).not.toHaveBeenCalled();
     expect((poller as unknown as { timer: unknown }).timer).toBeNull();   // 周期未武装（拒启 poller 周期）
+  });
+
+  // Y6 T15 评审 I-1（spec §3.2 :429 / §4 用例 8「启动日志打印生效值」）：越界钳制不拒启 ⇒ 必须以
+  // 启动日志把**钳制后生效值**打出来，否则运维设 KEEP=1 时静默变 2。断言日志内容（钳制值 2/10），
+  // 不只看「读过一次」。
+  it('T15 I-1 启动日志：KEEP=1/OLD_GENERATIONS=99 ⇒ 打印钳制后生效值 keep=2 oldGenerations=10', async () => {
+    vi.stubEnv('COLLAB_COMPACT_SNAPSHOT_KEEP', '1');             // 下界钳制 → 2
+    vi.stubEnv('COLLAB_COMPACT_SNAPSHOT_OLD_GENERATIONS', '99');  // 上界钳制 → 10
+    const logSpy = vi.spyOn(Logger.prototype, 'log');
+    const repo = buildRepo();
+    const poller = new CollabCompactPoller(buildPrisma([]) as never, repo as never);
+    await poller.onModuleInit();
+    await poller.onApplicationShutdown();
+    const lines = logSpy.mock.calls.map((c) => String(c[0]));
+    const retentionLine = lines.find((l) => l.includes('快照保留生效值'));
+    expect(retentionLine, `启动日志须含「快照保留生效值」（实际: ${JSON.stringify(lines)}）`).toBeDefined();
+    expect(retentionLine).toContain('keep=2');             // 红：未钳制/未打印时为 keep=1
+    expect(retentionLine).toContain('oldGenerations=10');  // 红：未钳制/未打印时为 oldGenerations=99
   });
 });
 

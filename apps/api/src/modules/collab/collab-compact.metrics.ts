@@ -11,10 +11,13 @@ export const collabCompactGateTotal = new Counter({
   labelNames: ['result'] as const,
 });
 
-/** 快照剪枝删除行数（scope=current|old-generation|sweep——三值消费面 T15；pin 与未终态 restore 目标行豁免不计） */
+/** 快照剪枝删除行数（scope=current|old-generation|sweep——三值消费面 T15；pin 与未终态 restore 目标行豁免不计）
+ *  分档实现规则（T15 落定，metric help 与之一致）：current=当代 top-K 域实删（恒此档）；
+ *  old-generation=旧代两域实删（调用方传真实 currentRev——poller 旧代扫描/resumePurges 例常收敛）；
+ *  sweep=旧代两域实删（调用方传 currentRev=0n——postSwitchActions 换代后零写入项目收敛）。 */
 export const collabSnapshotPruneDeletedTotal = new Counter({
   name: 'collab_snapshot_prune_deleted_total',
-  help: 'Y6 T15 快照剪枝删除行数（scope=current 当代超 top-K/old-generation 旧代收敛/sweep 全库扫描；pin 豁免与未终态 restore 目标行不计）',
+  help: 'Y6 T15 快照剪枝删除行数（scope=current 当代超 top-K/old-generation 例常旧代收敛/sweep 换代后零写入项目的旧代整代收敛（调用方传 currentRev=0n）；pin 豁免与未终态 restore 目标行不计）',
   labelNames: ['scope'] as const,
 });
 
