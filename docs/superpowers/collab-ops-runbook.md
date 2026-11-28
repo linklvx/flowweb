@@ -948,3 +948,5 @@ C1-1 起新 init 含 `set_updated_at()` 触发器（每 updatedAt 表）——�
 **`yjs_snapshot_bytes_per_live_node` 的口径与读法**：Histogram，发点=`repo.compact()` **成功返回前** observe（api `maybeCompact` 与 worker poller 直调 `repo.compact` 两侧对称，四档失败不发）；值=`newSnapshot.length / max(1, 活节点数)`（活节点数=重放 doc 的 `temp.getMap('nodes').size`，零节点 doc 分母折 1）。读法=单节点快照字节分布的服务端半边：分位升高⇒单节点体量膨胀（内容/历史/墓碑哪些主导需交叉 `yjs_compact_deleted_rows`/`yjs_gc_shell_bytes` 分诊）；它**不含**客户端 keep，故与客户端口径对拍时的缺口即撤销栈保留量。
 
 **派生量脚本**：`node scripts/collab-capacity-model.mjs --metrics-file <api:3000/metrics ⊕ worker:3002/metrics 拼接文本> --max-resident-doc-bytes <n>`——纯读输出五派生量 JSON（内存占用率/单 doc 平均字节/连接密度/compact 写放大/增量行斜率；缺项 null，`loaded_documents=0` 除零保护返回 0）。
+
+**`compactWriteAmplification` 口径与局限**：分子=`yjs_compact_tombstone_bytes_sum`（墓碑编码字节）、分母=`yjs_compact_deleted_rows_sum`（删除行数），量纲=**bytes/row（每次删除的墓碑编码成本强度）**，**不是**无量纲放大率。刻意不用 `yjs_doc_bytes_sum`——该直方图是三锚求和（装载播种 + compact + shrink），装载流量会主导分子。守卫：`yjs_compact_deleted_rows_count=0`（无 compact 样本）⇒ null；有样本但 `_sum=0`（删了 0 行）⇒ null。**欠计披露**：`yjs_compact_*` 只在 api 侧 `collab-persistence.service.ts` 观测，worker 直调 `repo.compact` 的样本不进 api 指标面——split-role 部署（worker 轮询为主）下本量只覆盖 api 触发的那部分 compact。

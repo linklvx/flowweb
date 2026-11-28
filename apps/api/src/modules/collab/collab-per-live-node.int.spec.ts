@@ -20,7 +20,10 @@ const maybe = hasDb ? describe : describe.skip;
 
 const METRIC = 'yjs_snapshot_bytes_per_live_node';
 
-/** histogram _count/_sum 读面（无标签——metricName 后缀取；族缺席折 0 让「未实现」也走到断言红）。 */
+/** histogram _count/_sum 读面（无标签——metricName 后缀取；族缺席折 0 让「未实现」也走到断言红）。
+ *  **并发前提**：计数断言（`_count 恰 +1`）依赖 `vitest.int.config.ts` 的 `fileParallelism: false`
+ *  （串行文件池）——同文件/同进程内本 spec 无并发，但 `collab-gc-shell.int.spec.ts` 也会触发同一
+ *  histogram；若改为文件级并行，两条 spec 的 compact 可能交错使 delta 偏移。 */
 async function perLiveNode(): Promise<{ count: number; sum: number }> {
   const m = register.getSingleMetric(METRIC);
   if (!m) return { count: 0, sum: 0 };
