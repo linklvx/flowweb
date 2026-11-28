@@ -517,6 +517,8 @@ function makeHangingVacuumRepo(kit: DualClientKit, pid: string) {
   const readGate = new Promise<Buffer | null>((r) => { releaseRead = r; });
   const repo = {
     loadForHydration: vi.fn(() => readGate.then((state) => ({ state, updates: [] as Buffer[], stateSeq: 0n }))),
+    // Y6 T17：漂移口径=全项目行数（shrink buildRebuildPayload 消费 docRepo.count）——本装置无真库行，取 0
+    count: vi.fn(async () => 0),
     vacuumReplace: vi.fn(async () => ({ generation: 1 })),
     pruneSnapshots: vi.fn(async () => undefined),   // Y6 T15：postSwitchActions 换代后 prune（mock 随生产面——no-op）
   };

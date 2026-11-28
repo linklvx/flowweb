@@ -603,8 +603,12 @@ export class CollabMaintenanceService {
    *  rebuildDocFaithful 的 fillDoc 物化 timelines 根+deepCopyYMap 搬内容（canonical 重建
    *  保留时间轴后 EXPORTING/VERIFYING hash 面〔recordsOfHydration timelines〕两侧恒等——
    *  校验仍过；负控钉死=T12 vacuum int Y4a 档）。host 缺席（直构离线形态）=不支持 canonical
-   *  档净失败（typed error——真空委托档不受影响：buildRebuildPayload 由 shrink 注入走同源）。 */
-  private rebuildCanonical(hydrate: HydrationRow): { state: Buffer; updateRowCount: number } {
+   *  档净失败（typed error——真空委托档不受影响：buildRebuildPayload 由 shrink 注入走同源）。
+   *  Y6 T17（spec §3.3.6 漂移口径/§0.3-6/用例 30）：`updateRowCount` 口径=**`await repo.count(pid)`**
+   *  （全项目/跨代——与 `vacuumReplace` 锁内 `findMany({projectId})` 同一集合）；`hydrate.updates.length`
+   *  只是**装载尾**长度（指针快照 stateSeq 之上），有已发布未清档行或合并帧时与行数不等 ⇒ 假 drift。
+   *  计数在锁外（维护关闸保证准备窗内行集不变——§3.2）。 */
+  private async rebuildCanonical(pid: string, hydrate: HydrationRow): Promise<{ state: Buffer; updateRowCount: number }> {
     if (!this.host) throw new Error('REBUILD_NO_HOST: canonical 重建须 host.rebuildDocFaithful 缝（gateway 转发 DR 单源——直构离线形态不支持 canonical 档）');
     const oldDoc = createCanvasDoc();
     try {
@@ -613,7 +617,7 @@ export class CollabMaintenanceService {
       const fresh = this.host.rebuildDocFaithful(oldDoc);
       if (fresh === null) throw new Error('REBUILD_UNSUPPORTED_ROOT: canonical 重建遇 Text/Array 序列根（vacuum 降级通道档——维护状态机不应达）');
       try {
-        return { state: Buffer.from(Y.encodeStateAsUpdate(fresh)), updateRowCount: hydrate.updates.length };
+        return { state: Buffer.from(Y.encodeStateAsUpdate(fresh)), updateRowCount: await this.repo.count(pid) };
       } finally { fresh.destroy(); }
     } finally { oldDoc.destroy(); }
   }
@@ -803,7 +807,7 @@ export class CollabMaintenanceService {
         // §3.3.9 POST→run 到终态、§4 用例 40 对齐。
         if (opts?.entry === 'boot') {
           // Y6 T11（spec §3.3.5——第二轮 ⑦ 原文）：恢复续跑中止点=run() 入口。resumeActiveOnBoot 调的是
-          // **不带 buildRebuildPayload 的 run()**，REBUILDING 分支在没有回调时走 rebuildCanonical(hydrate)
+          // **不带 buildRebuildPayload 的 run()**，REBUILDING 分支在没有回调时走 rebuildCanonical(pid, hydrate)
           // （当前态）——只改 derivePayloadForResume 挡不住「崩溃在 REBUILDING 的恢复重启后续跑当前文档
           // 并换代」。判据用**代数不用段名**（SWITCHING 与换代同事务：提交则代数必前进）。
           // 终态跳过（advance 对 FAILED/ABORTED/COMPLETED 无出边——避免无意义 CAS）。
@@ -922,7 +926,7 @@ export class CollabMaintenanceService {
                   payload = { state: built.state, updateRowCount: built.updateRowCount };
                   expectedNodes = built.expectedNodes;
                 } else {
-                  payload = this.rebuildCanonical(hydrate);
+                  payload = await this.rebuildCanonical(pid, hydrate);
                 }
               }
               // **SWITCHING 不经 advance**——stage 写与换代 DB 族同事务（vacuumReplace inTx：
@@ -1034,7 +1038,7 @@ export class CollabMaintenanceService {
       const built = await opts.buildRebuildPayload({ hydrate, sourceGeneration: op?.sourceGeneration ?? 0 });
       if (built.ok) return { state: built.state, updateRowCount: built.updateRowCount };
     }
-    return this.rebuildCanonical(hydrate);
+    return this.rebuildCanonical(pid, hydrate);
   }
 
   private emitVacuumedFeedEvent(pid: string, generation: number): void {

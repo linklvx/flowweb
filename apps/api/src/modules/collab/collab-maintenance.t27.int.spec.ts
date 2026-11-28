@@ -301,7 +301,7 @@ maybe('Y1c T27 维护状态机（真 PG）', () => {
           const records = toReadModel(oldDoc);
           const fresh = createCanvasDoc();
           fillDoc(toDocLike(fresh), records.nodes, records.edges);
-          return { ok: true as const, state: Buffer.from(Y.encodeStateAsUpdate(fresh)), updateRowCount: ctx.hydrate.updates.length };
+          return { ok: true as const, state: Buffer.from(Y.encodeStateAsUpdate(fresh)), updateRowCount: await repo.count(PID) };   // Y6 T17：口径=全项目行数（与 vacuumReplace 锁内 findMany 同一集合——非装载尾长度）
         } finally { oldDoc.destroy(); }
       },
     });

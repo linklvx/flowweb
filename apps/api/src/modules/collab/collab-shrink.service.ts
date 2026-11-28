@@ -344,7 +344,10 @@ export class CollabShrinkService {
             if (!this.gateway.vacuumEquivalent(oldDoc, newDoc)) return { ok: false as const, reason: 'equivalence-failed' };   // 把信任 fillDoc 变成验证 fillDoc
             const state = Buffer.from(Y.encodeStateAsUpdate(newDoc));
             vacuumBytes = state.length;
-            return { ok: true as const, state, updateRowCount: hydrate.updates.length };
+            // Y6 T17（spec §3.3.6/§0.3-6/用例 30）：漂移口径=全项目/跨代行数（与 vacuumReplace 锁内
+            // findMany({projectId}) 同一集合）；hydrate.updates.length 只是装载尾（指针快照 stateSeq 之上）
+            // ——已发布未清档行/合并帧时与行数不等 ⇒ 假 vacuumRowsDrifted。维护关闸保证读后行集不变。
+            return { ok: true as const, state, updateRowCount: await this.docRepo.count(pid) };
           } finally { newDoc.destroy(); }
         } finally { oldDoc.destroy(); }
       },

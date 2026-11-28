@@ -899,6 +899,9 @@ function buildVacuumRepo(state: Buffer | null, updates: Buffer[] = [], maintenan
   });
   const repo = {
     loadForHydration: vi.fn(async () => ({ state, updates, stateSeq: 0n })),
+    // Y6 T17：漂移口径=全项目行数（shrink buildRebuildPayload 消费 `docRepo.count(pid)`）——本 mock
+    // 无真库行，口径等价面=装载尾长度（用例逐档覆写即改口径）
+    count: vi.fn(async () => updates.length),
     vacuumReplace,
     // Y6 T15：postSwitchActions 换代后 prune 收敛面（mock 随生产面：repo 增消费点——缺省 no-op）
     pruneSnapshots: vi.fn(async () => undefined),
@@ -1330,6 +1333,8 @@ describe('POST /api/collab/doc/:projectId/vacuum（Q-U v6——七步协议 try/
     const docRepo = new CanvasDocUpdateRepository(prisma as any);
     const repo = {
       loadForHydration: vi.fn(async () => ({ state: update, updates: [update, update, update], stateSeq: 0n })),
+      // Y6 T17：漂移口径=全项目行数（buildRebuildPayload 消费 docRepo.count）——本档三行布景 ⇒ 3
+      count: vi.fn(async () => rows.length),
       vacuumReplace: (pid: string, st: Buffer, n: number, expectedGeneration: number, inTx?: (tx: unknown) => Promise<void>) => docRepo.vacuumReplace(pid, st, n, expectedGeneration, inTx as never),   // T12 收口 I1.2+T27：透传含 inTx（stage 写与换代同事务）
       pruneSnapshots: vi.fn(async () => undefined),   // Y6 T15：postSwitchActions 换代后 prune（mock 随生产面——no-op）
     };
@@ -1373,6 +1378,8 @@ describe('POST /api/collab/doc/:projectId/vacuum（Q-U v6——七步协议 try/
     addNode(src2, 'n1', 32);
     const s2 = buildVacuumSvc(g2, {
       loadForHydration: vi.fn(async () => ({ state: Buffer.from(Y.encodeStateAsUpdate(src2)), updates: [update, update, update], stateSeq: 0n })),
+      // Y6 T17：口径=锁外 count（3 行=读时真值）——锁内实读 4 行 ⇒ 守卫照常抛（漂移面不变）
+      count: vi.fn(async () => rows.length),
       vacuumReplace: (pid: string, st: Buffer, n: number, expectedGeneration: number, inTx?: (tx: unknown) => Promise<void>) => docRepo2.vacuumReplace(pid, st, n, expectedGeneration, inTx as never),   // T12 收口 I1.2+T27：透传含 inTx
       pruneSnapshots: vi.fn(async () => undefined),   // Y6 T15：postSwitchActions 换代后 prune（mock 随生产面——no-op）
     });
