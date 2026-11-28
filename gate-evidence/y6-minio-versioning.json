@@ -1,0 +1,23 @@
+{
+  "generatedAt": "2026-11-28T21:43:33.176Z",
+  "endpoint": "http://127.0.0.1:9000/",
+  "bucket": "flowai",
+  "versioningBefore": "Suspended",
+  "versioningAfter": "Enabled",
+  "steps": [
+    "GetBucketVersioningCommand",
+    "PutBucketVersioningCommand",
+    "GetBucketVersioningCommand",
+    "PutObjectCommand",
+    "PutObjectCommand",
+    "ListObjectVersionsCommand"
+  ],
+  "versionsFound": 2,
+  "allStepsObserved": true,
+  "cleanup": true,
+  "cleanupActions": [
+    "DeleteObjects(2 versions)",
+    "PutBucketVersioning(Suspended)"
+  ],
+  "setupActions": []
+}
