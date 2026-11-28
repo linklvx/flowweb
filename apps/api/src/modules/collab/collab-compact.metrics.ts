@@ -59,6 +59,18 @@ export const yjsGcShellBytesGauge = new Gauge({
   help: 'Y6 T18 GC 壳删除集字节（compact 成功且命中候选时单点 set；未命中不 set，保留上次命中值）',
 });
 
+/** Y6 T19（spec §3.6 + §0.4-5）：**双口径 histogram**——每活节点快照字节。
+ *  发点=`repo.compact()` 成功返回前：`newSnapshot.length / max(1, temp.getMap('nodes').size)`
+ *  （api maybeCompact 与 worker poller 直调 compact 两侧对称；四档失败不发）。
+ *  桶标定：yjs_doc_bytes 五桶（64KiB..16MiB）按「单节点预算 ~253B 服务端口径」（runbook「字节预算双口径」）
+ *  下移三档到节点级语义——256B≈最小节点体、256KiB≈典型上限段，顶桶 1MiB=单节点异常胖档；
+ *  比例型观测，桶宽按 4× 步进（256 → 1_048_576 = 七桶）。 */
+export const yjsSnapshotBytesPerLiveNode = new Histogram({
+  name: 'yjs_snapshot_bytes_per_live_node',
+  help: '每活节点快照字节（compact 成功返回前 observe：snapshotBytes / max(1, 活节点数)——活节点数=重放 doc 的 nodes.size；双口径的服务端半边，客户端 keep 不在内）',
+  buckets: [256, 1024, 4096, 16384, 65536, 262144, 1_048_576],
+});
+
 /** GC 壳候选阈值下限（spec §3.4：`max(1 MiB, snapshotBytes × 0.25)` 的 1 MiB 项）。 */
 export const GC_SHELL_MIN_BYTES = 1024 * 1024;
 

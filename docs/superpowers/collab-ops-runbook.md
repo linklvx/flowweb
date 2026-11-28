@@ -936,3 +936,15 @@ C1-1 起新 init 含 `set_updated_at()` 触发器（每 updatedAt 表）——�
 4. **manifestPath 缺失不阻断清理**：行不存在即 purgeable；缺失计 `erasure_manifest_missing_total`+日志（审计证据链缺口登记，不要求人工裁定）。
 5. **team 恢复两档**：子 run 未建立（无 run 行）→重启即恢复（registry load 按 DB 事实放行）；子 run 已 terminal→必须 restore-reerase+离线重启（terminal∧ACTIVE=restore-pending 拒写不清）。
 6. **端口面（TD-32）**：生产 `COLLAB_PORT=0` 拒启（`COLLAB_ALLOW_EPHEMERAL=1` 仅 drill/test）；本机 drill handover 固定段 `[31001..31003]` 被占时 typed 回退/耗尽（检测在服务就绪后 ≤2s，冷启另计）；生产单实例不受 handover 段约束。端口冲突诊断=失败面 `sudo ss -ltnp`（CI drill 失败步已挂 artifact 路径）。
+
+## §19 字节预算双口径（Y6 T19——spec 2026-11-26-y6-snapshot-restore-design §3.6；2026-11-28 落档）
+
+**服务端口径** = `A + 253B × 活节点 + ~15B × 累计删除项`（不含 tombstone 与客户端 keep）。
+
+**客户端口径** = 服务端 + UndoManager 栈内 `keep` 保留量（E26，`keep` 不随 update 传输）。
+
+两口径的差值恒为客户端撤销栈持有的 keep 量——服务端观测不到，判容量上限时以客户端口径为准（客户端预算 < 服务端上限时，服务端口径是乐观下界）。
+
+**`yjs_snapshot_bytes_per_live_node` 的口径与读法**：Histogram，发点=`repo.compact()` **成功返回前** observe（api `maybeCompact` 与 worker poller 直调 `repo.compact` 两侧对称，四档失败不发）；值=`newSnapshot.length / max(1, 活节点数)`（活节点数=重放 doc 的 `temp.getMap('nodes').size`，零节点 doc 分母折 1）。读法=单节点快照字节分布的服务端半边：分位升高⇒单节点体量膨胀（内容/历史/墓碑哪些主导需交叉 `yjs_compact_deleted_rows`/`yjs_gc_shell_bytes` 分诊）；它**不含**客户端 keep，故与客户端口径对拍时的缺口即撤销栈保留量。
+
+**派生量脚本**：`node scripts/collab-capacity-model.mjs --metrics-file <api:3000/metrics ⊕ worker:3002/metrics 拼接文本> --max-resident-doc-bytes <n>`——纯读输出五派生量 JSON（内存占用率/单 doc 平均字节/连接密度/compact 写放大/增量行斜率；缺项 null，`loaded_documents=0` 除零保护返回 0）。

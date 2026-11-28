@@ -9,7 +9,7 @@ import { fenceProject, lockProject } from './project-lock';
 import { readOpsGateCompact, checkOpsGateCompactForShare, type OpsGateCompactReject } from './collab-ops-gate.service';
 import type { CompactFoldHead } from './collab-compact-gate';   // Y6 T4：段一出参形状（T3 纯函数入参单源）
 import { readCompactRetentionParams } from './collab-compact.config';   // Y6 T15：快照保留 K/N 读面单点（§3.2）
-import { collabSnapshotPruneDeletedTotal, collabGcShellRebuildCandidateTotal, yjsGcShellBytesGauge, isGcShellCandidate } from './collab-compact.metrics';   // Y6 T15：剪枝实删观测面（scope 三值）；Y6 T18：GC 壳候选判据+两指标（compact 成功返回前发）
+import { collabSnapshotPruneDeletedTotal, collabGcShellRebuildCandidateTotal, yjsGcShellBytesGauge, isGcShellCandidate, yjsSnapshotBytesPerLiveNode } from './collab-compact.metrics';   // Y6 T15：剪枝实删观测面（scope 三值）；Y6 T18：GC 壳候选判据+两指标（compact 成功返回前发）；Y6 T19：每活节点快照字节 histogram（同发点）
 import { compactGateSkipTotal } from './collab-ops-gate.metrics';
 import { deletionBarrierAppendRejectedTotal } from './deletion-barrier.metrics';   // 卡② K7：ACTIVE 窗拒绝计数（:271 唯一拒绝点）
 import { PrismaService } from '../../prisma/prisma.service';
@@ -1060,6 +1060,10 @@ export class CanvasDocUpdateRepository {
           collabGcShellRebuildCandidateTotal.inc();
           yjsGcShellBytesGauge.set(tombstone.length);
         }
+        // Y6 T19（spec §3.6 + §0.4-5）：双口径 histogram——每活节点快照字节，**成功 return 之前**
+        // observe（temp 仍存活；活节点数=重放 doc 的 nodes.size，除零折 max(1,·)）。发点=repository
+        // 内 ⇒ worker 直调 compact 与 api maybeCompact 两侧对称；失败档已在上面各 early return 覆盖。
+        yjsSnapshotBytesPerLiveNode.observe(newSnapshot.length / Math.max(1, temp.getMap('nodes').size));
         return {
           compacted: true, snapshotBytes: newSnapshot.length, deletedRows, tombstoneBytes: tombstone.length,
           snapshotRev: pg, stateSeq: pg, purgeBelowSeq: pg,

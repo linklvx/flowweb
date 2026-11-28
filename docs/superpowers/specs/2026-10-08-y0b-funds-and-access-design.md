@@ -1231,6 +1231,7 @@ Y0b-3 准入与版本（含 heap 闸+防放大三防线+Origin 403+空闲保活�
 - yjs_resident_docs
 - yjs_resident_over_limit_total
 - yjs_shutdown_direct_leak_total
+- yjs_snapshot_bytes_per_live_node
 - yjs_snapshot_cache_entries
 - yjs_snapshot_fallback_total
 - yjs_snapshot_read_total
