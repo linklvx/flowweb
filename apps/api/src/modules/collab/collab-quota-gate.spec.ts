@@ -518,6 +518,7 @@ function makeHangingVacuumRepo(kit: DualClientKit, pid: string) {
   const repo = {
     loadForHydration: vi.fn(() => readGate.then((state) => ({ state, updates: [] as Buffer[], stateSeq: 0n }))),
     vacuumReplace: vi.fn(async () => ({ generation: 1 })),
+    pruneSnapshots: vi.fn(async () => undefined),   // Y6 T15：postSwitchActions 换代后 prune（mock 随生产面——no-op）
   };
   return {
     repo,

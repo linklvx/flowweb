@@ -900,6 +900,8 @@ function buildVacuumRepo(state: Buffer | null, updates: Buffer[] = [], maintenan
   const repo = {
     loadForHydration: vi.fn(async () => ({ state, updates, stateSeq: 0n })),
     vacuumReplace,
+    // Y6 T15：postSwitchActions 换代后 prune 收敛面（mock 随生产面：repo 增消费点——缺省 no-op）
+    pruneSnapshots: vi.fn(async () => undefined),
   };
   return { repo, vacuumReplace };
 }
@@ -1329,6 +1331,7 @@ describe('POST /api/collab/doc/:projectId/vacuum（Q-U v6——七步协议 try/
     const repo = {
       loadForHydration: vi.fn(async () => ({ state: update, updates: [update, update, update], stateSeq: 0n })),
       vacuumReplace: (pid: string, st: Buffer, n: number, expectedGeneration: number, inTx?: (tx: unknown) => Promise<void>) => docRepo.vacuumReplace(pid, st, n, expectedGeneration, inTx as never),   // T12 收口 I1.2+T27：透传含 inTx（stage 写与换代同事务）
+      pruneSnapshots: vi.fn(async () => undefined),   // Y6 T15：postSwitchActions 换代后 prune（mock 随生产面——no-op）
     };
     const { svc } = buildVacuumSvc(gateway, repo);
 
@@ -1371,6 +1374,7 @@ describe('POST /api/collab/doc/:projectId/vacuum（Q-U v6——七步协议 try/
     const s2 = buildVacuumSvc(g2, {
       loadForHydration: vi.fn(async () => ({ state: Buffer.from(Y.encodeStateAsUpdate(src2)), updates: [update, update, update], stateSeq: 0n })),
       vacuumReplace: (pid: string, st: Buffer, n: number, expectedGeneration: number, inTx?: (tx: unknown) => Promise<void>) => docRepo2.vacuumReplace(pid, st, n, expectedGeneration, inTx as never),   // T12 收口 I1.2+T27：透传含 inTx
+      pruneSnapshots: vi.fn(async () => undefined),   // Y6 T15：postSwitchActions 换代后 prune（mock 随生产面——no-op）
     });
     // T27 委托形态：漂移 throw 经维护状态机 catch → generation-drift 净 abort 档（SWITCHING 前
     // abortable——不再 throw 到 REST 500；DB 零变更语义保持）

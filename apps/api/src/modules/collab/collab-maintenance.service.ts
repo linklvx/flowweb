@@ -726,6 +726,13 @@ export class CollabMaintenanceService {
     // C3a-8（spec §3.2-3 vacuum 腿）：换代内容变（pgSeq 不重置，dirty 已随 vacuumReplace 同事务置位）
     // ——入队 rebuild（定代重放新代前缀）；崩溃窗由持久 dirty+runner 全表枚举兜底。
     this.bindingBackfill?.enqueue(pid);
+    // Y6 T15（spec §3.2 缺口 A 修复 1）：换代成功后立即触发一次快照收敛——**在换代提交之后**（不进
+    // vacuumReplace 事务：prune 要在新语句快照里看见已提交的 op 行/新代指针；事务内调用=锁序环）。
+    // `0n` 锚=换代后指针瞬态（新代仅 rev0）——repo 侧据此把旧代域实删归 `scope='sweep'`。
+    // 幂等：poller 旧代扫描 + 下一轮 resumePurges 兜底（本调用失败只 WARN）。
+    void this.repo.pruneSnapshots(pid, targetGeneration, 0n).catch((e) => {
+      this.logger.warn(`maintenance post-switch pruneSnapshots failed for ${pid} g=${targetGeneration}: ${(e as Error).message}（收敛义务由 poller 旧代扫描兜底）`);
+    });
   }
 
   /** VERIFYING 段动作：PG 重载新代→records hash 对比 EXPORTING 基准（audit 行）。
