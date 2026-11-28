@@ -146,6 +146,20 @@ export function evaluate(sample, last, now, env) {
           findings.push({ check: name, level: 'P1', detail: `Z116 分集红：${bad.length} 样本缺 role="worker"（role 序列身份缺失/异值——main-worker 引导层 setDefaultLabels 漏调侦测面）` });
           continue;
         }
+        if (t.kind === 'counter-delta') {
+          // Y6 T18 评审 I-1：单调计数按窗口增量判（gauge-max 对累计值恒真=永久假阳性）。跨 run 基线键
+          // w3002: 前缀与 api 侧 THRESHOLDS 同名 counters 键隔离；回落=worker 重启→重基线不误报。
+          const dk = `w3002:${name}`;
+          const raw = wm.sum(name);
+          nextLast.counters[dk] = raw;
+          const prev = last?.counters?.[dk];
+          if (prev === undefined) { findings.push(insuff(name, 'worker 3002 计数两样本差不可算')); continue; }
+          if (raw < prev) { nextLast.rounds[dk] = 0; continue; }   // 进程重启回落——重基线
+          if (raw - prev > t.delta) {
+            findings.push({ check: name, level: t.level, detail: `worker 3002 窗口增量 +${raw - prev}（${t.note}）` });
+          }
+          continue;
+        }
         const v = wm.get(name, { role: 'worker' }) ?? 0;
         if (v > t.value) findings.push({ check: name, level: t.level, detail: `worker ${v} > ${t.value}（${t.note}）` });
       }

@@ -19,9 +19,31 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
 import { PrismaClient } from '@prisma/client';
 import { register } from 'prom-client';
 import * as Y from 'yjs';
+import { CANVAS_DOC_SCHEMA_VERSION } from '@flowweb/shared';
 import { CanvasDocUpdateRepository } from './canvas-doc-update.repository';
+import { isGcShellCandidate, GC_SHELL_MIN_BYTES } from './collab-compact.metrics';
 import { ensureProjectFixture, cleanupProjectFixture, ensureLeaseFixture, restoreLeaseRow } from '../../test-utils/db-fixtures';
 import { makeSeedSeq } from '../../test-utils/canvas-doc-row';
+
+describe('Y6 T18 用例 24——GC 壳判据纯函数边界（1 MiB 下限，无 DB）', () => {
+  it('1 MiB 下限：ratio-only 会放行、floor 必须拦住（brief 两档：8MiB 快照 / 1MiB 删除集）', () => {
+    const MiB = 1024 * 1024;
+    // ① brief 首档：tombstone=1MiB ∧ snapshot=8MiB ⇒ ratio 阈值 2MiB ⇒ 不命中（floor 生效）
+    expect(isGcShellCandidate(MiB, 8 * MiB)).toBe(false);
+    expect(Math.floor(8 * MiB * 0.25)).toBe(2 * MiB);
+    // ② brief 次档：snapshot=2MiB（ratio 阈值 512KiB）∧ tombstone=1MiB ⇒ 命中（floor 抬到 1MiB 仍成立）
+    expect(isGcShellCandidate(MiB, 2 * MiB)).toBe(true);
+    // ③ 下限边界：1MiB-1 不命中；恰 1MiB 命中（ratio 只给 256KiB 的小快照）
+    expect(isGcShellCandidate(MiB - 1, MiB)).toBe(false);
+    expect(isGcShellCandidate(MiB, MiB)).toBe(true);
+    expect(GC_SHELL_MIN_BYTES).toBe(MiB);
+    // ④ ratio 主导档：大快照时 floor 不再是约束
+    expect(isGcShellCandidate(Math.floor(4 * MiB * 0.25) - 1, 4 * MiB)).toBe(false);
+    expect(isGcShellCandidate(Math.floor(4 * MiB * 0.25), 4 * MiB)).toBe(true);
+    // ⑤ 整数取整（禁浮点 ceil）：3 字节快照 ⇒ 阈值仍是 1MiB 下限
+    expect(isGcShellCandidate(MiB, 3)).toBe(true);
+  });
+});
 
 const hasDb = !!process.env.DATABASE_URL;
 const maybe = hasDb ? describe : describe.skip;
@@ -105,8 +127,8 @@ maybe('Y6 T18 用例 24——GC 壳候选（发点=repo.compact() 成功返回�
   /** 播种一帧并推进 pgSeq（首帧建 CanvasDoc 行；后续帧 CAS 上文水位）。 */
   async function seedOne(update: Uint8Array): Promise<bigint> {
     await prisma.$executeRawUnsafe(
-      `INSERT INTO "CanvasDoc" ("projectId", generation, "schemaVersion", "updatedAt") VALUES ($1, 1, 3, now()) ON CONFLICT DO NOTHING`,
-      PID,
+      `INSERT INTO "CanvasDoc" ("projectId", generation, "schemaVersion", "updatedAt") VALUES ($1, 1, $2, now()) ON CONFLICT DO NOTHING`,
+      PID, CANVAS_DOC_SCHEMA_VERSION,
     );
     const head = await prisma.canvasDoc.findUniqueOrThrow({ where: { projectId: PID }, select: { pgSeq: true } });
     const row = seedAppend(update);
@@ -114,6 +136,34 @@ maybe('Y6 T18 用例 24——GC 壳候选（发点=repo.compact() 成功返回�
     expect(r.ok, `appendBatch 失败：${JSON.stringify(r)}`).toBe(true);
     return row.lastWalSeq;
   }
+
+  // I-3：1 MiB 下限的**发射点实弹锚**——ratio-only 公式（tombstone 280KB ≥ floor(snapshot×0.25)=210KB）
+  // 会误计数；带 floor 的真判据必须不计数。用例只用真 Yjs 编码（35k creator client 全删）。
+  it('case24c：ratio 达标但 1MiB 下限未达 ⇒ 零计数（锁死 floor——ratio-only 公式在此档会误计）', async () => {
+    const beforeCounter = (await metricValue('collab_gc_shell_rebuild_candidate_total')).sum;
+    const beforeGauge = (await metricValue('yjs_gc_shell_bytes')).sum;
+
+    const payload = buildAllDeletedPayload(35_000);
+    await seedOne(payload);
+    const probe = new Y.Doc();
+    Y.applyUpdate(probe, payload);
+    const snapBytes = Y.encodeStateAsUpdate(probe).byteLength;
+    const tombBytes = Y.encodeStateAsUpdate(probe, Y.encodeStateVector(probe)).byteLength;
+    probe.destroy();
+    const ratioOnly = Math.floor(snapBytes * 0.25);
+    expect(tombBytes, '布景失效：本档要「ratio 达标」').toBeGreaterThanOrEqual(ratioOnly);
+    expect(tombBytes, '布景失效：本档要「1MiB 下限未达」').toBeLessThan(GC_SHELL_MIN_BYTES);
+    expect(isGcShellCandidate(tombBytes, snapBytes)).toBe(false);
+
+    const r = await repo.compact(PID);
+    expect(r.compacted).toBe(true);
+    if (!r.compacted) return;
+    expect(r.snapshotBytes).toBe(snapBytes);
+    expect(r.tombstoneBytes).toBe(tombBytes);
+    expect((await metricValue('collab_gc_shell_rebuild_candidate_total')).sum - beforeCounter,
+      'ratio 达标但 <1MiB ⇒ 零计数（ratio-only 实现此处 +1=红）').toBe(0);
+    expect((await metricValue('yjs_gc_shell_bytes')).sum, 'gauge 也不 set（保持上次值）').toBe(beforeGauge);
+  }, 300_000);
 
   it('case24：两次直调 repo.compact——达标档 counter+1 且 gauge=tombstoneBytes；未达标档零计数 gauge 不动', async () => {
     const beforeCounter = await metricValue('collab_gc_shell_rebuild_candidate_total');

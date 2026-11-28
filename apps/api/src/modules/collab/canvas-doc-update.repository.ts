@@ -9,7 +9,7 @@ import { fenceProject, lockProject } from './project-lock';
 import { readOpsGateCompact, checkOpsGateCompactForShare, type OpsGateCompactReject } from './collab-ops-gate.service';
 import type { CompactFoldHead } from './collab-compact-gate';   // Y6 T4：段一出参形状（T3 纯函数入参单源）
 import { readCompactRetentionParams } from './collab-compact.config';   // Y6 T15：快照保留 K/N 读面单点（§3.2）
-import { collabSnapshotPruneDeletedTotal, collabGcShellRebuildCandidateTotal, yjsGcShellBytesGauge } from './collab-compact.metrics';   // Y6 T15：剪枝实删观测面（scope 三值）；Y6 T18：GC 壳候选两指标（compact 成功返回前发）
+import { collabSnapshotPruneDeletedTotal, collabGcShellRebuildCandidateTotal, yjsGcShellBytesGauge, isGcShellCandidate } from './collab-compact.metrics';   // Y6 T15：剪枝实删观测面（scope 三值）；Y6 T18：GC 壳候选判据+两指标（compact 成功返回前发）
 import { compactGateSkipTotal } from './collab-ops-gate.metrics';
 import { deletionBarrierAppendRejectedTotal } from './deletion-barrier.metrics';   // 卡② K7：ACTIVE 窗拒绝计数（:271 唯一拒绝点）
 import { PrismaService } from '../../prisma/prisma.service';
@@ -1055,9 +1055,8 @@ export class CanvasDocUpdateRepository {
         // Y6 T18（spec §3.4 第三行 / §0.4-5）：可见态重建触发数字·删除项残留档——判据与两指标
         // **在成功 return 之前**（temp 仍存活；发点=repository 内 ⇒ api maybeCompact 与 worker poller
         // 直调 compact 两侧对称）。失败四档不发（上面各 early return 已覆盖）。
-        // 阈值口径：max(1MiB, floor(snapshotBytes × 0.25))——整数取整（§0.4-1 同族纪律，禁浮点 ceil）。
-        const gcShellThreshold = Math.max(1024 * 1024, Math.floor(newSnapshot.length * 0.25));
-        if (tombstone.length >= gcShellThreshold) {
+        // 判据单源=isGcShellCandidate（纯函数，含 1MiB 下限 + floor(snapshotBytes×0.25)）。
+        if (isGcShellCandidate(tombstone.length, newSnapshot.length)) {
           collabGcShellRebuildCandidateTotal.inc();
           yjsGcShellBytesGauge.set(tombstone.length);
         }

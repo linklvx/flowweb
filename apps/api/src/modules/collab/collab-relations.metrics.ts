@@ -2,9 +2,8 @@
 // Y6 T18（spec §3.5 + §7 / 用例 25）：CanvasDocUpdate / CanvasDocSnapshot / CanvasDocCoalesced
 // 三表的 pg_stat 膨胀观测面（api 单侧——与 yjs_updates_rows_total 同款：worker 无 gateway 读者）。
 //
-// 形态照 store.metrics.ts 的 keep-last reader 惯例（yjsImportCoverageOpen + yjsMetricsCollectErrorsTotal）：
-// 模块级单例 + prom-client 缺省 registers（=globalRegistry）；metrics 文件不 import prisma/gateway
-// （反向依赖禁止——reader 由 api 侧 collab-observability-wiring.ts 注入）。
+// 形态照 store.metrics.ts 的 keep-last reader 惯例（yjsImportCoverageOpen + yjsMetricsCollectErrorsTotal）；
+// metrics 文件不 import prisma/gateway（反向依赖禁止——reader 由 api 侧 collab-observability-wiring.ts 注入）。
 //
 // 为什么必须有 `_max` 聚合系（spec §3.5）：check-collab-health.mjs:52 的 `get(name, labels)` 在省略
 // labels 时 `labelsMatch` 恒真 ⇒ 只返回**任意一个** label 系列。给带 label 的指标挂阈值=读随机表=
@@ -13,7 +12,9 @@
 // 失败语义（spec §3.5 失败分支表）：
 //   ① 查不到表 → 不 set 该 label（保留上次值）+ stats_fail_total；**禁置 0**；_max 从其余已知表算
 //   ② last_autovacuum NULL → 写 -1；_max 排除 -1（全 -1 时 -1）
-//   ③ 采集超时/池饥饿 → try/catch 跳过本次样本，不阻塞其他指标（keep-last）
+//   ③ 采集超时/池饥饿 → **2s 上限**（Promise.race，media-binding.metrics 同款）+ keep-last，不阻塞
+//      scrape 的其他指标；一次失败 scrape 只记 **1 次** stats_fail_total（同 scrape 五个 gauge 共享
+//      一次查询——见 readAggregates 的 inflight memo）
 //   ④ 三表全查不到 → _max 写 -1（可辨识的「无数据」而非 0）
 import { Counter, Gauge } from 'prom-client';
 
@@ -78,7 +79,7 @@ export type RelationsStatsClient = {
 
 /**
  * pg_stat_user_tables 单查询（三表过滤）。`EXTRACT(EPOCH …)` 是 check-raw-sql-time 规则③明文豁免形态
- * （readCompactFoldHead 先例）；count 类读走 pg_stat 视图本身，不触业务表 heap。
+ * （readCompactFoldHead 先例）；pg_stat 是内存视图，不触业务表 heap。
  */
 export async function collectRelationsStats(client: RelationsStatsClient): Promise<RelationsStatRow[]> {
   const rows = await client.$queryRaw<{ relname: string; n_dead_tup: bigint | number; n_live_tup: bigint | number; age: number | null }[]>`
@@ -94,10 +95,10 @@ export async function collectRelationsStats(client: RelationsStatsClient): Promi
   }));
 }
 
-/** 采集失败计数（无标签——一次失败 scrape 记一次；告警看速率不看 gauge 值）。 */
+/** 采集失败计数（无标签——**一次失败 scrape 记 1 次**：同 scrape 五个 gauge 共享一次查询）。 */
 export const collabRelationsStatsFailTotal = new Counter({
   name: 'collab_relations_stats_fail_total',
-  help: 'pg_stat_user_tables 三表膨胀采集失败次数（查询抛错/超时/缺表——keep-last：失败不置 0，告警看本计数速率）',
+  help: 'pg_stat_user_tables 三表膨胀采集失败次数（查询抛错/超时/缺表——keep-last：失败不置 0；同一次 scrape 五 gauge 共享一查⇒一次失败记 1 次；告警看本计数速率）',
 });
 
 /** reader 注册面（api 侧 collab-observability-wiring.ts 注入 prisma 实现）。 */
@@ -105,34 +106,52 @@ let relationsStatsReader: (() => Promise<RelationsStatRow[]>) | null = null;
 export function registerRelationsStatsReader(fn: () => Promise<RelationsStatRow[]>): void { relationsStatsReader = fn; }
 export function unregisterRelationsStatsReader(): void { relationsStatsReader = null; }
 
+/** 单次 scrape 采集超时上限（spec §3.5 分支③——池饥饿/慢查不得拖住整个 /api/metrics）。 */
+export const RELATIONS_STATS_TIMEOUT_MS = 2_000;
+
 /**
- * 一次 collect：reader 未接线=零样本零计数（worker 进程/api 未接线——与 yjs_updates_rows_total 的
- * 「无 reader 折 0」不同：这里**不 set**，避免把「未接线」伪造成 0 膨胀）；查询抛错=stats_fail_total
- * + 零样本（keep-last）；缺表=stats_fail_total + 其余表照常出样本（_max 排除缺失表）。
+ * 同一次 scrape 的五个 gauge 共享一查一失败：prom-client 的 registry.metrics()/getMetricsAsJSON()
+ * 用 `Promise.all` 并发调各 metric 的 collect()，五 gauge 的 collect 在同一 microtask 批内同步启动 ⇒
+ * 首个建 inflight、其余复用；settle 时清空（下一次 scrape 重新查）。
+ * 返回 null=本次无样本（无 reader 或失败——keep-last：调用方不 set）。
  */
-async function readAggregates(): Promise<RelationsAggregates | null> {
+let inflight: Promise<RelationsAggregates | null> | null = null;
+function readAggregates(): Promise<RelationsAggregates | null> {
+  if (inflight) return inflight;
   const reader = relationsStatsReader;
-  if (reader == null) return null;
-  try {
-    const agg = computeRelationsAggregates(await reader());
-    if (agg.missing.length > 0) collabRelationsStatsFailTotal.inc();   // 缺表=fail（不 set 该 label、_max 排除）
-    return agg;
-  } catch {
-    collabRelationsStatsFailTotal.inc();   // 查询失败：keep-last（不 set 0）
-    return null;
-  }
+  inflight = (async (): Promise<RelationsAggregates | null> => {
+    if (reader == null) return null;   // worker/未接线：零样本零计数（api 单侧登记面）
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const rows = await Promise.race([
+        reader(),
+        new Promise<never>((_, rej) => { timer = setTimeout(() => rej(new Error('relations stats collect 超时')), RELATIONS_STATS_TIMEOUT_MS); }),
+      ]);
+      if (timer) clearTimeout(timer);
+      const agg = computeRelationsAggregates(rows);
+      if (agg.missing.length > 0) collabRelationsStatsFailTotal.inc();   // 缺表=fail（不 set 该 label、_max 排除）
+      return agg;
+    } catch {
+      if (timer) clearTimeout(timer);
+      collabRelationsStatsFailTotal.inc();   // 查询失败/超时：keep-last（不 set 0）
+      return null;
+    } finally {
+      inflight = null;
+    }
+  })();
+  return inflight;
 }
 
 export const collabRelationsDeadTup = new Gauge({
   name: 'collab_relations_dead_tup',
-  help: 'pg_stat_user_tables.n_dead_tup（table=CanvasDocUpdate/CanvasDocSnapshot/CanvasDocCoalesced；查询失败或缺表=保留上次值不置 0）',
+  help: 'pg_stat_user_tables.n_dead_tup（table=CanvasDocUpdate/CanvasDocSnapshot/CanvasDocCoalesced；查询失败/超时/缺表=保留上次值不置 0）',
   labelNames: ['table'] as const,
   async collect() { const agg = await readAggregates(); if (!agg) return; for (const r of agg.rows) this.set({ table: r.table }, r.deadTup); },
 });
 
 export const collabRelationsLiveTup = new Gauge({
   name: 'collab_relations_live_tup',
-  help: 'pg_stat_user_tables.n_live_tup（table 三值同上；查询失败或缺表=保留上次值不置 0）',
+  help: 'pg_stat_user_tables.n_live_tup（table 三值同上；查询失败/超时/缺表=保留上次值不置 0）',
   labelNames: ['table'] as const,
   async collect() { const agg = await readAggregates(); if (!agg) return; for (const r of agg.rows) this.set({ table: r.table }, r.liveTup); },
 });

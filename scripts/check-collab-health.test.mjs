@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { collectMetricFiles, extractMetricNames } from './check-spec-consistency.mjs';
-import { THRESHOLDS, resolveSpoolCapacityBytes, AUDIT_WORKER_CHECKS, OPS_GATE_CHECKS, CANARY_CHECKS, WORKER_PRESENCE_CHECK } from './collab-health-thresholds.mjs';
+import { THRESHOLDS, resolveSpoolCapacityBytes, AUDIT_WORKER_CHECKS, OPS_GATE_CHECKS, CANARY_CHECKS, WORKER_PRESENCE_CHECK, WORKER_METRIC_CHECKS } from './collab-health-thresholds.mjs';
 import { parsePromText, evaluate, runCheck } from './check-collab-health.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -52,22 +52,39 @@ test('阈值表单源断言：THRESHOLDS 键 ⊆ 实际注册指标名（*.metri
   assert.equal(OPS_GATE_CHECKS.p0Ms, 21_600_000, 'P0 阈=6h');
   // Y6 T18（spec §3.5 健康阈值 + §3.4 建议档）：胖表两 `_max` 挂无标签聚合名（带 label 的三表 gauge
   // 只到任意一 series=假门禁）+ 采集失败计数 + GC 壳候选增量（只计数不触发自动动作）。
-  assert.equal(THRESHOLDS['collab_relations_dead_tup_max']?.level, 'P1');
-  assert.equal(THRESHOLDS['collab_relations_dead_tup_max']?.kind, 'gauge-max');
-  assert.equal(THRESHOLDS['collab_relations_dead_tup_max']?.value, 100_000, 'spec §3.5：dead_tup_max 阈 100000');
-  assert.equal(THRESHOLDS['collab_relations_last_autovacuum_seconds_max']?.kind, 'gauge-max');
-  assert.equal(THRESHOLDS['collab_relations_last_autovacuum_seconds_max']?.value, 86_400, 'spec §3.5：autovacuum 年龄阈 86400s');
-  assert.equal(THRESHOLDS['collab_relations_stats_fail_total']?.kind, 'counter-delta');
-  assert.equal(THRESHOLDS['collab_relations_stats_fail_total']?.delta, 0);
-  assert.equal(THRESHOLDS['collab_gc_shell_rebuild_candidate_total']?.kind, 'counter-delta');
-  assert.equal(THRESHOLDS['collab_gc_shell_rebuild_candidate_total']?.delta, 0);
-  // 三表 label 闭集在 metrics 源文本（`labelNames: ['table']` + RELATIONS_METRIC_TABLES 三值）
+  // 每条都钉 level（M-3：只钉 kind/值会让 level 漂移静默通过）。
+  const T18_THRESHOLDS = [
+    ['collab_relations_dead_tup_max', { level: 'P1', kind: 'gauge-max', value: 100_000 }],
+    ['collab_relations_last_autovacuum_seconds_max', { level: 'P1', kind: 'gauge-max', value: 86_400 }],
+    ['collab_relations_stats_fail_total', { level: 'P1', kind: 'counter-delta', delta: 0 }],
+    ['collab_gc_shell_rebuild_candidate_total', { level: 'P1', kind: 'counter-delta', delta: 0 }],
+  ];
+  for (const [name, want] of T18_THRESHOLDS) {
+    const t = THRESHOLDS[name];
+    assert.ok(t, `Y6 T18 阈值条目缺失：${name}`);
+    for (const [k, v] of Object.entries(want)) assert.equal(t[k], v, `${name}.${k} 期望 ${v}（实得 ${t[k]}）`);
+  }
+  // I-1：GC 壳计数由 api+worker 双发——3002 面必须由 WORKER_METRIC_CHECKS 承接（counter-delta，禁
+  // gauge-max：单调累计值恒 > 小阈值=永久假阳性）；THRESHOLDS 同名条目只读 api 3000。
+  const gcWorker = WORKER_METRIC_CHECKS.collab_gc_shell_rebuild_candidate_total;
+  assert.ok(gcWorker, 'I-1：WORKER_METRIC_CHECKS 必须含 GC 壳候选（worker 3002 面）');
+  assert.equal(gcWorker.kind, 'counter-delta', 'I-1：worker 面单调计数必须按窗口增量判');
+  assert.equal(gcWorker.delta, 0);
+  assert.equal(gcWorker.level, 'P1');
+  assert.match(gcWorker.note, /source=worker 3002|worker 3002/, 'I-1：note 需点名 3002 面');
+  assert.match(THRESHOLDS['collab_gc_shell_rebuild_candidate_total'].note, /api 3000/, 'I-1：api 条目 note 需点名 api 3000');
+  // M-3 闭集：`labelNames: ['table']` 的 gauge 恰三个（多一个=新胖表面未登记；少一个=三表少采）
   const relationsSrc = fs.readFileSync(path.join(ROOT, 'apps/api/src/modules/collab/collab-relations.metrics.ts'), 'utf8');
+  const tableLabelGauges = [...relationsSrc.matchAll(/new Gauge\(\{[\s\S]*?labelNames: \['table'\]/g)];
+  assert.equal(tableLabelGauges.length, 3, `labelNames:['table'] 的 gauge 必须恰 3 个（实得 ${tableLabelGauges.length}）`);
+  const gaugeNames = [...relationsSrc.matchAll(/new Gauge\(\{\s*\n\s*name: '([a-z0-9_]+)'/g)].map((m) => m[1]);
+  assert.deepEqual(gaugeNames.sort(), [
+    'collab_relations_dead_tup', 'collab_relations_dead_tup_max', 'collab_relations_last_autovacuum_seconds',
+    'collab_relations_last_autovacuum_seconds_max', 'collab_relations_live_tup',
+  ], 'Y6 T18 gauge 闭集=三表×3 + 两个 _max（新增/改名须同批改本断言）');
   for (const t of ['CanvasDocUpdate', 'CanvasDocSnapshot', 'CanvasDocCoalesced']) {
     assert.ok(relationsSrc.includes(`'${t}'`), `collab-relations.metrics.ts 必须含表名 ${t}`);
   }
-  assert.ok(relationsSrc.includes("labelNames: ['table']"), '三表 gauge 的 label 必须恰为 table');
-  assert.ok(relationsSrc.includes('collab_relations_stats_fail_total'), '采集失败计数在 metrics 源');
 });
 
 // ===== it 1b：付费队列名单单源断言（2026-11-14 巡检 P0 假阳性事故根修——T12 退役 ai-result-download
@@ -153,6 +170,8 @@ function workerPromText(overrides = {}) {
     // 0=无 mismatch 冻结——worker 3002 声明面族缺席=unobservable P1）
     'collab_canary_last_check_age{role="worker"}': 0,
     'collab_canary_freeze_total{reason="semantic-mismatch",role="worker"}': 0,
+    // Y6 T18 评审 I-1：worker 3002 GC 壳候选计数健康基线（0=无候选；族缺席=unobservable P1）
+    'collab_gc_shell_rebuild_candidate_total{role="worker"}': 0,
     ...overrides,
   };
   return Object.entries(base).map(([k, v]) => `${k} ${v}`).join('\n') + '\n';
@@ -864,4 +883,36 @@ test('C2-2b 阈值表形状：skip_lag 持续档 rounds 单源 CANARY_CHECKS+fre
   assert.equal(THRESHOLDS['collab_canary_freeze_total']?.level, 'P0');
   assert.equal(CANARY_CHECKS.unflushedP0Seconds, 30);
   assert.equal(CANARY_CHECKS.unflushedGauge, 'yjs_oldest_unflushed_age_seconds');
+});
+
+// ===== Y6 T18 评审 I-1：GC 壳候选 worker 3002 面（单调计数=窗口增量，禁 gauge-max） =====
+
+test('Y6 T18 I-1：worker 3002 GC 壳计数——首轮 insuff、增量>0 ⇒ P1、零增量不告、回落=重启重基线不误报', () => {
+  const gcText = (v) => workerPromText({ 'collab_gc_shell_rebuild_candidate_total{role="worker"}': v });
+  const BASE = C22B_LAST();
+  // ① 首轮（无基线）⇒ insuff，不告 P1。同名指标由 api THRESHOLDS 段与 worker 3002 段各判一次
+  //   （两进程两面：api 条目读 3000、本段读 3002）——首轮两条 insuff 均属预期。
+  const r1 = evaluate(workerSample(gcText(3)), BASE, 1_000_000, {});
+  const f1 = r1.findings.filter((f) => f.check === 'collab_gc_shell_rebuild_candidate_total');
+  assert.ok(f1.length >= 1, `首轮至少一条 insuff（实得 ${JSON.stringify(f1)}）`);
+  assert.ok(f1.every((f) => f.insufficient === true), '首轮全部 insuff（两样本差不可算），不判 P1');
+  assert.ok(f1.some((f) => /worker 3002/.test(f.detail)), 'worker 面 insuff 在场（I-1 新段已接）');
+  // ② 增量 +2 ⇒ P1（worker 面 detail 点名 3002）
+  const r2 = evaluate(workerSample(gcText(5)), r1.nextLast, 1_000_000 + 300_000, {});
+  const f2 = r2.findings.filter((f) => f.level === 'P1' && f.check === 'collab_gc_shell_rebuild_candidate_total' && !f.insufficient);
+  assert.ok(f2.some((f) => /worker 3002/.test(f.detail)), `worker 增量 +2 ⇒ P1（实得 ${JSON.stringify(r2.findings)}）`);
+  // ③ 零增量 ⇒ 不告
+  const r3 = evaluate(workerSample(gcText(5)), r2.nextLast, 1_000_000 + 600_000, {});
+  assert.ok(!r3.findings.some((f) => f.check === 'collab_gc_shell_rebuild_candidate_total' && !f.insufficient),
+    '零增量不告（gauge-max 实现会因累计值 5>0 永久告）');
+  // ④ worker 重启：累计回落 5→0 且下一轮 0→1 ⇒ 重基线后只把 +1 当增量（不把 5 当增量）
+  const r4 = evaluate(workerSample(gcText(0)), r3.nextLast, 1_000_000 + 900_000, {});
+  assert.ok(!r4.findings.some((f) => f.check === 'collab_gc_shell_rebuild_candidate_total' && !f.insufficient), '回落后重基线不误报');
+  const r5 = evaluate(workerSample(gcText(1)), r4.nextLast, 1_000_000 + 1_200_000, {});
+  assert.ok(r5.findings.some((f) => f.level === 'P1' && f.check === 'collab_gc_shell_rebuild_candidate_total'),
+    '重启后首次真实增量 +1 ⇒ P1');
+  // ⑤ 族缺席 ⇒ unobservable P1
+  const absent = evaluate(workerSample('nodejs_eventloop_lag_seconds{role="worker"} 0.002\nprocess_tree_rss_bytes{role="worker"} 1000\n'), BASE, 1_000_000, {});
+  assert.ok(absent.findings.some((f) => f.check === 'collab_gc_shell_rebuild_candidate_total' && /缺席/.test(f.detail)),
+    '族缺席 ⇒ 缺样本（worker 未跑 compact 也要有 0 序列）');
 });

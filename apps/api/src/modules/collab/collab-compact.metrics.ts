@@ -58,3 +58,15 @@ export const yjsGcShellBytesGauge = new Gauge({
   name: 'yjs_gc_shell_bytes',
   help: 'Y6 T18 GC 壳删除集字节（compact 成功且命中候选时单点 set；未命中不 set，保留上次命中值）',
 });
+
+/** GC 壳候选阈值下限（spec §3.4：`max(1 MiB, snapshotBytes × 0.25)` 的 1 MiB 项）。 */
+export const GC_SHELL_MIN_BYTES = 1024 * 1024;
+
+/**
+ * Y6 T18（spec §3.4 第三行）判据单源——纯函数：`tombstoneBytes >= max(1MiB, floor(snapshotBytes × 0.25))`。
+ * 发点=repo.compact() 成功返回前（tombstone/newSnapshot 在手）；本函数只回答「是否命中」，不做 IO/计数。
+ * 整数取整（§0.4-1 同族纪律：禁浮点 ceil）。
+ */
+export function isGcShellCandidate(tombstoneBytes: number, snapshotBytes: number): boolean {
+  return tombstoneBytes >= Math.max(GC_SHELL_MIN_BYTES, Math.floor(snapshotBytes * 0.25));
+}

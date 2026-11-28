@@ -180,7 +180,7 @@ export const THRESHOLDS = {
   },
   collab_gc_shell_rebuild_candidate_total: {
     level: 'P1', kind: 'counter-delta', delta: 0,
-    note: 'Y6 T18 建议档（spec §3.4）：GC 壳候选增量>0（compact 成功且 tombstoneBytes ≥ max(1MiB, snapshotBytes×0.25)）——只计候选**不触发任何自动动作**；命中=可见态重建的人工复盘信号（配 yjs_gc_shell_bytes 看规模）',
+    note: 'Y6 T18 建议档（spec §3.4）：GC 壳候选增量>0（compact 成功且 tombstoneBytes ≥ max(1MiB, snapshotBytes×0.25)）——只计候选**不触发任何自动动作**；命中=可见态重建的人工复盘信号（配 yjs_gc_shell_bytes 看规模）。**本条目只读 api 3000**（worker poller 直调 repo.compact 的增量在 3002——由 WORKER_METRIC_CHECKS 同名条目承接，同 C3/ops-gate 分工）',
   },
 
   // ===== C2-1（生产就绪收尾批·OpsGate 主体——frozen_age 分级 P1@1h/P0@6h；spec v5 §3 C2 承 v4） =====
@@ -235,10 +235,22 @@ export const THRESHOLDS = {
  *  server，3002 只被本巡检消费）。独立于 THRESHOLDS：端点不同（3002≠api 3000）+族源=
  *  collectDefaultMetrics/MetricsService（非 *.metrics.ts——THRESHOLDS it1 机器断言键域外）。
  *  Z116 分集：所读族每一样本必须带 role="worker"（缺 role/异值⇒红——漏调 setDefaultLabels 的
- *  运行时侦测面）；族缺席⇒红（MetricsCore 未装配面）。kind=gauge-max 同语义（瞬时上界）。 */
+ *  运行时侦测面）；族缺席⇒红（MetricsCore 未装配面）。
+ *  kind 词表（两条，消费面=check-collab-health evaluate 的 WORKER_METRIC_CHECKS 循环）：
+ *   gauge-max（缺省）=瞬时上界 `v > value`；
+ *   counter-delta =单调计数窗口增量 `cur − 上次 > delta`（跨 run 基线键 `w3002:<name>`——与 api 侧
+ *   THRESHOLDS 同名 counters 键隔离；回落=worker 重启重基线不误报）。**单调计数绝不能用 gauge-max**：
+ *   生命周期累计值恒 > 任何小阈值 ⇒ 永久 P1 假阳性。 */
 export const WORKER_METRIC_CHECKS = {
   nodejs_eventloop_lag_seconds: { level: 'P1', value: 1, note: '〔待校准〕worker 事件循环滞后 >1s（p95 归查询侧 Z117②——runbook §11 查询句）' },
   process_tree_rss_bytes: { level: 'P1', value: 480 * 1024 * 1024, note: '〔待校准——T30 worker 480M 口径〕worker 进程树 RSS 上界' },
+  // Y6 T18 评审 I-1：GC 壳候选计数由 api（repo.compact 经 maybeCompact/装载自愈）**与 worker
+  // （CollabCompactPoller 直调 repo.compact）两侧同发**。THRESHOLDS 同名条目只读 api 3000（split-role
+  // 部署下 worker 的增量在 3002）⇒ 本表补 3002 面；单调计数必须按窗口增量判（gauge-max 恒真）。
+  collab_gc_shell_rebuild_candidate_total: {
+    level: 'P1', kind: 'counter-delta', delta: 0,
+    note: 'Y6 T18 建议档（spec §3.4）：worker 3002 侧 GC 壳候选增量>0（compact 成功且 tombstoneBytes ≥ max(1MiB, snapshotBytes×0.25)）——只计候选不触发自动动作；与 api 3000 同名条目分工=两侧进程各读各的',
+  },
 };
 
 /** Y0c T29-II（Z130①②/R6c）：/api/ready token 档 workers 维度阈值——付费队列 registered≥1

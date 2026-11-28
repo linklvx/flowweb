@@ -9,6 +9,7 @@ import { CanvasDocUpdateRepository } from './canvas-doc-update.repository';
 import { CollabLeaseService } from './collab-lease.service';
 import { collabLeaseLostTotal, collabStartFailureTotal, collabWsCloseTotal, docRecoveryTotal, docUnloadBlockedTotal, unregisterAuthInflightReader, unregisterFrozenDocsReader, unregisterHeapObserverReader, unregisterLoadedDocBytesReader, unregisterPendingCollector, unregisterDocResidueReader, unregisterWalObserverReader, yjsDeletedProjects, yjsStoreCompactFailureTotal, yjsStoreHookCallsTotal, yjsUnloadCleanupFailureTotal, unregisterAwarenessReader, unregisterOldestUnflushedReader, unregisterDegradedDocsReader, unregisterUpdatesRowsReader, unregisterImportCoverageReader, legacyStoreHookProbeTotal } from './store.metrics';   // B3 手段②：register* 十读者随注册块迁 collab-observability-wiring——unregister 关停面留本体（原序；K6 +importCoverage）
 import { unregisterBindingsBackfillReader } from './media-binding.metrics';   // 卡② K6：backfill_remaining scrape reader 关停面（注册在 wiring）
+import { unregisterRelationsStatsReader } from './collab-relations.metrics';   // Y6 T18：pg_stat 三表膨胀 reader 关停面（注册在 wiring）
 import { CollabSpoolService } from './collab-spool.service';
 import { CollabPgBreakerService } from './collab-pg-breaker.service';
 import { CollabPersistenceService, raceDeadline, type PersistenceDocument } from './collab-persistence.service';
@@ -1191,6 +1192,7 @@ export class CollabGateway implements OnModuleInit, OnApplicationShutdown {
     unregisterWalObserverReader();   // Y1c T13（G6a）：wal_pending_bytes/doc_pg_lag_seq collect 闭包随 gateway 死（同惯例）
     unregisterImportCoverageReader();   // 卡② K6：import 覆盖 gauge 闭包随 gateway 死（同惯例）
     unregisterBindingsBackfillReader(); // 卡② K6：backfill_remaining scrape reader 闭包随 gateway 死（同惯例）
+    unregisterRelationsStatsReader();   // Y6 T18：pg_stat 三表膨胀 gauge 闭包随 gateway 死（同惯例）
     this.persistence.cancelAllRetries();                                         // 定时器随停——drain 主动接管（B1 提取=cancelAllRetries）
     await this.graceDirectConnections(2_000);                                    // 在飞直连宽限（A3：directConnectionsCount）
     this.sessionGuard.closeAllConnections1012();                                 // W3b：连接批量关闭随域迁 SG——步骤 2：瞬时
