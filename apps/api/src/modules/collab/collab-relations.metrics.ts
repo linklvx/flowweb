@@ -112,14 +112,20 @@ export const RELATIONS_STATS_TIMEOUT_MS = 2_000;
 /**
  * 同一次 scrape 的五个 gauge 共享一查一失败：prom-client 的 registry.metrics()/getMetricsAsJSON()
  * 用 `Promise.all` 并发调各 metric 的 collect()，五 gauge 的 collect 在同一 microtask 批内同步启动 ⇒
- * 首个建 inflight、其余复用；settle 时清空（下一次 scrape 重新查）。
+ * 首个建 inflight、其余复用；settle 后清空（下一次 scrape 重新查）。
  * 返回 null=本次无样本（无 reader 或失败——keep-last：调用方不 set）。
+ *
+ * **清空必须挂 `p.finally(...)` 而不是 IIFE 体内的 `finally`**（复审 IMPORTANT）：IIFE 体若同步完成
+ * （无 reader 的早退 / 同步抛错的 reader），体内 finally 会先于外层 `inflight = (async …)()` 赋值执行
+ * ⇒ 赋值把已 settle 的 promise 重新装回 memo，进程余命内五 gauge 永久零样本、stats_fail_total 停止
+ * 计数（膨胀门静默常绿）。改为：赋值后对**同一个** promise 挂微任务清理，且只在 memo 仍指向它时清
+ * （不清别的 scrape 后来建的新 entry）。
  */
 let inflight: Promise<RelationsAggregates | null> | null = null;
 function readAggregates(): Promise<RelationsAggregates | null> {
   if (inflight) return inflight;
-  const reader = relationsStatsReader;
-  inflight = (async (): Promise<RelationsAggregates | null> => {
+  const p = (async (): Promise<RelationsAggregates | null> => {
+    const reader = relationsStatsReader;
     if (reader == null) return null;   // worker/未接线：零样本零计数（api 单侧登记面）
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
@@ -127,19 +133,20 @@ function readAggregates(): Promise<RelationsAggregates | null> {
         reader(),
         new Promise<never>((_, rej) => { timer = setTimeout(() => rej(new Error('relations stats collect 超时')), RELATIONS_STATS_TIMEOUT_MS); }),
       ]);
-      if (timer) clearTimeout(timer);
       const agg = computeRelationsAggregates(rows);
       if (agg.missing.length > 0) collabRelationsStatsFailTotal.inc();   // 缺表=fail（不 set 该 label、_max 排除）
       return agg;
     } catch {
-      if (timer) clearTimeout(timer);
       collabRelationsStatsFailTotal.inc();   // 查询失败/超时：keep-last（不 set 0）
       return null;
     } finally {
-      inflight = null;
+      if (timer) clearTimeout(timer);
     }
   })();
-  return inflight;
+  inflight = p;
+  // 微任务上清（此刻 inflight 已赋值）：只清自己这一条，避免误清下一次 scrape 的新 entry。
+  void p.finally(() => { if (inflight === p) inflight = null; });
+  return p;
 }
 
 export const collabRelationsDeadTup = new Gauge({

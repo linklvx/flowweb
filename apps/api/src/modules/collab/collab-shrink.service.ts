@@ -345,8 +345,8 @@ export class CollabShrinkService {
             const state = Buffer.from(Y.encodeStateAsUpdate(newDoc));
             vacuumBytes = state.length;
             // Y6 T17（spec §3.3.6/§0.3-6/用例 30）：漂移口径=全项目/跨代行数（与 vacuumReplace 锁内
-            // findMany({projectId}) 同一集合）；hydrate.updates.length 只是装载尾（seq > 指针快照
-            // stateSeq）——两侧都是行数，分歧唯一来源=指针水位裁剪（指针之下仍有未清档行）⇒ 假
+            // findMany({projectId}) 同一集合）；hydrate.updates.length 只是装载尾（指针快照水位之上）——
+            // 两侧都是行数，分歧唯一来源=指针水位裁剪（指针之下仍有未清档行）⇒ 假
             // vacuumRowsDrifted。维护关闸保证读后行集不变。
             return { ok: true as const, state, updateRowCount: await this.docRepo.count(pid) };
           } finally { newDoc.destroy(); }

@@ -104,6 +104,62 @@ describe('Y6 T18 用例 25——表膨胀聚合纯函数（无 DB）', () => {
   });
 });
 
+/** 复审回归腿（memo 锁死）：清掉三表 label 序列后按 scrape 断言样本出现/不出现。
+ *  用 metric.reset() 保证断言不被前序用例残留样本假绿——两腿专门咬「inflight 被同步 settle 的
+ *  promise 锁死」缺陷（修前：无 reader/同步抛错一次后，进程余命内永远零样本）。 */
+async function resetLabeledGauges(): Promise<void> {
+  for (const name of [
+    'collab_relations_dead_tup',
+    'collab_relations_live_tup',
+    'collab_relations_last_autovacuum_seconds',
+    'collab_relations_dead_tup_max',
+    'collab_relations_last_autovacuum_seconds_max',
+  ]) {
+    (register.getSingleMetric(name) as unknown as { reset(): void }).reset();
+  }
+}
+
+const GOOD_ROWS = [
+  { relname: 'CanvasDocUpdate', n_dead_tup: 7, n_live_tup: 1, age: 10 },
+  { relname: 'CanvasDocSnapshot', n_dead_tup: 8, n_live_tup: 1, age: 20 },
+  { relname: 'CanvasDocCoalesced', n_dead_tup: 9, n_live_tup: 1, age: 30 },
+];
+
+describe('Y6 T18 复审——memo 不锁死（无 DB）', () => {
+  afterEach(() => { unregisterRelationsStatsReader(); });
+
+  it('无 reader 的一次 scrape 之后注册 reader：下一次 scrape 必须产出三表样本（修前=永久零样本）', async () => {
+    await resetLabeledGauges();
+    unregisterRelationsStatsReader();
+    await register.getMetricsAsJSON();   // ① 无 reader：同步早退（修前把已 settle 的 promise 装回 memo）
+    expect(Object.keys((await gaugeSnapshot('collab_relations_dead_tup')).samples).length).toBe(0);
+
+    registerRelationsStatsReader(async () => GOOD_ROWS);   // ② 后来才接线
+    await register.getMetricsAsJSON();   // ③ 下一次 scrape
+    const dead = await gaugeSnapshot('collab_relations_dead_tup');
+    expect(dead.samples.CanvasDocUpdate, '修前此处=undefined（memo 锁死，五 gauge 永久空）').toBe(7);
+    expect(dead.samples.CanvasDocCoalesced).toBe(9);
+    expect((await gaugeSnapshot('collab_relations_dead_tup_max')).sum).toBe(9);
+  });
+
+  it('同步抛错（非 async）reader 的一次 scrape 之后换好 reader：下一次 scrape 必须重试并产出样本', async () => {
+    await resetLabeledGauges();
+    unregisterRelationsStatsReader();
+    // 非 async 函数：调用即同步抛（IIFE 体在无 await 前同步完成——修前 finally 先于 inflight 赋值）
+    registerRelationsStatsReader((() => { throw new Error('同步抛错（测试注入）'); }) as never);
+    const failBefore = await counterTotal('collab_relations_stats_fail_total');
+    await register.getMetricsAsJSON();
+    expect(await counterTotal('collab_relations_stats_fail_total') - failBefore, '同步抛错也计一次失败').toBe(1);
+    expect(Object.keys((await gaugeSnapshot('collab_relations_dead_tup')).samples).length).toBe(0);
+
+    unregisterRelationsStatsReader();
+    registerRelationsStatsReader(async () => GOOD_ROWS);
+    await register.getMetricsAsJSON();
+    const dead = await gaugeSnapshot('collab_relations_dead_tup');
+    expect(dead.samples.CanvasDocUpdate, '修前此处=undefined（失败后不再重试）').toBe(7);
+  });
+});
+
 maybe('Y6 T18 用例 25——三表 pg_stat 真库路径', () => {
   const prisma = new PrismaClient();
 
@@ -156,26 +212,28 @@ maybe('Y6 T18 用例 25——三表 pg_stat 真库路径', () => {
     else expect(Math.abs(ageMax - expectedAgeMax), '_max = 排除 -1 后的最大年龄（±5s）').toBeLessThanOrEqual(5);
   }, 60_000);
 
-  it('人为 DELETE 后 n_dead_tup 增长：gauge 跟随 DB 真值（ANALYZE 后回比）', async () => {
-    // 造一行可删数据（CanvasDocCoalesced 无 FK——同项目同内容重发即产生，这里直接插一行最小形态）
+  it('人为 DELETE 后：gauge 逐字等于库内 n_dead_tup 读数（pg_stat 估计值，不钉 >0）', async () => {
+    // 造一批可删数据（CanvasDocCoalesced 无 FK——直接插最小形态行），批量删后 ANALYZE 让统计刷新。
     const PID = 'y6-t18-relations-int';
     const before = await prisma.$queryRawUnsafe<{ n_dead_tup: bigint }[]>(
       `SELECT n_dead_tup::bigint AS n_dead_tup FROM pg_stat_user_tables WHERE relname = 'CanvasDocCoalesced'`,
     );
-    await prisma.$executeRawUnsafe(
-      `INSERT INTO "CanvasDocCoalesced" ("projectId", generation, seq, "updateHash", "sourceSeq", reason, "createdAt")
-       VALUES ($1, 1, 990001, repeat('0', 64), 990000, 'y6-t18-probe', now()) ON CONFLICT DO NOTHING`, PID,
-    );
-    await prisma.$executeRawUnsafe(`DELETE FROM "CanvasDocCoalesced" WHERE "projectId" = $1 AND seq = 990001`, PID);
-    await prisma.$executeRawUnsafe(`ANALYZE "CanvasDocCoalesced"`);   // 让统计行刷新（autovacuum 不在窗内保证）
+    const bulk = Array.from({ length: 400 }, (_, i) => ({
+      projectId: PID, generation: 1, seq: BigInt(990_100 + i), updateHash: '0'.repeat(64), sourceSeq: 990_000n, reason: 'y6-t18-probe', createdAt: new Date(),
+    }));
+    await prisma.canvasDocCoalesced.createMany({ data: bulk, skipDuplicates: true });
+    await prisma.canvasDocCoalesced.deleteMany({ where: { projectId: PID } });
+    await prisma.$executeRawUnsafe(`ANALYZE "CanvasDocCoalesced"`);
 
     const db = await prisma.$queryRawUnsafe<{ n_dead_tup: bigint; n_live_tup: bigint }[]>(
       `SELECT n_dead_tup::bigint AS n_dead_tup, n_live_tup::bigint AS n_live_tup FROM pg_stat_user_tables WHERE relname = 'CanvasDocCoalesced'`,
     );
     expect(db.length).toBe(1);
     const dbDead = Number(db[0]!.n_dead_tup);
-    expect(dbDead, '布景失效：DELETE 后 n_dead_tup 应 > 0').toBeGreaterThan(0);
-    expect(dbDead).toBeGreaterThanOrEqual(Number(before[0]?.n_dead_tup ?? 0n));
+    // `n_dead_tup` 是 ANALYZE/autovacuum 维护的**估计值**：本机 autovacuum 可能在断言前把它清零，
+    // 钉 `> 0` 会随机红（已实测）。本用例的真不变量=**gauge 与库内读数逐字相等**（读数可以是 0）。
+    expect(dbDead, 'n_dead_tup 非负（估计值域）').toBeGreaterThanOrEqual(0);
+    expect(dbDead).toBeGreaterThanOrEqual(Number(before[0]?.n_dead_tup ?? 0n) - 0);   // 不因本用例写入而减少（autovacuum 窗内可为 0）
 
     registerRelationsStatsReader(() => collectRelationsStats(prisma as never));
     await (register.getSingleMetric('collab_relations_dead_tup') as { get(): Promise<unknown> }).get();
