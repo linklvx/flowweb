@@ -167,13 +167,24 @@ describe('T11 lease/spool/repo 扩展 catch → captureException', () => {
   });
 
   it('repo：hydrate 自愈 compact 失败 → WARN 后仍重试装载 + capture{docName:"project:hr-1", reason:hydrate-compact-failed}', async () => {
-    const repo = new CanvasDocUpdateRepository({} as any);
+    // Y6 T16 评审 I-1：闸读桩必须可用（空对象 prisma 会让 hydrateWithRecovery 的闸读抛 TypeError，
+    // 被 compact 同域 catch 吞成「假绿」——capture 的是 TypeError 而非 compact 失败本体）。
+    const prisma = { canvasDoc: { findUnique: vi.fn().mockResolvedValue({ maintenanceId: null }) } };
+    const repo = new CanvasDocUpdateRepository(prisma as any);
     const okHydration = { state: null, updates: [] as Buffer[], stateSeq: 0n };
     vi.spyOn(repo, 'loadForHydration')
       .mockRejectedValueOnce(Object.assign(new Error('connection terminated'), { code: 'P2028' }))
       .mockResolvedValueOnce(okHydration);
-    vi.spyOn(repo, 'compact').mockRejectedValue(new Error('compact boom'));
+    const compactSpy = vi.spyOn(repo, 'compact').mockRejectedValue(new Error('compact boom'));
     await expect(repo.hydrateWithRecovery('hr-1')).resolves.toBe(okHydration);   // compact 失败不构成新 fail-closed（契约 13）
+    expect(compactSpy, '闸读放行 ⇒ compact 真被调用恰一次（挪出 try 即本断言+resolve 双红）').toHaveBeenCalledTimes(1);
+    expect(compactSpy).toHaveBeenCalledWith('hr-1', { timeoutMs: 6_000, maxWaitMs: 1_000 });
+    expect(prisma.canvasDoc.findUnique, '闸读确实发生（非空桩兜底）').toHaveBeenCalledTimes(1);
+    // capture 面锚定 compact 失败本体（消息=compact boom；不是闸读 TypeError）
+    const captures = vi.mocked(Sentry.captureException).mock.calls as Array<[unknown, { tags?: { reason?: string } }]>;
+    const compactCaptures = captures.filter(([, opts]) => opts?.tags?.reason === 'hydrate-compact-failed');
+    expect(compactCaptures.length, 'hydrate-compact-failed 事件至少一条').toBeGreaterThan(0);
+    expect((compactCaptures[compactCaptures.length - 1]![0] as Error).message, 'capture 的是 compact 失败本体').toBe('compact boom');
     expect(Sentry.captureException).toHaveBeenCalledWith(expect.any(Error), {
       tags: { docName: 'project:hr-1', reason: 'hydrate-compact-failed', connectionId: '-' },
     });

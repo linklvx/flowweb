@@ -681,20 +681,27 @@ export class CanvasDocUpdateRepository {
       return await this.loadForHydration(projectId);
     } catch (first) {
       if (!this.isRetryableHydrationError(first)) throw first;
+      // Y6 T16（spec §3.2「维护关闸的接线」第 3 条）：调 compact 前读行级关闸——维护窗内冻结/换代
+      // 进行中不做全量重放自愈（冻结期新连接被 4413 拒绝，理论不可达——写上避免白做一次全量重放）。
+      // 读闸有独立 try/catch：读闸自身失败时 compact 根本没跑，不得计入 yjsStoreCompactFailureTotal /
+      // 发 hydrate-compact-failed；fail-open 语义=跳过 compact、仍按收紧预算重试装载（契约 13：
+      // 不构成新 fail-closed）。
+      let gated = true;   // 初值=跳过（读闸失败 fail-open：未知状态不做自愈重放）
       try {
-        // Y6 T16（spec §3.2「维护关闸的接线」第 3 条）：调 compact 前读行级关闸——维护窗内冻结/换代
-        // 进行中不做全量重放自愈（冻结期新连接被 4413 拒绝，理论不可达——写上避免白做一次全量重放）。
-        // 读闸失败/compact 失败同落既有 compact 错误处理（契约 13：不构成新 fail-closed，仍重试装载）。
-        const gated = await this.prisma.canvasDoc.findUnique({ where: { projectId }, select: { maintenanceId: true } });
-        if (gated?.maintenanceId != null) {
-          this.logger.warn(`hydrate recovery compact skipped during maintenance for ${projectId}（maintenanceId=${gated.maintenanceId}）——hydration retry proceeds`);
-        } else {
+        const row = await this.prisma.canvasDoc.findUnique({ where: { projectId }, select: { maintenanceId: true } });
+        gated = row?.maintenanceId != null;
+        if (gated) this.logger.warn(`hydrate recovery compact skipped during maintenance for ${projectId}（maintenanceId=${row?.maintenanceId}）——hydration retry proceeds`);
+      } catch (gateErr) {
+        this.logger.warn(`hydrate recovery maintenance gate read failed for ${projectId}——compact skipped, hydration retry proceeds: ${(gateErr as Error).message}`);
+      }
+      if (!gated) {
+        try {
           await this.compact(projectId, { timeoutMs: 6_000, maxWaitMs: 1_000 });
+        } catch (compactErr) {
+          yjsStoreCompactFailureTotal.inc();
+          this.logger.warn(`hydrate recovery compact failed for ${projectId}: ${(compactErr as Error).message}`);
+          captureCollabException(compactErr, { docName: `project:${projectId}`, reason: 'hydrate-compact-failed', connectionId: '-' });   // T11：自愈 compact 放弃（契约 13：仍重试装载）
         }
-      } catch (compactErr) {
-        yjsStoreCompactFailureTotal.inc();
-        this.logger.warn(`hydrate recovery compact failed for ${projectId}: ${(compactErr as Error).message}`);
-        captureCollabException(compactErr, { docName: `project:${projectId}`, reason: 'hydrate-compact-failed', connectionId: '-' });   // T11：自愈 compact 放弃（契约 13：仍重试装载）
       }
       return this.loadForHydration(projectId, { timeoutMs: 2_000, maxWaitMs: 500 });   // 重试一次；仍失败向上抛
     }
@@ -1073,6 +1080,8 @@ export class CanvasDocUpdateRepository {
       // Y6 T16（spec §3.2 收口 2 第 1 条）：正确性落 DELETE 谓词——调用方跳过（maybeCompact/resumePurges/
       // 旧代扫描）只是优化；闸在「调用方读闸→DELETE」之间被 REQUESTED 写入时，本谓词保证行不删
       // （deletedRows 契约=本次实删真值 ⇒ 闸持有期恒 0，批循环首轮即 break）。
+      // 缺 CanvasDoc 头行 ⇒ EXISTS 不命中 ⇒ 一行不删（fail-safe；现行调用方恒有头行——compact 发布
+      // 成功路径本身要求头行在场，resumePurges 扫描亦从 CanvasDoc 出发）。
       const r = await this.prisma.$queryRaw<{ n: number }[]>`
         WITH victims AS (
           SELECT ctid FROM "CanvasDocUpdate" u
