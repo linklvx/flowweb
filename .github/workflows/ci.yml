@@ -193,7 +193,12 @@ jobs:
   collab-core:
     if: github.event_name == 'push' || github.event_name == 'pull_request'
     runs-on: ubuntu-latest
-    timeout-minutes: 30    # 6+8+10=24+ffprobe pin<0.5+setup<30（plan T4 算术；Y1a T7 增补 ffprobe 步）
+    # Y6 T21：30→40。算式：collab int 6→8（本机整池墙钟 325s≈5.4min，已占旧 6min 步超时的 90%；Y6
+    # 41 例 8 新文件实测仅 +9.9s 文件时间，真 pg_dump/pg_restore 演练在内）+ kill9 8 + write-frozen 10 = 26；
+    # install+prisma generate+shared build+migrate deploy+ffprobe pin+库锚+int coverage ≈6 → 32，40 留 8min
+    # 余量（与旧 30min=24+setup<30 的比例余量同档）。int 步超时须比全池墙钟宽——CI runner 与 Windows
+    # 本机速度不可直接换算，故取 8min。
+    timeout-minutes: 40
     services:
       postgres:
         image: postgres:16
@@ -262,14 +267,25 @@ jobs:
       # 此处 targeted 重跑=第二真源（本 job 注释头同款口径）——Z18 版本变化必重跑清单的执行入口之一。
       - name: collab 库行为锚（Z80 四锚+A5-A14——版本 pin 语义 CI 保障）
         run: pnpm --filter @flowweb/api exec vitest run src/modules/collab/collab.library-anchors.spec.ts
+      # Y6 T21（spec §3.7-A；探针 P2）：T20 恢复演练真调 pg_dump/pg_restore（collab-pg-backup-restore.int.spec
+      # 的 resolvePgBinary：PG_BIN_DIR 显式优先→PATH 兜底；两者皆无=抛错即红，不 skip）。GitHub ubuntu-latest
+      # 自带 PG 16 client（/usr/lib/postgresql/16/bin）；下方 apt-get 是 P2 声明的兜底，已装时幂等无害。
+      - name: pg client 16（Y6 T20 恢复演练前置——P2 探针）
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client-16
+          pg_dump --version && pg_restore --version
+          pg_dump --version | grep -q ' 16\.' || { echo 'pg_dump 非 16.x'; exit 1; }
+          test -x /usr/lib/postgresql/16/bin/pg_dump && test -x /usr/lib/postgresql/16/bin/pg_restore || { echo 'PG_BIN_DIR 路径缺二进制：/usr/lib/postgresql/16/bin'; exit 1; }
       # Y0a-3（V27/X16）：专用配置串行（CollabLease 单行全局资源，fileParallelism=false）+集合断言
       # 单源化——显式清单+条数阈值退役（新增 int 文件漏登记=静默漏跑的根因由 git ls-files 集合比对消除）。
       - name: collab int（专用配置串行——CollabLease 单行全局资源；双 reporter=失败用例名在 CI 日志可读）
-        timeout-minutes: 6
+        timeout-minutes: 8
         # 步级覆盖：job 级 COLLAB_FAKE_AI=1（演练子进程豁免档）不得泄入 int 池——T9 query-first
         # 用例（execseq-generation.int.spec）依赖真 HTTP mock provider，fake 档会令 callImageGen
         # 零外呼直接返回假图（api-caller.service.ts fakeAiEnabled 首行短路）=三用例必红。
-        env: { COLLAB_FAKE_AI: '' }
+        # PG_BIN_DIR：T20 恢复演练在 ubuntu 上的 16.x 工具目录（本机同语义=D:/programfiles/PostgreSQL/16/bin）。
+        env: { COLLAB_FAKE_AI: '', PG_BIN_DIR: /usr/lib/postgresql/16/bin }
         run: pnpm --filter @flowweb/api test:int:ci
       - name: int 完整性断言（V27——集合+零失败+零跳过+下限）
         run: node scripts/check-int-coverage.mjs

@@ -1154,7 +1154,7 @@ if (curRows[0]?.state === 'ACTIVE') {
 
 ### 3.7 恢复演练装置（批内本机）
 
-**A. PG 逻辑备份/恢复**（int，`collab-core` 载体）：`collab-pg-backup-restore.int.spec.ts`——`pg_dump -Fc` 六表族 → scratch 库 → `pg_restore` → 断言表集/行数/世代纪律/`SystemHistory` 单行 → 在 scratch 上跑通一次 C9 → `DROP DATABASE`。`PG_BIN_DIR` 或 PATH 探测；**缺失即红**（`check-int-coverage` 零 skip 硬门）。
+**A. PG 逻辑备份/恢复**（int，`collab-core` 载体）：`collab-pg-backup-restore.int.spec.ts`——`pg_dump -Fc` 六表族 → scratch 库 → `pg_restore` → 断言表集/行数/世代纪律/`SystemHistory` 单行 → 在 scratch 上跑通一次 C9 → `DROP DATABASE`。**（T20 实测勘正：六表族无法独立恢复——`-t` 级 dump 不带 enum `MaintenanceStage`/trigger fn `set_updated_at()`/FK 祖先 `CanvasProject→Team→User`，C9 还需 `CollabOpsGate` 两行。故实际形态=schema 走全库 `--schema-only` + data 走六表族+FK 祖先+`CollabOpsGate`，仍为真 dump/真 restore/真行数对拍。六表族作「数据面有界」经三条负控证明。）** `PG_BIN_DIR` 或 PATH 探测；**缺失即红**（`check-int-coverage` 零 skip 硬门）。
 
 **B. MinIO 版本化**：mock 调用序单测（`scripts-node-test`）+ `--live` 对本地 MinIO 实跑产出证据文件（**不进 CI**，RustFS 能力未验）。**不改变**「服务器侧无备份」结论。
 

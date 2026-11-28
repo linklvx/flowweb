@@ -1,0 +1,210 @@
+# Y6 门禁「故意变红」实弹证据（Task 21 · spec §6 表 30 门 → 11 代表门逐族实跑）
+
+生成时间：2026-11-28（宿主本地时钟 2026-11-29 06:39–07:0x +08:00）
+宿主：Windows 10.0.26300 x64 / Git Bash / Node v24.14.1 / PostgreSQL 16.13（本机服务 127.0.0.1:5432）
+方法：每条 = ①改一处源码（exact-string replace，MUTATION-Y6-GATE-N 标记）→ ②跑对应测试命令 → ③记录失败断言行 →
+④`git checkout -- <file>` 还原 → ⑤`git status` 确认（除本任务自有 4 文件外无残留）→ 下一条。
+纪律：零伪造——下列输出全部为当次实跑 stdout/stderr 的裁剪；无一门「改后仍绿」被隐去（见 §4 的一条
+     局部突变绿档披露）。int 池命令均先 `export DATABASE_URL=$(node -e "…apps/api/.env…")`（本机 shell 无该变量）。
+基线（突变前同一组命令全绿，作为对照）：6 int 文件 45 tests passed；collab-compact-gate.spec 4 passed；
+collab-compact-poller-gate.spec 9 passed；collab-capacity-model.test.mjs 6 passed；
+check-collab-health.test.mjs 41 passed。
+
+════════════════════════════════════════════════════════════════════════════
+§1 门限纯函数值域（spec §6 行 1）
+════════════════════════════════════════════════════════════════════════════
+文件:行 : apps/api/src/modules/collab/collab-compact-gate.ts:29-32
+突变     : 删掉行数门/行龄门/need 三行，改为无条件 `return { go: false, reason: 'interval' };`（纯时间门）
+命令     : npx vitest run src/modules/collab/collab-compact-gate.spec.ts   （cwd=apps/api）
+失败输出 :
+  × Y6 T3 compact 门限纯函数（用例 1-4） > ①行数门：31 行且行龄/字节未放行 → need（去查段二）；32 行 → rows（不付 SUM 成本）
+    → expected { go: false, reason: 'interval' } to deeply equal { need: 'bytes' }
+  × … > ③行龄门：1 行且 600000ms → age；599999 → need
+    → expected { go: false, reason: 'interval' } to deeply equal { go: true, reason: 'age' }
+  × … > ④最小间隔：59900ms → interval（即使 rows 达标）；恰 60000ms 放行；lastAt 未播种不生效
+    → expected { go: false, reason: 'interval' } to deeply equal { go: true, reason: 'rows' }
+  Test Files 1 failed (1) / Tests 3 failed | 1 passed (4)
+还原     : git checkout -- …collab-compact-gate.ts → git status 无该文件（✓）
+结论     : 红确认（门限值域 3/4 例失守）
+
+════════════════════════════════════════════════════════════════════════════
+§2 门限失败不折（spec §6 行 2 · 用例 5）
+════════════════════════════════════════════════════════════════════════════
+文件:行 : apps/api/src/modules/collab/collab-persistence.service.ts:770-772（catch 内 stats-error 早退）
+突变     : 删掉 catch 块中的 `return;`——stats 读取失败后继续走 repo.compact（「失败即折」）
+命令     : npx vitest run src/modules/collab/collab-compact-poller-gate.spec.ts   （cwd=apps/api，unit 无 DB）
+失败输出 :
+  × Y6 T14 门限接线（unit——maybeCompact + poller.tick） > ①失败不折（用例 5）：段一抛错/段二抛错 → 不调 compact+计 stats-error+调用点不抛；pendingRows=10000 → 段二零调用且 rows 折叠
+    → expected "spy" to not be called at all, but actually been called 1 times
+  Test Files 1 failed (1) / Tests 1 failed | 8 passed (9)
+还原     : git checkout -- …collab-persistence.service.ts → git status 无该文件（✓）
+结论     : 红确认
+
+════════════════════════════════════════════════════════════════════════════
+§3 worker 首 tick 不风暴（spec §6 行 3 · 用例 6）
+════════════════════════════════════════════════════════════════════════════
+文件:行 : apps/api/src/modules/collab/collab-compact-gate.ts:27-28（最小间隔早退前）
+突变     : 插入 `if (lastAt === undefined) return { go: true, reason: 'age' };`——未播种台账视同 -Infinity（年龄恒过）
+命令     : npx vitest run src/modules/collab/collab-compact-poller-gate.spec.ts   （cwd=apps/api）
+失败输出 :
+  × … > ②worker 首 tick 不风暴（用例 6）：lastAt 未播种+1 行+1s 龄+字节不足 → 不折（below-threshold 计）
+    → expected "spy" to not be called at all, but actually been called 1 times
+  × … > ①失败不折（用例 5）：…（同源：lastAt 未播种分支被提前放行）
+    → expected "spy" to not be called at all, but actually been called 1 times
+  Test Files 1 failed (1) / Tests 2 failed | 7 passed (9)
+还原     : git checkout -- …collab-compact-gate.ts → git status 无该文件（✓）
+结论     : 红确认
+
+════════════════════════════════════════════════════════════════════════════
+§4 K/N 保留（spec §6 行 4 · 用例 8/9）
+════════════════════════════════════════════════════════════════════════════
+文件:行 : apps/api/src/modules/collab/canvas-doc-update.repository.ts:1292（锁候选 SELECT）与 :1324（真实 DELETE）
+突变     : 两处 `LIMIT ${keep}` → 字面量 `LIMIT 2`（硬编码回 K=2）
+命令     : npx vitest run -c vitest.int.config.ts src/modules/collab/canvas-doc-snapshot-retention.int.spec.ts   （cwd=apps/api）
+失败输出 :
+  × Y6 T15 快照保留 K/N + 旧代收敛 + restore 目标行排除（真 PG） > ① K：K=2 保 2；K=3 三次发布后仍保 3；K=1 钳到 2；K=99 钳到 10（12 rev → 留 10）
+    → K=3：三次发布后保 3: expected [ '1:2', '1:3' ] to deeply equal [ '1:1', '1:2', '1:3' ]
+  Test Files 1 failed (1) / Tests 1 failed | 8 passed (9)
+**局部突变绿档披露（诚实记录）**：**只改** 1292（锁候选 SELECT）而保留 1324（DELETE）时，
+本 spec 仍 9/9 绿——删除域真值由 DELETE 语句的 LIMIT 决定，锁候选集只是超集/行锁面。两处同改才红。
+该绿档=断言正确性的副产品（用例锚 DELETE 真值而非锁扫描面），**非门禁缺口**；特此记录以免后续复审误判。
+还原     : git checkout -- …canvas-doc-update.repository.ts → git status 无该文件（✓）
+结论     : 红确认（两处同改）
+
+════════════════════════════════════════════════════════════════════════════
+§5 keyset 公平性（spec §6 行 6 · 用例 31）
+════════════════════════════════════════════════════════════════════════════
+文件:行 : apps/api/src/modules/collab/collab-compact.poller.ts:119（折叠候选 SQL 的 `WHERE d."projectId" > ${foldAfter}::text`）
+突变     : 删掉 keyset 谓词（仅留 `d."maintenanceId" IS NULL`）
+命令     : npx vitest run src/modules/collab/collab-compact-poller-gate.spec.ts   （cwd=apps/api）
+失败输出 :
+  × … > ④公平性（用例 31）：60 候选 → tick1 前 50（游标=末位）、tick2 余 10（第 51-60 名被 repo.compact 调用）、<批归零
+    → expected 50 to be '' // Object.is equality
+  Test Files 1 failed (1) / Tests 1 failed | 8 passed (9)
+还原     : git checkout -- …collab-compact.poller.ts → git status 无该文件（✓）
+结论     : 红确认
+
+════════════════════════════════════════════════════════════════════════════
+§6 维护关闸 DELETE 谓词（spec §6 行 7 · 用例 32⑤/⑥）
+════════════════════════════════════════════════════════════════════════════
+文件:行 : apps/api/src/modules/collab/canvas-doc-update.repository.ts:1101（CanvasDocUpdate 批删）与 :1121（CanvasDocCoalesced 侧表删）
+突变     : 两处 `AND EXISTS (SELECT 1 FROM "CanvasDoc" d WHERE … d."maintenanceId" IS NULL)` 整行删除
+命令     : npx vitest run -c vitest.int.config.ts src/modules/collab/canvas-doc-purge-fence.int.spec.ts   （cwd=apps/api）
+失败输出 :
+  × Y6 T16 删行栅栏落 DELETE 谓词 + hydrateWithRecovery 前置判闸（真 PG） > ① 闸持有 + 直调 purgeBelow → CanvasDocUpdate 行数不变（谓词在 DELETE 上）
+    → 闸持有期间直调 purgeBelow 不得删行: expected +0 to be 3 // Object.is equality
+  × … > ② 闸持有 → CanvasDocCoalesced 行数不变（第二批 DELETE 同形谓词）
+    → 闸持有期间侧表行不得删: expected +0 to be 1 // Object.is equality
+  × … > ③ 闸持有 → deletedRows 如实返回 0（契约=本次实删真值）
+    → expected 3 to be +0 // Object.is equality
+  Test Files 1 failed (1) / Tests 3 failed | 3 passed (6)
+还原     : git checkout -- …canvas-doc-update.repository.ts → git status 无该文件（✓）
+结论     : 红确认（3 例：主表/侧表/deletedRows 契约）
+
+════════════════════════════════════════════════════════════════════════════
+§7 对齐 inTx 回调（spec §6 行 8 · 用例 35①②）
+════════════════════════════════════════════════════════════════════════════
+文件:行 : apps/api/src/modules/collab/collab-maintenance.service.ts:685-687（switchingStage 的 vacuumReplace inTx 回调内）
+突变     : `if (payload.expectedNodes != null) await alignLifecycleProjectionInTx(tx, pid, payload.expectedNodes);` 整段替换为 `void`/注释（跳过对齐）
+命令     : npx vitest run -c vitest.int.config.ts src/modules/collab/collab-restore-align.int.spec.ts   （cwd=apps/api）
+失败输出 :
+  × Y6 T10 生命周期对齐搬进 vacuumReplace.inTx（真 PG——用例 35 对齐档 + 用例 42 第三腿） > ① 甲被恢复：当前行 ACTIVE（新 lifecycleSeq）+ fence ACTIVE 同值 + 旧行 isCurrent=false 保留
+    → 甲被恢复=ACTIVE: expected 'DELETED' to be 'ACTIVE'
+  × … > ② 乙被拿掉：当前行 DELETED + fence DELETED + LifecycleObligation 计数不变（不跑清扫）
+    → 乙被拿掉=DELETED: expected 'ACTIVE' to be 'DELETED'
+  × … > ④ 对齐写完再抛错 → 整笔回滚：…、闸由 ABORTED 清掉
+    → expected { result: 'completed', generation: 4 } to deeply equal { result: 'aborted', …(2) }
+  × … > ⑤ 空期望集仍跑：恢复到无帧节点的画布 → 所有当前 ACTIVE 行收成 DELETED
+    → 空期望集仍跑对齐：ACTIVE → DELETED: expected 'ACTIVE' to be 'DELETED'
+  × … > ⑦ 非帧脏行被收成 DELETED（对齐不加类型过滤）；frameNodeIdsOf 不含该 id
+    → 脏行收成 DELETED: expected 'ACTIVE' to be 'DELETED'
+  × … > ⑧ 对齐抛错（用例 42 第三腿）→ {result:'aborted', detail:'switch-tx-rolled-back'} 且 frozen 已清、零换代
+    → expected { result: 'completed', generation: 4 } to deeply equal { result: 'aborted', …(2) }
+  × … > ⑤ 恢复后清扫一轮：甲的三条 PENDING 义务全部 DONE 且零副作用（用例 35⑤——T13）
+    → 甲零 node.deleted 事件: expected [ { …(8) } ] to have a length of +0 but got 1
+  Test Files 1 failed (1) / Tests 8 failed | 1 passed (9)
+还原     : git checkout -- …collab-maintenance.service.ts → git status 无该文件（✓）
+结论     : 红确认（8 例；含同事务回滚腿 ④ 与 42 第三腿 ⑧）
+
+════════════════════════════════════════════════════════════════════════════
+§8 A1 persistError 持锁（spec §6 行 10 · 用例 22①/41②）
+════════════════════════════════════════════════════════════════════════════
+文件:行 : apps/api/src/modules/collab/collab-maintenance.service.ts:514-524（persistError）
+突变     : $transaction{lockProject + updateMany} → 裸 `this.prisma.maintenanceOperation.updateMany({…}).catch(() => {});`（A1 回退形态）
+命令     : npx vitest run -c vitest.int.config.ts src/modules/collab/collab-maintenance-persist-error.int.spec.ts src/modules/collab/collab-maintenance-restore-resume.int.spec.ts   （cwd=apps/api）
+失败输出 :
+  × Y6 T11：run() 入口代数判据 + 损坏态（真 PG——用例 21/21b/22/33 + 41①③） > ③ stage='SWITCHING' 且代数未前进 → failed + error 含 switch-without-generation、重新读库 FAILED、零装载、再跑不改写
+    → 重新读库——持锁 FAILED，非 ABORTED: expected 'SWITCHING' to be 'FAILED'
+  × … > ④a restoreTargetHash 清空 → VERIFYING FAILED（重新读库）、frozen 保留、闸持留
+    → 重新读库（A1 后真落库）: expected 'VERIFYING' to be 'FAILED'
+  × … > ④b restoreTargetHash 空且最新审计是 EXPORTING（exportHash 与活态读模型相等）→ 仍 FAILED（禁止回落 EXPORTING 判据）
+    → 重新读库: expected 'VERIFYING' to be 'FAILED'
+  × Y6 T5 A1：persistError 持锁 + resume() 持锁（真 PG——用例 41④⑤） > ⑤b persistError：真实行直接调用 → 重新读库 stage=FAILED、error 含 VERIFYING: boom
+    → expected 'VERIFYING' to be 'FAILED'
+  Test Files 2 failed (2) / Tests 4 failed | 5 passed (9)
+还原     : git checkout -- …collab-maintenance.service.ts → git status 无该文件（✓）
+结论     : 红确认（4 例——A1 病灶面「写门挡住、空 catch 吞掉、返回值说 FAILED 而库行未变」精确复现）
+
+════════════════════════════════════════════════════════════════════════════
+§9 恢复重建零装载（spec §6 行 16 · 用例 40）
+════════════════════════════════════════════════════════════════════════════
+文件:行 : apps/api/src/modules/collab/collab-maintenance.service.ts:887-891（REBUILDING 段 `if (op.kind === 'restore')` 分支入口）
+突变     : 分支内首行插入 `await this.repo.loadForHydration(pid);`（改回「先装载再分叉」）
+命令     : npx vitest run -c vitest.int.config.ts src/modules/collab/collab-maintenance-restore-payload.int.spec.ts   （cwd=apps/api）
+失败输出 :
+  × Y6 T9 恢复 payload：快照行点读重建 + REBUILDING 不装载 + restoreTargetHash（真 PG） > ② 装载分布：REBUILDING 零装载（loadForHydration/readAt/loadForHydrationAt/readConsistent）、EXPORTING 1、VERIFYING 1、readSnapshotRow 恰 1
+    → EXPORTING 1 次 + VERIFYING 1 次；REBUILDING 零: expected [ 'EXPORTING', 'REBUILDING', …(1) ] to deeply equal [ 'EXPORTING', 'VERIFYING' ]
+  Test Files 1 failed (1) / Tests 1 failed | 12 passed (13)
+还原     : git checkout -- …collab-maintenance.service.ts → git status 无该文件（✓）
+结论     : 红确认
+
+════════════════════════════════════════════════════════════════════════════
+§10 容量模型公式（spec §6 行 29 · 用例 26）
+════════════════════════════════════════════════════════════════════════════
+文件:行 : scripts/collab-capacity-model.mjs:58（computeDerived 的 compactWriteAmplification 分子族读）
+突变     : `family('yjs_compact_tombstone_bytes_sum')` → `family('yjs_doc_bytes_sum')`（分子改回三锚求和）
+命令     : node --test scripts/collab-capacity-model.test.mjs   （cwd=仓根）
+失败输出 :
+  ✖ ① 固定样本 → 五派生量公式正确（非圆整数：错公式不能凑巧通过）
+    actual: 1220.4054185989748, expected: 63.98608738101049   （262151/4097 → 5000001/4097）
+    actual: null, expected: 250.33333333333334
+    （CLI 子进程档同断言复现：actual 1220.4054185989748 / expected 63.98608738101049）
+  ℹ tests 6 / pass 3 / fail 3
+还原     : git checkout -- scripts/collab-capacity-model.mjs → git status 无该文件（✓）
+结论     : 红确认（3/6；样本刻意保留 yjs_doc_bytes_sum 噪音行=错分子必红的结构性保证）
+
+════════════════════════════════════════════════════════════════════════════
+§11 健康阈值单源（spec §6 行 30）
+════════════════════════════════════════════════════════════════════════════
+文件:行 : scripts/collab-health-thresholds.mjs:177-180（THRESHOLDS.collab_relations_stats_fail_total 条目）
+突变     : 整条 `collab_relations_stats_fail_total: { level:'P1', kind:'counter-delta', delta:0, note:… }` 删除
+命令     : node --test scripts/check-collab-health.test.mjs   （cwd=仓根）
+失败输出 :
+  ✖ 阈值表单源断言：THRESHOLDS 键 ⊆ 实际注册指标名（*.metrics.ts 机器提取）+T14 四键覆盖+资金 P0 面在场 (9.8632ms)
+    actual: undefined, expected: true      （T18 三键逐条钉：collab_relations_stats_fail_total 缺失）
+  ℹ tests 41 / pass 40 / fail 1
+还原     : git checkout -- scripts/collab-health-thresholds.mjs → git status 无该文件（✓）
+结论     : 红确认
+
+════════════════════════════════════════════════════════════════════════════
+§12 汇总
+════════════════════════════════════════════════════════════════════════════
+| # | 门族 | spec §6 行 | 红确认 | 失败例数 |
+|---|---|---|---|---|
+| 1 | 门限纯函数值域 | 行 1 | ✓ | 3/4 |
+| 2 | 门限失败不折 | 行 2 | ✓ | 1/9 |
+| 3 | worker 首 tick 不风暴 | 行 3 | ✓ | 2/9 |
+| 4 | K/N 保留 | 行 4 | ✓（两处同改；单改锁候选仍绿——见 §4 披露） | 1/9 |
+| 5 | keyset 公平性 | 行 6 | ✓ | 1/9 |
+| 6 | 维护关闸 DELETE 谓词 | 行 7 | ✓ | 3/6 |
+| 7 | 对齐 inTx 回调 | 行 8 | ✓ | 8/9 |
+| 8 | A1 persistError 持锁 | 行 10 | ✓ | 4/9 |
+| 9 | 恢复重建零装载 | 行 16 | ✓ | 1/13 |
+| 10 | 容量模型公式 | 行 29 | ✓ | 3/6 |
+| 11 | 健康阈值单源 | 行 30 | ✓ | 1/41 |
+
+11/11 门族全部实弹变红，无「改后仍绿」的门族（§4 的单点突变绿档是断言面归属的正确性副产品，已披露）。
+全部突变文件已还原：`git status --short` 仅余本任务自有变更
+（.github/workflows/ci.yml、docs/…y6…design.md、scripts/check-int-coverage.mjs、scripts/verify-manifest.mjs）。
+未覆盖的 spec §6 门族（剩余 19 行）：本文件按任务令「至少十一个代表门（每族一代表）」执行；
+其余门族的红测锚已由 T1-T20 各自的 gate-evidence 报告与先红后绿提交历史承载（各任务报告内）。
