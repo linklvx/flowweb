@@ -132,7 +132,7 @@ describe('Y0a-1 冻结契约扫描', () => {
     // 反向锚**只辖 validateRestorePointInTx 方法体**：A5 的锁面不得被 plain 读悄悄换回；
     // 同文件的其它读面（T9 的 buildRestorePayload 按 spec 用 plain readSnapshotRow——零锁需求，
     // 在事务外/REBUILDING 段消费）不受本条约束，故不做全文件否定断言。
-    const validateBody = /private async validateRestorePointInTx\([\s\S]*?\n  \}/.exec(f.src)?.[0] ?? '';
+    const validateBody = /private async validateRestorePointInTx\([\s\S]*?\n {2}\}/.exec(f.src)?.[0] ?? '';
     expect(validateBody, 'validateRestorePointInTx 方法体必须可定位（锚失效=守卫失真）').not.toBe('');
     expect(validateBody).toMatch(/this\.repo\.readSnapshotRowForShare\(\s*tx,/);
     expect(validateBody, 'A5：方法体内不得回退 plain 读').not.toMatch(/this\.repo\.readSnapshotRow\(/);
