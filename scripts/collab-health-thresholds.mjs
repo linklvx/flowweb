@@ -163,6 +163,26 @@ export const THRESHOLDS = {
     note: 'C3 红②：purge 义务年龄告警边沿计数（purgeBelowSeq 持续非空>30min——compact resumePurges 收敛链卡死的独立告警通道，不被审计三断言吞掉；衰减/修复即清不复发）。source=worker 3002',
   },
 
+  // ===== Y6 T18（spec §3.5 健康阈值 + §3.4 GC 壳建议档）：胖表膨胀+GC 壳候选 =====
+  // 读法：三表 gauge（collab_relations_dead_tup{live_tup|last_autovacuum_seconds}）带 label——check-collab-health
+  // 的 get(name) 省略 labels 时只取任意一个 series ⇒ 阈值必须挂无标签的 `_max` 聚合名（spec §3.5 论证）。
+  collab_relations_dead_tup_max: {
+    level: 'P1', kind: 'gauge-max', value: 100_000,
+    note: 'Y6 T18：三表 MAX(n_dead_tup)>10 万（pg_stat 死元组堆积——autovacuum 跟不上或长事务压住清理窗；分诊：查 autovacuum 配置/长事务/三表各自 dead_tup 分布。全缺=-1 不命中）',
+  },
+  collab_relations_last_autovacuum_seconds_max: {
+    level: 'P1', kind: 'gauge-max', value: 86_400,
+    note: 'Y6 T18：三表 MAX(距上次 autovacuum 秒)>24h（排除 -1=从未 autovacuum；24h 未跑=autovacuum 链断裂——新库首日可能天然命中，先核 autovacuum_naptime 与表活跃度）',
+  },
+  collab_relations_stats_fail_total: {
+    level: 'P1', kind: 'counter-delta', delta: 0,
+    note: 'Y6 T18：pg_stat_user_tables 采集失败增量>0（权限/表缺失/查询超时——gauge 已 keep-last，本计数=采集面健康度唯一信号；缺表也计此档）',
+  },
+  collab_gc_shell_rebuild_candidate_total: {
+    level: 'P1', kind: 'counter-delta', delta: 0,
+    note: 'Y6 T18 建议档（spec §3.4）：GC 壳候选增量>0（compact 成功且 tombstoneBytes ≥ max(1MiB, snapshotBytes×0.25)）——只计候选**不触发任何自动动作**；命中=可见态重建的人工复盘信号（配 yjs_gc_shell_bytes 看规模）',
+  },
+
   // ===== C2-1（生产就绪收尾批·OpsGate 主体——frozen_age 分级 P1@1h/P0@6h；spec v5 §3 C2 承 v4） =====
   collab_ops_gate_frozen_age: {
     level: 'P1', kind: 'age-tier',

@@ -50,6 +50,24 @@ test('阈值表单源断言：THRESHOLDS 键 ⊆ 实际注册指标名（*.metri
   assert.equal(OPS_GATE_CHECKS.gauge, 'collab_ops_gate_frozen_age');
   assert.equal(OPS_GATE_CHECKS.p1Ms, 3_600_000, 'P1 阈=1h');
   assert.equal(OPS_GATE_CHECKS.p0Ms, 21_600_000, 'P0 阈=6h');
+  // Y6 T18（spec §3.5 健康阈值 + §3.4 建议档）：胖表两 `_max` 挂无标签聚合名（带 label 的三表 gauge
+  // 只到任意一 series=假门禁）+ 采集失败计数 + GC 壳候选增量（只计数不触发自动动作）。
+  assert.equal(THRESHOLDS['collab_relations_dead_tup_max']?.level, 'P1');
+  assert.equal(THRESHOLDS['collab_relations_dead_tup_max']?.kind, 'gauge-max');
+  assert.equal(THRESHOLDS['collab_relations_dead_tup_max']?.value, 100_000, 'spec §3.5：dead_tup_max 阈 100000');
+  assert.equal(THRESHOLDS['collab_relations_last_autovacuum_seconds_max']?.kind, 'gauge-max');
+  assert.equal(THRESHOLDS['collab_relations_last_autovacuum_seconds_max']?.value, 86_400, 'spec §3.5：autovacuum 年龄阈 86400s');
+  assert.equal(THRESHOLDS['collab_relations_stats_fail_total']?.kind, 'counter-delta');
+  assert.equal(THRESHOLDS['collab_relations_stats_fail_total']?.delta, 0);
+  assert.equal(THRESHOLDS['collab_gc_shell_rebuild_candidate_total']?.kind, 'counter-delta');
+  assert.equal(THRESHOLDS['collab_gc_shell_rebuild_candidate_total']?.delta, 0);
+  // 三表 label 闭集在 metrics 源文本（`labelNames: ['table']` + RELATIONS_METRIC_TABLES 三值）
+  const relationsSrc = fs.readFileSync(path.join(ROOT, 'apps/api/src/modules/collab/collab-relations.metrics.ts'), 'utf8');
+  for (const t of ['CanvasDocUpdate', 'CanvasDocSnapshot', 'CanvasDocCoalesced']) {
+    assert.ok(relationsSrc.includes(`'${t}'`), `collab-relations.metrics.ts 必须含表名 ${t}`);
+  }
+  assert.ok(relationsSrc.includes("labelNames: ['table']"), '三表 gauge 的 label 必须恰为 table');
+  assert.ok(relationsSrc.includes('collab_relations_stats_fail_total'), '采集失败计数在 metrics 源');
 });
 
 // ===== it 1b：付费队列名单单源断言（2026-11-14 巡检 P0 假阳性事故根修——T12 退役 ai-result-download

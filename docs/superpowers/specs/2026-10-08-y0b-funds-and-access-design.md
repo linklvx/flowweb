@@ -1044,6 +1044,7 @@ Y0b-3 准入与版本（含 heap 闸+防放大三防线+Origin 403+空闲保活�
 - collab_exec_projection_failed_total
 - collab_flush_document_outcome_total
 - collab_frame_effects_total
+- collab_gc_shell_rebuild_candidate_total
 - collab_hydration_deferred_total
 - collab_inbound_queue_over_limit_total
 - collab_lease_denied_total
@@ -1075,6 +1076,12 @@ Y0b-3 准入与版本（含 heap 闸+防放大三防线+Origin 403+空闲保活�
 - collab_quota_truth_measure_duration_seconds
 - collab_quota_truth_measured_total
 - collab_quota_writes_dropped_total
+- collab_relations_dead_tup
+- collab_relations_dead_tup_max
+- collab_relations_last_autovacuum_seconds
+- collab_relations_last_autovacuum_seconds_max
+- collab_relations_live_tup
+- collab_relations_stats_fail_total
 - collab_residency_reconcile_drift_total
 - collab_residency_release_inflight_total
 - collab_restore_duration_seconds
@@ -1201,6 +1208,7 @@ Y0b-3 准入与版本（含 heap 闸+防放大三防线+Origin 403+空闲保活�
 - yjs_doc_loaded_by_reconciler_total
 - yjs_doc_stuck_total
 - yjs_force_evict_failure_total
+- yjs_gc_shell_bytes
 - yjs_hydration_huge_row_total
 - yjs_import_coverage_open
 - yjs_inbound_frame_bytes

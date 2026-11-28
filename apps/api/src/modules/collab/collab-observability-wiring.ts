@@ -14,12 +14,15 @@ import type { PrismaService } from '../../prisma/prisma.service';
 import type { ProjectionBackfillRunner } from './projection-backfill.runner';   // 卡② K6：backfill_remaining reader 消费面（type-only）
 import { registerPendingCollector, registerAuthInflightReader, registerHeapObserverReader, registerLoadedDocBytesReader, registerFrozenDocsReader, registerDocResidueReader, registerAwarenessReader, registerOldestUnflushedReader, registerDegradedDocsReader, registerUpdatesRowsReader, registerWalObserverReader, registerImportCoverageReader } from './store.metrics';
 import { registerBindingsBackfillReader } from './media-binding.metrics';
+import { registerRelationsStatsReader, collectRelationsStats } from './collab-relations.metrics';   // Y6 T18：胖表三 gauge reader（api 单侧）
 
 /** reader 注册单源（构造器末调用——注册序逐字保持：pendingCollector→authInflight→heapObserver→
  *  loadedDocBytes→frozenDocs→docResidue→awareness→oldestUnflushed→degradedDocs→updatesRows；卡② K6
- *  尾追加 importCoverage→bindingsBackfill）。prisma 显式入参=gateway 私有字段（updatesRows reader
- *  count 消费——构造器参数名直通，公有面不扩）；spool 同理显式入参（Y1c T13 G6a：wal observer
- *  reader 消费——pendingSpoolBytes/maxPgLagSeq 公有读面）；runner 同理（K6：countCandidates 谓词单源）。 */
+ *  尾追加 importCoverage→bindingsBackfill；Y6 T18 尾追加 relationsStats）。prisma 显式入参=gateway
+ *  私有字段（updatesRows reader count 消费——构造器参数名直通，公有面不扩）；spool 同理显式入参
+ *  （Y1c T13 G6a：wal observer reader 消费——pendingSpoolBytes/maxPgLagSeq 公有读面）；runner 同理
+ *  （K6：countCandidates 谓词单源）；relationsStats 复用同一 prisma（pg_stat_user_tables 每 scrape 一查，
+ *  worker 进程无 gateway⇒无 reader⇒零样本零计数）。 */
 export function wireCollabMetricsReaders(gw: CollabGateway, prisma: PrismaService, spool: CollabSpoolService, runner: ProjectionBackfillRunner): void {
   // Y0a-2（P1+V4 单源派生）：pending 观测注册——/api/metrics collect 回调现算（零手动维护点）；
   // G-1/G-2 演练轮询面+y0a-3 /api/ready.pending 消费同一 computePending()。
@@ -81,4 +84,7 @@ export function wireCollabMetricsReaders(gw: CollabGateway, prisma: PrismaServic
   // 采集（runner.countCandidates 谓词单源；drain 不再写 gauge；worker 进程无 gateway⇒无 reader⇒0）。
   registerImportCoverageReader(() => gw.persistence.importPendingCount());
   registerBindingsBackfillReader(() => runner.countCandidates());
+  // Y6 T18（spec §3.5）：pg_stat_user_tables 三表膨胀 gauge collect 源（本文件 api 单侧注册——
+  // worker 进程不经此函数；每 scrape 一条 pg_stat 查询，失败 keep-last + stats_fail_total）。
+  registerRelationsStatsReader(() => collectRelationsStats(prisma));
 }

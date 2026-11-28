@@ -2,7 +2,7 @@
 // Y6 T3（spec §7）：compact 门限判定 + 快照剪枝删除观测面（api=maybeCompact / worker=poller 两侧同发）。
 // 形态照 collab-maintenance.metrics.ts：模块级单例 + prom-client 缺省 registers（=globalRegistry）；
 // 本仓无统一 registerMetric 逻辑（collab-observability-wiring.ts 只挂 gauge collect reader，非注册面）。
-import { Counter, Histogram } from 'prom-client';
+import { Counter, Gauge, Histogram } from 'prom-client';
 
 /** 门限判定结果（result=rows|age|bytes|interval|below-threshold|stats-error|maintenance；need 中间态不计数） */
 export const collabCompactGateTotal = new Counter({
@@ -43,4 +43,18 @@ export const lifecycleObligationSkippedTotal = new Counter({
   name: 'collab_lifecycle_obligation_skipped_total',
   help: '义务因节点已复活（恢复/撤销翻回 ACTIVE）而跳过副作用的计数（reason=node-revived 单值；§3.3.11）',
   labelNames: ['kind', 'reason'] as const,
+});
+
+/** Y6 T18（spec §3.4 第三行 / §0.4-5）：GC 壳重建候选计数——`repo.compact()` 成功返回前判定
+ *  `tombstoneBytes >= max(1MiB, floor(snapshotBytes × 0.25))` 命中各 +1；四档失败不发。
+ *  **不触发任何自动动作**（建议档：健康阈值 counter-delta 增量>0 记 P1 供人工分诊）。 */
+export const collabGcShellRebuildCandidateTotal = new Counter({
+  name: 'collab_gc_shell_rebuild_candidate_total',
+  help: 'Y6 T18 GC 壳重建候选计数（compact 成功返回前判定 tombstoneBytes ≥ max(1MiB, snapshotBytes×0.25)；仅候选计数，不触发自动动作）',
+});
+
+/** Y6 T18（spec §3.4 / §0.4-5）：候选命中时的删除集字节（单点 set=命中样本值；未命中不 set）。 */
+export const yjsGcShellBytesGauge = new Gauge({
+  name: 'yjs_gc_shell_bytes',
+  help: 'Y6 T18 GC 壳删除集字节（compact 成功且命中候选时单点 set；未命中不 set，保留上次命中值）',
 });

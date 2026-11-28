@@ -1,0 +1,186 @@
+// apps/api/src/modules/collab/collab-relations-metrics.int.spec.ts
+// Y6 T18（spec §3.5 + §7 / 用例 25）：CanvasDoc{Update,Snapshot,Coalesced} 三表的 pg_stat 膨胀面。
+// 覆盖：
+//  ① 纯聚合 helper（computeRelationsAggregates）——-1 排除 / 三表全缺 / _max 语义（无 DB 依赖）；
+//  ② 真 PG 查询路径：三表有样本、DELETE 后 n_dead_tup 与 gauge 同值（读数回比）；
+//  ③ SQL 失败 → collab_relations_stats_fail_total 递增且三表 gauge 保持上次值（不置 0）；
+//  ④ last_autovacuum 为 NULL → 该表 -1 且 _max 排除（走纯函数+reader 双面）；
+//  ⑤ 三表全查不到 → _max = -1 且三表 label 全部不 set。
+import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest';
+import { PrismaClient } from '@prisma/client';
+import { register } from 'prom-client';
+import {
+  computeRelationsAggregates,
+  collectRelationsStats,
+  registerRelationsStatsReader,
+  unregisterRelationsStatsReader,
+  RELATIONS_METRIC_TABLES,
+} from './collab-relations.metrics';
+
+const hasDb = !!process.env.DATABASE_URL;
+const maybe = hasDb ? describe : describe.skip;
+
+type GaugeSnapshot = { sum: number; samples: Record<string, number> };
+
+async function gaugeSnapshot(name: string): Promise<GaugeSnapshot> {
+  const m = register.getSingleMetric(name);
+  if (!m) return { sum: 0, samples: {} };
+  const json = (await m.get()) as unknown as { values: { value: number; labels: Record<string, string> }[] };
+  const samples: Record<string, number> = {};
+  for (const v of json.values) samples[v.labels.table ?? ''] = v.value;
+  return { sum: json.values.reduce((a, v) => a + v.value, 0), samples };
+}
+
+async function counterTotal(name: string): Promise<number> {
+  const m = register.getSingleMetric(name);
+  if (!m) return 0;
+  const json = (await m.get()) as unknown as { values: { value: number }[] };
+  return json.values.reduce((a, v) => a + v.value, 0);
+}
+
+describe('Y6 T18 用例 25——表膨胀聚合纯函数（无 DB）', () => {
+  it('三表齐全：_max = 三表 max；last_autovacuum NULL → -1 且 _max 排除该表', () => {
+    const agg = computeRelationsAggregates([
+      { relname: 'CanvasDocUpdate', n_dead_tup: 12, n_live_tup: 3, age: 3600 },
+      { relname: 'CanvasDocSnapshot', n_dead_tup: 5000, n_live_tup: 7, age: -1 },   // NULL → -1
+      { relname: 'CanvasDocCoalesced', n_dead_tup: 0, n_live_tup: 0, age: 7200 },
+    ]);
+    expect(agg.rows).toEqual([
+      { table: 'CanvasDocUpdate', deadTup: 12, liveTup: 3, autovacuumAgeSeconds: 3600 },
+      { table: 'CanvasDocSnapshot', deadTup: 5000, liveTup: 7, autovacuumAgeSeconds: -1 },
+      { table: 'CanvasDocCoalesced', deadTup: 0, liveTup: 0, autovacuumAgeSeconds: 7200 },
+    ]);
+    expect(agg.deadTupMax).toBe(5000);
+    // -1 不参与 max：7200（不是 3600，也不能是 -1 被 max 折成 7200——两者都在，正确就是 7200）
+    expect(agg.autovacuumSecondsMax).toBe(7200);
+    expect(agg.missing).toEqual([]);
+  });
+
+  it('三表全 last_autovacuum NULL → _max = -1（无数据可辨识，不折 0）', () => {
+    const agg = computeRelationsAggregates(RELATIONS_METRIC_TABLES.map((table) => ({ relname: table, n_dead_tup: 1, n_live_tup: 1, age: -1 })));
+    expect(agg.autovacuumSecondsMax).toBe(-1);
+    expect(agg.deadTupMax).toBe(1);
+  });
+
+  it('部分表缺行：missing 列出；_max 只从在场表算；全缺 → _max = -1', () => {
+    const partial = computeRelationsAggregates([
+      { relname: 'CanvasDocUpdate', n_dead_tup: 42, n_live_tup: 1, age: 60 },
+    ]);
+    expect(partial.missing).toEqual(['CanvasDocSnapshot', 'CanvasDocCoalesced']);
+    expect(partial.deadTupMax).toBe(42);
+    expect(partial.autovacuumSecondsMax).toBe(60);
+
+    const none = computeRelationsAggregates([]);
+    expect(none.rows).toEqual([]);
+    expect(none.missing).toEqual([...RELATIONS_METRIC_TABLES]);
+    expect(none.deadTupMax).toBe(-1);
+    expect(none.autovacuumSecondsMax).toBe(-1);
+  });
+
+  it('非三表行被忽略（查询面意外多行不污染 max）', () => {
+    const agg = computeRelationsAggregates([
+      { relname: 'CanvasDoc', n_dead_tup: 999_999, n_live_tup: 1, age: 999_999 },
+      { relname: 'CanvasDocUpdate', n_dead_tup: 5, n_live_tup: 1, age: 10 },
+    ]);
+    expect(agg.deadTupMax).toBe(5);
+    expect(agg.autovacuumSecondsMax).toBe(10);
+    expect(agg.missing).toEqual(['CanvasDocSnapshot', 'CanvasDocCoalesced']);
+  });
+});
+
+maybe('Y6 T18 用例 25——三表 pg_stat 真库路径', () => {
+  const prisma = new PrismaClient();
+
+  afterEach(() => { unregisterRelationsStatsReader(); });
+  afterAll(async () => { await prisma.$disconnect(); });
+
+  it('三表有样本：gauge 值 = 库内 n_dead_tup/n_live_tup 读数；_max = 三表 max', async () => {
+    const dbRows = await prisma.$queryRawUnsafe<{ relname: string; n_dead_tup: bigint; n_live_tup: bigint; age: number | null }[]>(
+      `SELECT relname, n_dead_tup::bigint AS n_dead_tup, n_live_tup::bigint AS n_live_tup, EXTRACT(EPOCH FROM (now() - last_autovacuum))::float8 AS age
+         FROM pg_stat_user_tables WHERE relname = ANY($1)`,
+      [...RELATIONS_METRIC_TABLES],
+    );
+    const byTable = new Map(dbRows.map((r) => [r.relname, r]));
+    for (const t of RELATIONS_METRIC_TABLES) {
+      expect(byTable.has(t), `真库缺 pg_stat 行：${t}（P3 探针前提被破坏）`).toBe(true);
+    }
+
+    registerRelationsStatsReader(() => collectRelationsStats(prisma as never));
+    await (register.getSingleMetric('collab_relations_dead_tup') as { get(): Promise<unknown> }).get();
+    await (register.getSingleMetric('collab_relations_live_tup') as { get(): Promise<unknown> }).get();
+    await (register.getSingleMetric('collab_relations_dead_tup_max') as { get(): Promise<unknown> }).get();
+
+    const dead = await gaugeSnapshot('collab_relations_dead_tup');
+    const live = await gaugeSnapshot('collab_relations_live_tup');
+    let expectedMax = -1;
+    for (const t of RELATIONS_METRIC_TABLES) {
+      const row = byTable.get(t)!;
+      expect(dead.samples[t], `${t} dead gauge 与库内读数同值`).toBe(Number(row.n_dead_tup));
+      expect(live.samples[t], `${t} live gauge 与库内读数同值`).toBe(Number(row.n_live_tup));
+      expectedMax = Math.max(expectedMax, Number(row.n_dead_tup));
+    }
+    expect((await gaugeSnapshot('collab_relations_dead_tup_max')).sum).toBe(expectedMax);
+  }, 60_000);
+
+  it('人为 DELETE 后 n_dead_tup 增长：gauge 跟随 DB 真值（ANALYZE 后回比）', async () => {
+    // 造一行可删数据（CanvasDocCoalesced 无 FK——同项目同内容重发即产生，这里直接插一行最小形态）
+    const PID = 'y6-t18-relations-int';
+    const before = await prisma.$queryRawUnsafe<{ n_dead_tup: bigint }[]>(
+      `SELECT n_dead_tup::bigint AS n_dead_tup FROM pg_stat_user_tables WHERE relname = 'CanvasDocCoalesced'`,
+    );
+    await prisma.$executeRawUnsafe(
+      `INSERT INTO "CanvasDocCoalesced" ("projectId", generation, seq, "updateHash", "sourceSeq", reason, "createdAt")
+       VALUES ($1, 1, 990001, repeat('0', 64), 990000, 'y6-t18-probe', now()) ON CONFLICT DO NOTHING`, PID,
+    );
+    await prisma.$executeRawUnsafe(`DELETE FROM "CanvasDocCoalesced" WHERE "projectId" = $1 AND seq = 990001`, PID);
+    await prisma.$executeRawUnsafe(`ANALYZE "CanvasDocCoalesced"`);   // 让统计行刷新（autovacuum 不在窗内保证）
+
+    const db = await prisma.$queryRawUnsafe<{ n_dead_tup: bigint; n_live_tup: bigint }[]>(
+      `SELECT n_dead_tup::bigint AS n_dead_tup, n_live_tup::bigint AS n_live_tup FROM pg_stat_user_tables WHERE relname = 'CanvasDocCoalesced'`,
+    );
+    expect(db.length).toBe(1);
+    const dbDead = Number(db[0]!.n_dead_tup);
+    expect(dbDead, '布景失效：DELETE 后 n_dead_tup 应 > 0').toBeGreaterThan(0);
+    expect(dbDead).toBeGreaterThanOrEqual(Number(before[0]?.n_dead_tup ?? 0n));
+
+    registerRelationsStatsReader(() => collectRelationsStats(prisma as never));
+    await (register.getSingleMetric('collab_relations_dead_tup') as { get(): Promise<unknown> }).get();
+    const dead = await gaugeSnapshot('collab_relations_dead_tup');
+    expect(dead.samples.CanvasDocCoalesced, 'gauge 必须等于库内真值（不是 >0 的模糊断言）').toBe(dbDead);
+  }, 60_000);
+
+  it('SQL 失败：stats_fail_total 递增，三表 gauge 保持上次值（不置 0）', async () => {
+    // 先建一次正常样本（保证 keep-last 有值可保）
+    registerRelationsStatsReader(() => collectRelationsStats(prisma as never));
+    await (register.getSingleMetric('collab_relations_dead_tup') as { get(): Promise<unknown> }).get();
+    const last = await gaugeSnapshot('collab_relations_dead_tup');
+    expect(Object.keys(last.samples).length, '前置：先行样本必须有三个 label').toBe(RELATIONS_METRIC_TABLES.length);
+    const failBefore = await counterTotal('collab_relations_stats_fail_total');
+
+    // 换成抛错 reader（模拟连接/权限失败）
+    unregisterRelationsStatsReader();
+    registerRelationsStatsReader(async () => { throw new Error('pg_stat_user_tables 查询失败（测试注入）'); });
+    await (register.getSingleMetric('collab_relations_dead_tup') as { get(): Promise<unknown> }).get();
+    await (register.getSingleMetric('collab_relations_live_tup') as { get(): Promise<unknown> }).get();
+    await (register.getSingleMetric('collab_relations_last_autovacuum_seconds') as { get(): Promise<unknown> }).get();
+    await (register.getSingleMetric('collab_relations_dead_tup_max') as { get(): Promise<unknown> }).get();
+
+    const failAfter = await counterTotal('collab_relations_stats_fail_total');
+    expect(failAfter, 'stats_fail_total 必须递增（每次失败 scrape 至少 +1）').toBeGreaterThan(failBefore);
+    const after = await gaugeSnapshot('collab_relations_dead_tup');
+    expect(after.samples, 'keep-last：失败不清 label 序列、不置 0').toEqual(last.samples);
+  }, 60_000);
+
+  it('三表全查不到：_max = -1，三表 label 全部不 set（stats_fail_total 计数）', async () => {
+    // 空行 reader 驱动「查询成功但零行」——与生产查询同一聚合函数（computeRelationsAggregates）
+    unregisterRelationsStatsReader();
+    registerRelationsStatsReader(async () => []);
+    const failBefore = await counterTotal('collab_relations_stats_fail_total');
+    await (register.getSingleMetric('collab_relations_dead_tup') as { get(): Promise<unknown> }).get();
+    await (register.getSingleMetric('collab_relations_dead_tup_max') as { get(): Promise<unknown> }).get();
+    await (register.getSingleMetric('collab_relations_last_autovacuum_seconds_max') as { get(): Promise<unknown> }).get();
+    expect((await gaugeSnapshot('collab_relations_dead_tup_max')).sum, '全缺 → _max = -1（可辨识「无数据」）').toBe(-1);
+    expect((await gaugeSnapshot('collab_relations_last_autovacuum_seconds_max')).sum).toBe(-1);
+    expect(await counterTotal('collab_relations_stats_fail_total'), '缺表计 stats_fail_total').toBeGreaterThan(failBefore);
+  }, 30_000);
+});
