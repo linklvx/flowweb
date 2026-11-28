@@ -225,7 +225,10 @@ async function main() {
       hydrate = await loadHydration(client, projectId);
       const records = recordsOfHydration(hydrate);
       const exportHash = createHash('sha256').update(JSON.stringify({ nodes: records.nodes, edges: records.edges })).digest('hex');
-      updateRowCount = hydrate.updates.length;
+      // Y6 T17（spec §3.3.6/§0.3-6/用例 30）：漂移口径=**全项目行数**（与 vacuumReplace 锁内
+      // `SELECT ... WHERE "projectId"` 同一集合——无 generation 谓词）；hydrate.updates.length 只是
+      // 装载尾（seq > 指针快照 stateSeq），指针快照之下仍有未清档行时尾长 < count ⇒ 假 vacuumRowsDrifted。
+      updateRowCount = (await q1(client, 'SELECT count(*)::int AS n FROM "CanvasDocUpdate" WHERE "projectId" = $1', [projectId]))[0].n;
       await client.query(
         `INSERT INTO "DocAuditEvent" (id, "projectId", kind, "userId", "requestId", payload, "createdAt")
          VALUES ($1, $2, 'maintenance', 'cli-rebuild-gen', $3, $4::jsonb, now())`,
@@ -240,7 +243,8 @@ async function main() {
       if (!committed && stage === 'REBUILDING') {
         // rebuild payload（canonical）：fresh clientID 重放 records 真值（toReadModel→fillDoc）
         hydrate = await loadHydration(client, projectId);
-        updateRowCount = hydrate.updates.length;
+        // Y6 T17：同 EXPORTING 段口径（全项目行数；装载尾长度≠行数时假 drift）
+        updateRowCount = (await q1(client, 'SELECT count(*)::int AS n FROM "CanvasDocUpdate" WHERE "projectId" = $1', [projectId]))[0].n;
         const records = recordsOfHydration(hydrate);
         const fresh = new Y.Doc();
         try {

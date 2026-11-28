@@ -606,7 +606,8 @@ export class CollabMaintenanceService {
    *  档净失败（typed error——真空委托档不受影响：buildRebuildPayload 由 shrink 注入走同源）。
    *  Y6 T17（spec §3.3.6 漂移口径/§0.3-6/用例 30）：`updateRowCount` 口径=**`await repo.count(pid)`**
    *  （全项目/跨代——与 `vacuumReplace` 锁内 `findMany({projectId})` 同一集合）；`hydrate.updates.length`
-   *  只是**装载尾**长度（指针快照 stateSeq 之上），有已发布未清档行或合并帧时与行数不等 ⇒ 假 drift。
+   *  只是**装载尾**长度（`seq > 指针快照 stateSeq`）。两侧都是行数（`readConsistent` 每行一个 update，
+   *  合并帧不改行数），分歧唯一来源=**指针快照 stateSeq 水位裁剪**（指针之下仍有未清档行）⇒ 假 drift。
    *  计数在锁外（维护关闸保证准备窗内行集不变——§3.2）。 */
   private async rebuildCanonical(pid: string, hydrate: HydrationRow): Promise<{ state: Buffer; updateRowCount: number }> {
     if (!this.host) throw new Error('REBUILD_NO_HOST: canonical 重建须 host.rebuildDocFaithful 缝（gateway 转发 DR 单源——直构离线形态不支持 canonical 档）');

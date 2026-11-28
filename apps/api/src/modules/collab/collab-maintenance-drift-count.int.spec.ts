@@ -1,19 +1,22 @@
 // apps/api/src/modules/collab/collab-maintenance-drift-count.int.spec.ts
 // Y6 T17（spec §3.3.6 漂移口径/裁定 10 / §0.3-6 / 用例 30——真 PG int 池）：drift 行数口径改 `repo.count(pid)`。
 // 病灶：`vacuumReplace` 的漂移守卫比较「锁内实读行数」与 `payload.updateRowCount`，而 rebuildCanonical /
-//   shrink 报的是 `hydrate.updates.length`——那是**装载尾**长度（`seq > 指针快照 stateSeq`），只在「尾起点
-//   =0 且一行一帧」时等于全项目行数。指针快照覆盖了部分区间（已发布未清档的行仍在库）或行有合并帧时，
-//   尾长 < count(*) ⇒ `vacuumRowsDrifted` 误抛。§0.3-6：唯一合法栅栏=锁外 `repo.count(pid)`（全项目、
-//   跨代，与守卫的 `findMany({projectId})` 同一集合）。
+//   shrink 报的是 `hydrate.updates.length`——那是**装载尾**长度（`seq > 指针快照 stateSeq`）。两侧都是
+//   **行数**（`readConsistent` 每行推一个 update，合并帧不改变行数），分歧唯一来源=**指针快照 stateSeq
+//   水位裁剪**：指针之下仍有未清档行（compact 只推指针不删行 / 延迟 purgeBelow / pin 窗）时尾长 < count(*)
+//   ⇒ `vacuumRowsDrifted` 误抛。§0.3-6：唯一合法栅栏=锁外 `repo.count(pid)`（全项目、跨代，与守卫的
+//   `findMany({projectId})` 同一集合）。
 // 三档（无 skip）：
 //  ① canonical 重建：`rebuildCanonical(pid, hydrate)` 返回 `updateRowCount === repo.count(pid)`（5≠尾长 3），
-//     全链 `run()` 走到 COMPLETED（`vacuumReplace` 第三参=5——修复前=3 ⇒ 守卫抛 drift ⇒ aborted rows-drifted）。
+//     全链 `run()` 走到 COMPLETED（`vacuumReplace` 第三参=5——修复前=3 ⇒ 守卫抛 drift ⇒ `run()` 面映射为
+//     `{result:'aborted', detail:'generation-drift'}`，rows-drifted 档在 switchingStage 已改写成该 detail）。
 //  ② shrink/vacuum 委托：`buildRebuildPayload` 同口径（`docRepo.count(pid)`）——`svc.vacuum()` 返回 ok，
 //     `vacuumReplace` 第三参=5（修复前 3 ⇒ generation-drift）。
 //  ③ 直调守卫负控：同布景下旧口径（尾长 3）直调 `vacuumReplace` 必抛 `vacuumRowsDrifted`（零写回滚）；
 //     新口径（count=5）放行并换代——钉死「守卫逻辑零改动，只改口径」。
-// 布景：gen0 头 + 指针快照 (0, rev1, stateSeq=2) + 五行增量 seq 1..5（seq2/seq5 frameCount>1=合并帧，
-//   seq1..2 落在 stateSeq 之下=已发布未清档）⇒ count=5、hydrate.updates.length=3。
+// 布景：gen0 头 + 指针快照 (0, rev1, stateSeq=2) + 五行增量 seq 1..5（seq1..2 落在 stateSeq 之下=
+//   已发布未清档；全行一帧一行 frameCount=1 ⇒ 密度不变量 `frameCount === seq-firstWalSeq+1` 恒成立）
+//   ⇒ count=5、hydrate.updates.length=3。
 // 运行：DATABASE_URL="postgresql://flowweb:flowweb_dev@localhost:5432/flowweb" pnpm exec vitest run -c vitest.int.config.ts src/modules/collab/collab-maintenance-drift-count.int.spec.ts
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
 import { PrismaClient } from '@prisma/client';
@@ -68,16 +71,18 @@ maybe('Y6 T17 drift 行数口径（用例 30——真 PG）', () => {
       currentSnapshotRev: 1n, pgSeq: 5n, walCheckpointSeq: 5n,
     } });
     const empty = Buffer.from(Y.encodeStateAsUpdate(createCanvasDoc()));
-    const rows: Array<{ seq: bigint; frameCount: number; update: Buffer }> = [
-      { seq: 1n, frameCount: 1, update: empty },          // 已发布未清档（≤stateSeq）
-      { seq: 2n, frameCount: 2, update: empty },          // 合并帧（≤stateSeq）
-      { seq: 3n, frameCount: 1, update: tails[0]! },
-      { seq: 4n, frameCount: 1, update: tails[1]! },
-      { seq: 5n, frameCount: 3, update: tails[2]! },      // 合并帧（尾内多帧一行）
+    // 五行皆一帧一行（frameCount=1，firstWalSeq=seq——密度不变量 `frameCount === seq-firstWalSeq+1`
+    // 恒成立）。合并帧不参与本档：口径两侧都是**行数**，分歧唯一来源=指针快照 stateSeq 水位裁剪。
+    const rows: Array<{ seq: bigint; update: Buffer }> = [
+      { seq: 1n, update: empty },          // 已发布未清档（≤stateSeq）
+      { seq: 2n, update: empty },          // 已发布未清档（≤stateSeq）
+      { seq: 3n, update: tails[0]! },
+      { seq: 4n, update: tails[1]! },
+      { seq: 5n, update: tails[2]! },
     ];
     for (const r of rows) {
       await prisma.$executeRaw`INSERT INTO "CanvasDocUpdate" ("projectId", generation, seq, "firstWalSeq", "frameCount", "updateHash", update, "createdAt")
-        VALUES (${PID}::text, 0::int, ${r.seq}::bigint, ${r.seq}::bigint, ${r.frameCount}::int, ${('h' + String(r.seq)).padEnd(64, '0')}::char(64), ${r.update}, now())
+        VALUES (${PID}::text, 0::int, ${r.seq}::bigint, ${r.seq}::bigint, 1::int, ${('h' + String(r.seq)).padEnd(64, '0')}::char(64), ${r.update}, now())
         ON CONFLICT DO NOTHING`;
     }
     return { snapState, tailLength: 3, rowCount: 5 };
@@ -102,7 +107,7 @@ maybe('Y6 T17 drift 行数口径（用例 30——真 PG）', () => {
   }
 
   /** 维护闸落位（CanvasDoc.maintenanceId 非空——维护窗内行集不变）+ op 行。 */
-  async function placeMaintenanceOp(stage: 'REQUESTED' | 'REBUILDING'): Promise<string> {
+  async function placeMaintenanceOp(stage: 'REQUESTED' | 'REBUILDING' | 'SWITCHING'): Promise<string> {
     const mid = uid('mt');
     await prisma.maintenanceOperation.create({ data: {
       maintenanceId: mid, projectId: PID, stage, status: 'ACTIVE', attempt: 0,
@@ -200,9 +205,32 @@ maybe('Y6 T17 drift 行数口径（用例 30——真 PG）', () => {
     expect(await repo.count(PID), 'drift 抛错=行集不变').toBe(rowCount);
 
     // 新口径：count 与锁内实读同一集合 ⇒ 放行并换代
+    // 覆盖边界（评审 M-4）：本档只证「行数口径契约」（count 与锁内 findMany 同集 ⇒ 不误抛 / 尾长≠count
+    // ⇒ 照抛）。「count 读在锁外」不是本测试证明的——那由源码结构（rebuildCanonical/shrink 的
+    // `await repo.count(pid)` 在 switchingStage 之前）与本档①的全链断言共同承载；此处不放大覆盖声明。
     const replaced = await repo.vacuumReplace(PID, state, await repo.count(PID), 0);
     if ('aborted' in replaced) throw new Error(`vacuumReplace 意外 aborted: ${JSON.stringify(replaced)}`);
     expect(replaced.generation).toBe(1);
+    expect(await repo.count(PID)).toBe(0);
+  }, 40_000);
+
+  // ═══ ④ derivePayloadForResume 成功重建路径（SWITCHING 在档+进程内 payload 丢失——重启窗）═══
+  it('④ 续跑：stage=SWITCHING 且代数未前进 ⇒ derivePayloadForResume 走 rebuildCanonical 成功换代（口径=repo.count）', async () => {
+    const { rowCount } = await seedDivergedRows();
+    const mid = await placeMaintenanceOp('SWITCHING');   // 在档=前次 run 停在此段（进程内 payload 丢失）
+    const svc = makeService();
+    await svc.freezeForStage(mid);
+
+    const vacuumSpy = vi.spyOn(repo, 'vacuumReplace');
+    const run = await svc.run(mid, { drainBudgetMs: 3_000 });
+
+    expect(run, `SWITCHING 续跑应 COMPLETED（口径错=guard drift ⇒ aborted；got ${JSON.stringify(run)}）`)
+      .toEqual({ result: 'completed', generation: 1 });
+    // 续跑 payload 真身=rebuildCanonical（非 roll-forward 空 payload）：第三参=count（5）而非尾长 3
+    expect(vacuumSpy).toHaveBeenCalledTimes(1);
+    expect(vacuumSpy.mock.calls[0]![2], 'derivePayloadForResume 的 rebuildCanonical 口径=repo.count(pid)')
+      .toBe(rowCount);
+    expect((await prisma.canvasDoc.findUniqueOrThrow({ where: { projectId: PID }, select: { generation: true } })).generation).toBe(1);
     expect(await repo.count(PID)).toBe(0);
   }, 40_000);
 });

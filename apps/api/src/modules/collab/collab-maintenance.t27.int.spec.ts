@@ -506,6 +506,14 @@ maybe('Y1c T27 维护状态机（真 PG）', () => {
     const delMatches = cliSrc.match(/DELETE FROM "CanvasDocUpdate"[^;]*/g) ?? [];
     expect(delMatches.length, 'CLI SWITCHING 删除语句恰一处').toBe(1);
     expect(delMatches[0], '删除谓词带 seq<=maxSeq 上界（修前=整删红）').toContain('seq <= $');
+    // Y6 T17（spec §3.3.6/§0.3-6/用例 30）I-1：CLI 的 drift 口径必须是 `count(*)` 全项目行数——
+    // `hydrate.updates.length` 只是装载尾（seq > 指针快照 stateSeq），指针之下有未清档行时尾长 < count
+    // ⇒ 离线 CLI 假 vacuumRowsDrifted。正腿=count 查询在且无 generation 谓词（与 vacuumReplace 守卫同集）；
+    // 负腿=`updateRowCount = hydrate.updates.length` 零命中（旧口径不得回归）。
+    const countMatches = cliSrc.match(/SELECT count\(\*\)::int AS n FROM "CanvasDocUpdate" WHERE "projectId" = \$1/g) ?? [];
+    expect(countMatches.length, 'CLI drift 口径=count(*) 全项目行数（EXPORTING/REBUILDING 两段各一处）').toBe(2);
+    expect(countMatches[0], '无 generation 谓词（与 vacuumReplace 锁内 findMany 同一集合）').not.toContain('generation');
+    expect(cliSrc, '负腿：updateRowCount 不得再由装载尾长度供给').not.toMatch(/updateRowCount\s*=\s*hydrate\.updates\.length/);
     // DB 谓词语义锚（行为面）：布景 gen0 头+快照+两行增量（seq 1..2）——beforeEach seedDoc 基线
     const before = await prisma.$queryRaw<{ n: number }[]>`SELECT COUNT(*)::int AS n FROM "CanvasDocUpdate" WHERE "projectId" = ${PID}::text`;
     expect(before[0]!.n).toBe(2);
