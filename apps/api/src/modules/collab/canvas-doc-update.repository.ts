@@ -682,7 +682,15 @@ export class CanvasDocUpdateRepository {
     } catch (first) {
       if (!this.isRetryableHydrationError(first)) throw first;
       try {
-        await this.compact(projectId, { timeoutMs: 6_000, maxWaitMs: 1_000 });
+        // Y6 T16（spec §3.2「维护关闸的接线」第 3 条）：调 compact 前读行级关闸——维护窗内冻结/换代
+        // 进行中不做全量重放自愈（冻结期新连接被 4413 拒绝，理论不可达——写上避免白做一次全量重放）。
+        // 读闸失败/compact 失败同落既有 compact 错误处理（契约 13：不构成新 fail-closed，仍重试装载）。
+        const gated = await this.prisma.canvasDoc.findUnique({ where: { projectId }, select: { maintenanceId: true } });
+        if (gated?.maintenanceId != null) {
+          this.logger.warn(`hydrate recovery compact skipped during maintenance for ${projectId}（maintenanceId=${gated.maintenanceId}）——hydration retry proceeds`);
+        } else {
+          await this.compact(projectId, { timeoutMs: 6_000, maxWaitMs: 1_000 });
+        }
       } catch (compactErr) {
         yjsStoreCompactFailureTotal.inc();
         this.logger.warn(`hydrate recovery compact failed for ${projectId}: ${(compactErr as Error).message}`);
@@ -1062,10 +1070,14 @@ export class CanvasDocUpdateRepository {
     for (;;) {
       // C2-2a（红⑤-a）：pin 存活谓词进删除语句——canary pin 保护区间 (stateSeq, pgSeqAt] 的增量行
       // 不删（readAt 重放输入面；捕获窗 FOR SHARE 使 pin 先于本 purge 可见）；区间外行照常批删。
+      // Y6 T16（spec §3.2 收口 2 第 1 条）：正确性落 DELETE 谓词——调用方跳过（maybeCompact/resumePurges/
+      // 旧代扫描）只是优化；闸在「调用方读闸→DELETE」之间被 REQUESTED 写入时，本谓词保证行不删
+      // （deletedRows 契约=本次实删真值 ⇒ 闸持有期恒 0，批循环首轮即 break）。
       const r = await this.prisma.$queryRaw<{ n: number }[]>`
         WITH victims AS (
           SELECT ctid FROM "CanvasDocUpdate" u
           WHERE u."projectId" = ${projectId}::text AND u.generation = ${generation}::int AND u.seq <= ${belowSeq}::bigint
+            AND EXISTS (SELECT 1 FROM "CanvasDoc" d WHERE d."projectId" = u."projectId" AND d."maintenanceId" IS NULL)
             AND NOT EXISTS (
               SELECT 1 FROM "CanaryPin" p
               WHERE p."projectId" = u."projectId" AND p."expiresAt" > now()
@@ -1085,6 +1097,7 @@ export class CanvasDocUpdateRepository {
     await this.prisma.$executeRaw`
       DELETE FROM "CanvasDocCoalesced" c
       WHERE c."projectId" = ${projectId}::text AND c.generation = ${generation}::int AND c.seq <= ${belowSeq}::bigint
+        AND EXISTS (SELECT 1 FROM "CanvasDoc" d WHERE d."projectId" = c."projectId" AND d."maintenanceId" IS NULL)
         AND NOT EXISTS (
           SELECT 1 FROM "CanaryPin" p
           WHERE p."projectId" = c."projectId" AND p."expiresAt" > now()
