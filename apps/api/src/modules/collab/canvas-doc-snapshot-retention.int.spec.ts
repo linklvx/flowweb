@@ -314,6 +314,11 @@ maybe('Y6 T15 快照保留 K/N + 旧代收敛 + restore 目标行排除（真 PG
       const vacuumOrder = vacuumSpy.mock.invocationCallOrder[0]!;
       const pruneOrder = pruneSpy.mock.invocationCallOrder[0]!;
       expect(pruneOrder, `prune（#${pruneOrder}）必须在 vacuumReplace（#${vacuumOrder}）之后`).toBeGreaterThan(vacuumOrder);
+      // ①′ 第三参钉锚（复审 Important）：`0n` 是 `scope='sweep'` 的选档判据（repository 内
+      // `currentRev === 0n ? 'sweep' : 'old-generation'`）——换成 1n 等非零值即静默改档；本处用
+      // run() 实际到达的 targetGeneration（=6，与下方库行断言一致）钉死。
+      expect(pruneSpy, 'postSwitchActions 必须以 (pid, targetGeneration, 0n) 调用（0n=scope sweep 判据）')
+        .toHaveBeenCalledWith(PID, 6, 0n);
 
       // ② 库行收敛（不是只看 spy 触发——必须看见旧代按 N 规则落定；prune 是 void 异步，等落定再断言）
       // 换代后 current=6、N=2 → 窗 {4,5}：gen4 留 MAX=2、gen5 留 rev0；gen2/gen3 整代删。
@@ -335,7 +340,7 @@ maybe('Y6 T15 快照保留 K/N + 旧代收敛 + restore 目标行排除（真 PG
     await seedRevs(5, [9n, 10n]);
     const mid = await placeRestoreOp(4, 1n, 'REBUILDING');
     await repo.pruneSnapshots(PID, 5, 10n);
-    expect(await coords(), '窗内目标（gen4/rev1）幸存、非目标 gen4/rev... 与 gen3 按 MAX 规则').toEqual([
+    expect(await coords(), '窗内目标（gen4/rev1）幸存；gen3/rev1 等非 MAX 行按各代 MAX 规则删、各代 MAX 行保留').toEqual([
       '3:2', '4:1', '4:2', '5:9', '5:10',
     ]);
     await prisma.maintenanceOperation.update({ where: { maintenanceId: mid }, data: { stage: 'COMPLETED', status: 'COMPLETED' } });
