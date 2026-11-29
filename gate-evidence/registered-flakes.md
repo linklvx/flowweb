@@ -239,3 +239,5 @@
   collab.gateway.spec 同日登记——本击零代码交叠（收尾批仅 web 侧 runtime/spec/census 三钉，
   api 面零触碰；全测试批次先于 bench 全绿：web 402 文件+api 319 文件+heavy 12 例）。
   处置=CI 侧 rerun-failed-jobs（同族先例 rerun 即绿）；连续三红升级调查；禁调硬门阈值。
+
+- 2026-11-30（新机首装 gate-collab 暴露——**非 flake：Y4a 批漏删的陈旧用例**）：`apps/web/e2e/collab-recovery.e2e.spec.ts` 的 **S7 用例**（编辑器打开→杀 API→编辑触保存失败红点→重启重试回已保存）断言的 `data-testid="save-state-dot"` 已在 Y4a 批 commit `283446c9`（REST autosave 退场——`EditorTopBar.tsx` 头注明载 SAVE_DOT 状态点与 onManualRetry 随链删除）中整链移除；`editorStore.test.ts` 同批断言 `saveState` 为 undefined。该用例最后一次改动=2026-10-11 `59734a13`（Y0b-3），Y4a 删除 SAVE_DOT 未连带退役。**为何长期未暴露**：CI `e2e-collab` job 是 `workflow_dispatch`-only（`if: github.event_name == 'workflow_dispatch'`），从不随 push 自动跑；本地 `deploy.sh` preflight 的 gate-collab 才每次执行。**处置**：按用户裁定删除 S7 用例整块（注释头+测试体）——删除后全套 gate-collab 复跑验证 S8/S9 等其余用例不受影响；helper（killApi/startApi/currentNodeIds/waitForNewNode/addNodeViaMenu）均有其他用例引用，零孤儿。**同类风险**：Y4a 若还有别的 e2e 依赖已删 testid，只会在下次 gate-collab 暴露——登记在此供后续排查。

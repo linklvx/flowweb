@@ -235,35 +235,6 @@ test('S6 新建画布→加节点→刷新：项目指针与编辑均在', async
   await ctxA.close();
 });
 
-// ── 场景 7：编辑器打开杀 API → 保存失败可见 → 重启手动重试恢复 ────────────────
-test('S7 编辑器打开→杀 API→编辑触保存失败（红点可见）→重启重试回已保存', async ({ browser }) => {
-  const ctxA = await browser.newContext({ storageState: STATE_A });
-  const pageA = await ctxA.newPage();
-  await openCanvasConnected(pageA, PROJECT);
-  const known = await currentNodeIds(pageA);
-
-  await addNodeViaMenu(pageA, '多轨道剪辑');
-  const nodeId = await waitForNewNode(pageA, known);
-  await pageA.locator(`.react-flow__node[data-id="${nodeId}"]`).getByRole('button', { name: /全屏编辑/ }).click();
-  await expect(pageA.getByTestId('video-editor-shell')).toBeVisible({ timeout: 20_000 });
-  const dot = pageA.getByTestId('save-state-dot');
-  await expect(dot).toHaveAttribute('title', '已保存', { timeout: 20_000 }); // upsert+load 完成基线
-
-  await killApi();
-  // 编辑（改画布比例→data 变更）→ autosave PATCH 失败 → 红点（编辑器层"横幅"——批6 SyncBanner 前的唯一可见信号）。
-  // antd Dropdown 弹层 menu 无可访问名——直接按 menuitem 名锚定（S7 首跑实证：getByRole('menu',{name}) 空匹配）
-  await pageA.getByTestId('aspect-ratio-button').click();
-  await pageA.getByRole('menuitem', { name: '9:16（1080×1920）' }).click();
-  await expect(dot).toHaveAttribute('title', '保存失败，点击重试', { timeout: 20_000 });
-
-  await startApi();
-  await dot.click(); // 手动重试（retry 补发当前 data）
-  await expect(dot).toHaveAttribute('title', '已保存', { timeout: 30_000 });
-  await pageA.getByRole('button', { name: '收起' }).click(); // 干净收起（latch 已清——无三选弹层）
-  await expect(pageA.getByTestId('video-editor-shell')).toBeHidden({ timeout: 10_000 });
-  await ctxA.close();
-});
-
 // ── 场景 8：routeWebSocket 传输级掐断 → 离线编辑 → 恢复后内容仍在 ─────────────
 test('S8 routeWebSocket 掐断→离线编辑→恢复：内容仍在且回已连接', async ({ browser }) => {
   const ctxA = await browser.newContext({ storageState: STATE_A });
