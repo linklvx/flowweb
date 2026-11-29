@@ -795,22 +795,24 @@ ORDER BY "updatedAt" DESC;
 
 ## §15 T29 生产前置批 charter（2026-11-03 落档——spec 偏离 35 D10+偏离 38⑳）
 
-**数据单一真源=`scripts/production-charter.json`**（13 项：id/requirement/owner/date/status/trigger/evidence 全字段——缺任一即「空挂」红）。**判据单一真源=`scripts/lib/gate-decision.mjs` decideCharter**（node:test 消费=`scripts/deploy-guard.test.mjs`）。**发布自动化挂载=`deploy.sh` preflight**（`node scripts/check-production-charter.mjs`——production 档任一项未过即中止部署）。本节只登记语义与操作序，不复刻数据避免双源。
+**数据单一真源=`scripts/production-charter.json`**（13 项；空挂只认 `id`/`owner`/`date`/`requirement`/`status` 五个字段——`trigger`/`evidence` 可缺）。**判据单一真源=`scripts/lib/gate-decision.mjs` decideCharter**（node:test 消费=`scripts/deploy-guard.test.mjs`）。**发布自动化挂载=`deploy.sh` preflight**（`node scripts/check-production-charter.mjs`——production 档任一项未过即中止部署）。本节只登记语义与操作序，不复刻数据避免双源。
 
 **档位语义**（`trafficTier` 是 charter 单源字段，改档经 git 留痕）：
-- `dev-test`（当前）：单机开发/测试——诚实登记放行，未开放生产流量（Spooled≠已保存；单机机损 RPO=PG 批延迟）。
+- `dev-test`：单机开发/测试——诚实登记放行，未开放生产流量（Spooled≠已保存；单机机损 RPO=PG 批延迟）。
 - `beta`：公测受控用户面——诚实登记放行。
 - `production`：开放生产流量——任一项 `pending`/`armed`、或 `waived` 缺实测证据，即 FAIL 不得发布（不可 force——「任一未过不得开放生产流量」）。
 
-**状态语义**：`pending`=生产流量开放前必过（未实施）；`armed`=触发条件待实测裁决（production 前须裁为 waived[实测未超标+数据]或 passed[已实施]；`frame-audit` 特例=合规需求确认→na[确认记录]或 passed）；`passed`=达标有证据；`waived`=实测豁免（必须有 evidence）；`na`=不适用（须确认记录）。
+**状态语义**：`pending`=生产流量开放前必过（**未实施，或已实施但证据环境失效须重取**）；`armed`=触发条件待实测裁决（production 前须裁为 waived[实测未超标+数据]或 passed[已实施]；`frame-audit` 特例=合规需求确认→na[确认记录]或 passed）；`passed`=达标有证据；`waived`=实测豁免（必须有 evidence）；`na`=不适用（须确认记录）。
 
-**项状态快照（2026-11-05 T33 实测裁决后，以 JSON 为准）**：passed×1（ha-decision=单机无 HA 诚实口径）；pending×9（pitr/pg-sync-commit/minio-versioning/restore-drill/replay-canary/slo/doc-append-gap-alert/project-erasure/retention-worker+frame-audit）；waived×2（http-seed/exec-input-bundle——T33 实测触发条件未达豁免，evidence 见 JSON 各项）；armed×1（frame-audit）。
+**项状态不复刻计数**：状态一律以 `scripts/production-charter.json` 为准，判据一律以 `decideCharter` 为准——本节不写计数快照（历史上两次与 JSON 漂移，2026-11-29 批即因该段不一致而清扫）。
 
 **开放生产流量操作序**（本批=P4 交付线出口，实际操作时点由用户指令）：
 1. 逐项裁决 13 项：pending→passed（实施+证据落 evidence）；armed→waived（实测数据）或 passed；frame-audit→na（合规确认记录）或 passed。
 2. `slo`/`doc-append-gap-alert` 数值定案（建议锚已登记 JSON：月可用性≥99.5%+save barrier p95≤2s+RTO≤30min；increase(doc_append_gap_total[5m])>0）——发布前不得有 TBD（T33 口径）。
 3. 改 `trafficTier`=`production` 并 commit（显式改档留痕）。
 4. 部署——`deploy.sh` preflight charter 门机器判定，FAIL 即中止；PASS 后 charter 判定行随部署记录留档。
+
+**重取纪律（证据环境失效后退回 `pending` 的项）**：保留原文作历史段 → **去掉含「证据作废」的前缀** → 在原文后追加新服务器窗（证据文件路径 + 观察日晚于 2026-11-14）→ 再把 `status` 改回 `passed`。**只删前缀、仍用 2026-11-11 旧窗当通过理由，禁止。**（`restore-drill` 中间那句「以下服务器形态复演腿作废…」不含「证据作废」，重取时**保留**——它只否定 2026-11-11 的服务器腿。）永久测试不锁 `pending`，重取后无需改测试。
 
 **与后续卡的联动**（evidence 供给线，避免空挂）：`restore-drill` 两用例证据可由 T31 故障演练矩阵产出（本地实弹形态——pg_dump 恢复→bump historyId→旧 WAL 段 quarantine 不复活+忘 bump 时间戳栅栏拦截；同代恢复 SS2 拦截）；`http-seed`/`exec-input-bundle` 实测裁决由 T33 负载基准产出（cold p95/loop block/input 表规模实测）；`slo` 数值与 T33 硬门同源（save barrier p95≤2s）。备份/恢复现状基线见 §13（现状以权威文档 full-stack-backup.md §5「当前状态」段为准）。
 
