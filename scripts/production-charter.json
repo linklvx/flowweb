@@ -1,7 +1,7 @@
 {
   "v": 1,
   "charter": "Y1c T29 生产前置批 charter（spec 偏离 35 D10 + 偏离 38⑳——实体化非占位；数据单源=本文件，人读面=docs/superpowers/collab-ops-runbook.md §15）",
-  "trafficTier": "production",
+  "trafficTier": "dev-test",
   "registeredAt": "2026-11-03",
   "tierSemantics": {
     "dev-test": "单机开发/测试——诚实登记放行，未开放生产流量（Spooled≠已保存；单机机损 RPO=PG 批延迟）",
