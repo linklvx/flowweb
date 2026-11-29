@@ -1,14 +1,22 @@
-# Y6 门禁「故意变红」实弹证据（Task 21 · spec §6 表 30 门 → 11 代表门逐族实跑）
+# Y6 门禁「故意变红」实弹证据（Task 21 · spec §6 表 → 14 门逐族实跑）
 
-生成时间：2026-11-28（宿主本地时钟 2026-11-29 06:39–07:0x +08:00）
+生成时间：2026-11-28（宿主本地时钟 2026-11-29 06:39–08:0x +08:00；§12-§14 为评审 round 1 追加）
 宿主：Windows 10.0.26300 x64 / Git Bash / Node v24.14.1 / PostgreSQL 16.13（本机服务 127.0.0.1:5432）
 方法：每条 = ①改一处源码（exact-string replace，MUTATION-Y6-GATE-N 标记）→ ②跑对应测试命令 → ③记录失败断言行 →
-④`git checkout -- <file>` 还原 → ⑤`git status` 确认（除本任务自有 4 文件外无残留）→ 下一条。
+④`git checkout -- <file>` 还原 → ⑤`git status` 确认无残留 → 下一条。
+       还原核验口径：首版生成期（本文件尚未入库）为「除本任务自有 4 个 tracked 文件外无残留，
+       本证据文件自身以 `?? gate-evidence/y6-gates-red.txt` 出现」；评审 round 1 追加期（本文件已入库、
+       代码提交 c6d14a5d 在盘）为「`git status` 仅余本证据文件自身（`M gate-evidence/y6-gates-red.txt`）」。
+       每轮突变后均实测该文件从 `git status` 消失。
 纪律：零伪造——下列输出全部为当次实跑 stdout/stderr 的裁剪；无一门「改后仍绿」被隐去（见 §4 的一条
      局部突变绿档披露）。int 池命令均先 `export DATABASE_URL=$(node -e "…apps/api/.env…")`（本机 shell 无该变量）。
-基线（突变前同一组命令全绿，作为对照）：6 int 文件 45 tests passed；collab-compact-gate.spec 4 passed；
-collab-compact-poller-gate.spec 9 passed；collab-capacity-model.test.mjs 6 passed；
-check-collab-health.test.mjs 41 passed。
+基线（突变前同一组命令全绿，作为对照）：6 int 文件 46 tests passed
+（canvas-doc-snapshot-retention 9 + canvas-doc-purge-fence 6 + collab-restore-align 9 +
+collab-maintenance-persist-error 3 + collab-maintenance-restore-resume 6 + collab-maintenance-restore-payload 13）；
+collab-compact-gate.spec 4 passed；collab-compact-poller-gate.spec 9 passed；
+collab-capacity-model.test.mjs 6 passed；check-collab-health.test.mjs 41 passed；
+lifecycle-obligation-revived + collab-restore.controller + collab-maintenance-restore-request 三文件 43 passed。
+（spec §6 表的数据行号=表头行 1249/分隔行 1250 之后从 1 起算；本节各标题的「行 N」即该口径。）
 
 ════════════════════════════════════════════════════════════════════════════
 §1 门限纯函数值域（spec §6 行 1）
@@ -112,6 +120,8 @@ check-collab-health.test.mjs 41 passed。
     → 甲被恢复=ACTIVE: expected 'DELETED' to be 'ACTIVE'
   × … > ② 乙被拿掉：当前行 DELETED + fence DELETED + LifecycleObligation 计数不变（不跑清扫）
     → 乙被拿掉=DELETED: expected 'ACTIVE' to be 'DELETED'
+  × … > ③ RefundObligation 行数不变、已 DONE 的义务不改写
+    → 布景自证：对齐确实跑过: expected 'DELETED' to be 'ACTIVE' // Object.is equality
   × … > ④ 对齐写完再抛错 → 整笔回滚：…、闸由 ABORTED 清掉
     → expected { result: 'completed', generation: 4 } to deeply equal { result: 'aborted', …(2) }
   × … > ⑤ 空期望集仍跑：恢复到无帧节点的画布 → 所有当前 ACTIVE 行收成 DELETED
@@ -159,7 +169,7 @@ check-collab-health.test.mjs 41 passed。
 结论     : 红确认
 
 ════════════════════════════════════════════════════════════════════════════
-§10 容量模型公式（spec §6 行 29 · 用例 26）
+§10 容量模型公式（spec §6 数据行 27 = design.md:1277 · 用例 26）
 ════════════════════════════════════════════════════════════════════════════
 文件:行 : scripts/collab-capacity-model.mjs:58（computeDerived 的 compactWriteAmplification 分子族读）
 突变     : `family('yjs_compact_tombstone_bytes_sum')` → `family('yjs_doc_bytes_sum')`（分子改回三锚求和）
@@ -174,37 +184,119 @@ check-collab-health.test.mjs 41 passed。
 结论     : 红确认（3/6；样本刻意保留 yjs_doc_bytes_sum 噪音行=错分子必红的结构性保证）
 
 ════════════════════════════════════════════════════════════════════════════
-§11 健康阈值单源（spec §6 行 30）
+§11 健康阈值单源（spec §6 数据行 28 = design.md:1278）
 ════════════════════════════════════════════════════════════════════════════
 文件:行 : scripts/collab-health-thresholds.mjs:177-180（THRESHOLDS.collab_relations_stats_fail_total 条目）
 突变     : 整条 `collab_relations_stats_fail_total: { level:'P1', kind:'counter-delta', delta:0, note:… }` 删除
 命令     : node --test scripts/check-collab-health.test.mjs   （cwd=仓根）
 失败输出 :
   ✖ 阈值表单源断言：THRESHOLDS 键 ⊆ 实际注册指标名（*.metrics.ts 机器提取）+T14 四键覆盖+资金 P0 面在场 (9.8632ms)
-    actual: undefined, expected: true      （T18 三键逐条钉：collab_relations_stats_fail_total 缺失）
+    actual: undefined, expected: true
   ℹ tests 41 / pass 40 / fail 1
+（上面 `actual/expected` 即 `check-collab-health.test.mjs:56-60` 的 T18 四键逐条钉
+  `T18_THRESHOLDS = [[dead_tup_max],[last_autovacuum_seconds_max],[stats_fail_total],[gc_shell_rebuild_candidate_total]]`
+  中 `assert.ok(t, 条目缺失)` 命中 `collab_relations_stats_fail_total` 缺失的那一条。四键非三键。）
 还原     : git checkout -- scripts/collab-health-thresholds.mjs → git status 无该文件（✓）
 结论     : 红确认
 
 ════════════════════════════════════════════════════════════════════════════
-§12 汇总
+§12 义务清扫三判定（spec §6 数据行 9 = design.md:1259 · 用例 39）
 ════════════════════════════════════════════════════════════════════════════
-| # | 门族 | spec §6 行 | 红确认 | 失败例数 |
-|---|---|---|---|---|
-| 1 | 门限纯函数值域 | 行 1 | ✓ | 3/4 |
-| 2 | 门限失败不折 | 行 2 | ✓ | 1/9 |
-| 3 | worker 首 tick 不风暴 | 行 3 | ✓ | 2/9 |
-| 4 | K/N 保留 | 行 4 | ✓（两处同改；单改锁候选仍绿——见 §4 披露） | 1/9 |
-| 5 | keyset 公平性 | 行 6 | ✓ | 1/9 |
-| 6 | 维护关闸 DELETE 谓词 | 行 7 | ✓ | 3/6 |
-| 7 | 对齐 inTx 回调 | 行 8 | ✓ | 8/9 |
-| 8 | A1 persistError 持锁 | 行 10 | ✓ | 4/9 |
-| 9 | 恢复重建零装载 | 行 16 | ✓ | 1/13 |
-| 10 | 容量模型公式 | 行 29 | ✓ | 3/6 |
-| 11 | 健康阈值单源 | 行 30 | ✓ | 1/41 |
+文件:行 : apps/api/src/modules/collab/lifecycle-obligation.sweeper.ts:176（executeExecFinalize
+         `return cur?.state === 'ACTIVE'`）、:201-204（executeFeedTombstone 的 ACTIVE 早退）、
+         :238-241（executeNodeDeletedCleanup 的 ACTIVE 早退）——三条判定
+突变     : 三条**同时**去掉（各替换为 `return false` / `void cur`）：
+           a) :176 → `return false;`
+           b) :201 块 → `void cur;`（不再早退，照写墓碑）
+           c) :238 块 → `void cur;`（不再早退，照打 orphaned）
+命令     : npx vitest run -c vitest.int.config.ts src/modules/collab/lifecycle-obligation-revived.int.spec.ts   （cwd=apps/api）
+失败输出 :
+  × Y6 T13-A：删除义务认当前行 + A4 代际墓碑（真 PG——用例 39/43） > 用例 39：ACTIVE 三义务 DONE 零副作用；同 tick drain 收口 PID_B（A3 不饿死）
+    → expected [ { …(8) } ] to have a length of +0 but got 1        （② 墓碑零条失守：甲被写了 node.deleted）
+  × … > 反档：当前行 DELETED → 墓碑落库/投影 orphaned/退款新增（原逻辑）
+    → expected 1 to be greater than 1                              （④ 退款新增失守：collect 被跳过）
+  Test Files 1 failed (1) / Tests 2 failed | 4 passed (6)
+三条判定**逐条独立**再验（证明各判据都被断言锚住，而非整体跳过的假红）：
+  a) 只改 :176（EXEC_FINALIZE）→ 用例 39 + 反档两例红；
+     用例 39 断言行 `expected 1 to be +0 // Object.is equality`（④ 退款新增失守=collect 被跳过）
+  b) 只改 :201（FEED_TOMBSTONE）→ 用例 39 单例红：`expected [ { …(8) } ] to have a length of +0 but got 1`
+  c) 只改 :238（NODE_DELETED）→ 用例 39 单例红：`expected 'orphaned' to be 'pending' // Object.is equality`
+还原     : git checkout -- …lifecycle-obligation.sweeper.ts 逐次还原；每轮后 `git status` 该文件消失（✓）；
+           末轮后重跑三 spec = 3 files / 43 tests passed（基线复原）。
+结论     : 红确认（三判定同改 2 例；逐条单独改各 1-2 例——三条均被用例 39 实弹锚住）
 
-11/11 门族全部实弹变红，无「改后仍绿」的门族（§4 的单点突变绿档是断言面归属的正确性副产品，已披露）。
+════════════════════════════════════════════════════════════════════════════
+§13 恢复控制器鉴权（spec §6 数据行 18 = design.md:1268 · 用例 36）
+════════════════════════════════════════════════════════════════════════════
+文件:行 : apps/api/src/modules/collab/collab-restore.controller.ts:73/111/128/147/160（五端点各自的
+         `if (role !== 'PROJECT_OWNER' && user?.role !== 'ADMIN') throw new ForbiddenException(…)`）
+突变     : 五处**全部**替换为 `void role; void user;`（=鉴权恒放行，等价于「挂了一个不挡人的 guard」）
+命令     : npx vitest run -c vitest.int.config.ts src/modules/collab/collab-restore.controller.int.spec.ts   （cwd=apps/api）
+失败输出 :
+  × Y6 T12 恢复控制器五端点（真 PG——用例 23/36/46 + T6 字符串校验归属） > ② 非 OWNER 编辑者（team MEMBER=PROJECT_EDITOR）→ 五端点全 403
+    → expected error to be instance of ForbiddenException
+  Test Files 1 failed (1) / Tests 1 failed | 22 passed (23)
+还原     : git checkout -- …collab-restore.controller.ts → git status 该文件消失（✓）
+结论     : 红确认（用例 36 的 403 档：非 OWNER 编辑者五端点全 403 失守）
+
+════════════════════════════════════════════════════════════════════════════
+§14 幂等载荷对账（spec §6 数据行 19 = design.md:1269 · 用例 37）
+════════════════════════════════════════════════════════════════════════════
+文件:行 : apps/api/src/modules/collab/collab-maintenance.service.ts:273-283（reconcileIdempotency 的 `const same = …`）
+突变     : 载荷比对整段（kind + 四坐标三元组）替换为 `const same = true;`（projectId 已在其上一句单独判过
+           ⇒ 等价于「只比项目」）
+命令     : npx vitest run -c vitest.int.config.ts src/modules/collab/collab-maintenance-restore-request.int.spec.ts   （cwd=apps/api）
+失败输出 :
+  × Y6 T6 恢复请求面：六项校验抛错回滚 + 幂等四项 + 六列写入（真 PG） > ⑨ 同键但 restoreGeneration 不同（快路径）→ IDEMPOTENCY_PAYLOAD_MISMATCH，不新建行
+    → expected { ok: true, …(2) } to deeply equal { ok: false, …(1) }
+  × … > ⑩ 同键同坐标但 restoreConfirmGeneration 不同（快路径）→ IDEMPOTENCY_PAYLOAD_MISMATCH，不新建行
+    → expected { ok: true, …(2) } to deeply equal { ok: false, …(1) }
+  × … > ⑪ 同键但 kind 不同（先 maintenance 后同键 restore，快路径）→ IDEMPOTENCY_PAYLOAD_MISMATCH（findUnique 先于闸检查）
+    → expected { ok: true, …(2) } to deeply equal { ok: false, …(1) }
+  × … > ⑬ kind=maintenance 行带残留 restore 坐标（T2 CHECK 允许的损坏形态）→ 不得当作同载荷回放
+    → expected { ok: true, …(2) } to deeply equal { ok: false, …(1) }
+  Test Files 1 failed (1) / Tests 4 failed | 10 passed (14)
+（⑩ 正是 spec §6 行 19 所指「去掉 `restoreConfirmGeneration` 比对 → 37 第二档红」的实弹档；
+ 全段 `same=true` 覆盖了它，同时连带 ⑨⑪⑬ 三档——四档同源锚。）
+还原     : git checkout -- …collab-maintenance.service.ts → git status 该文件消失（✓）
+结论     : 红确认（4 例：四坐标差 ⑨ / confirm 差 ⑩ / kind 差 ⑪ / 残留坐标损坏行 ⑬）
+
+════════════════════════════════════════════════════════════════════════════
+§15 汇总
+════════════════════════════════════════════════════════════════════════════
+| # | 门族 | 节 | spec §6 数据行 | 红确认 | 失败例数 |
+|---|---|---|---|---|---|
+| 1 | 门限纯函数值域 | §1 | 行 1 | ✓ | 3/4 |
+| 2 | 门限失败不折 | §2 | 行 2 | ✓ | 1/9 |
+| 3 | worker 首 tick 不风暴 ★额外 | §3 | 行 3 | ✓ | 2/9 |
+| 4 | K/N 保留 ★额外 | §4 | 行 4 | ✓（两处同改；单改锁候选仍绿——见 §4 披露） | 1/9 |
+| 5 | keyset 公平性 | §5 | 行 6 | ✓ | 1/9 |
+| 6 | 维护关闸 DELETE 谓词 | §6 | 行 7 | ✓ | 3/6 |
+| 7 | 对齐 inTx 回调 | §7 | 行 8 | ✓ | 8/9 |
+| 8 | A1 `persistError` 持锁（兼证「损坏态 FAILED 落库」） | §8 | 行 10 + 行 17 | ✓（两行 spec 的变红证据列指向同一处回退；§8 输出中 ③ 档 `expected 'SWITCHING' to be 'FAILED'` 即行 17 的 41② 实弹锚） | 4/9 |
+| 9 | 恢复重建零装载 | §9 | 行 16 | ✓ | 1/13 |
+| 10 | 容量模型公式 ★额外 | §10 | 行 27 | ✓ | 3/6 |
+| 11 | 健康阈值单源 ★额外 | §11 | 行 28 | ✓ | 1/41 |
+| 12 | 义务清扫三判定 | §12 | 行 9 | ✓（三判定同改 2 例；逐条单独改各 1-2 例——见 §12） | 2/6 |
+| 13 | 恢复控制器鉴权 | §13 | 行 18 | ✓ | 1/23 |
+| 14 | 幂等载荷对账（四档） | §14 | 行 19 | ✓（`same=true` 覆盖 `restoreConfirmGeneration` 差 ⑩ 档） | 4/14 |
+
+**brief 点名 10 族已全覆盖**：门限值域（§1）、失败不折（§2）、keyset（§5）、维护关闸（§6）、
+对齐 `inTx` 回调（§7）、义务清扫三判定（§12）、恢复零装载（§9）、损坏态落库（§8）、
+控制器鉴权（§13）、幂等四项（§14）。
+**额外 4 族**（brief 未点名、本文件补充）：worker 首 tick 不风暴（§3）、K/N 保留（§4）、
+容量模型公式（§10）、健康阈值单源（§11）。
+合计 **14 族 / 14 节**，全部实弹变红，无「改后仍绿」被隐去的门族（§4 的单点突变绿档是断言面
+归属的正确性副产品，已显式披露）。
+
+关于 §8 与 spec 行 10/行 17 的关系（避免误读为漏门）：行 10「A1 `persistError` 持锁」与行 17
+「损坏态 FAILED 落库」的「故意变红证据」列写的是**同一处突变**（回退 `persistError` 的持锁写），
+区别只在断言面（行 10 看 22①/41②，行 17 专看 41②「库行停在 SWITCHING」）。故 §8 一次突变同时
+覆盖两行门族——本表按「独立门族」列 14 行；若按 spec 数据行口径计数则为 15 行（14 个独立突变族
++ 行 17 与行 10 同源）。
+
 全部突变文件已还原：`git status --short` 仅余本任务自有变更
-（.github/workflows/ci.yml、docs/…y6…design.md、scripts/check-int-coverage.mjs、scripts/verify-manifest.mjs）。
-未覆盖的 spec §6 门族（剩余 19 行）：本文件按任务令「至少十一个代表门（每族一代表）」执行；
-其余门族的红测锚已由 T1-T20 各自的 gate-evidence 报告与先红后绿提交历史承载（各任务报告内）。
+（.github/workflows/ci.yml、docs/…y6…design.md、scripts/check-int-coverage.mjs、
+scripts/verify-manifest.mjs、gate-evidence/y6-gates-red.txt 本身——后者在本次评审修订时已入库，
+生成期首版曾以 `?? gate-evidence/y6-gates-red.txt` 出现，属本文件自身）。
+未覆盖的 spec §6 其余门族：不声称覆盖；本文件按 brief 点名的 10 族 + 4 族额外代表执行。
