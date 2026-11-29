@@ -1,6 +1,6 @@
 # Y6 快照与恢复能力（世代化维护）设计文档 v8
 
-<!-- doc-status: draft | created: 2026-11-26 | 唯一有效规则=§0（含 §0.4）；§1 起为展开与依据，冲突处以 §0 为准。v8 = v7 正文 + §0.4 第六轮对齐。开工勘误已写回 §0.4-3（三路同一对账函数）、§3.3.2（Y.Doc destroy）、§4 用例 35⑤/37/45/46、§8、§9-21。不重开六件范围。待用户签收后冻结。 -->
+<!-- doc-status: confirmed | created: 2026-11-26 | confirmed: 2026-11-29 批末签收（用户签收通过、A–L 十二条裁定全维持；推送 `bfb9c8d9..ac1d3e48` 47 笔 + 4 笔 CI 修复，终态 CI run 162 五个必过 job 全绿）；唯一有效规则=§0（含 §0.4），§1 起为展开与依据，冲突处以 §0 为准；v8 = v7 正文 + §0.4 第六轮对齐；签收段=§10（三条运维口径勘正 / 两条「关闭不维持」已知问题 / 三件待办 / 一条工艺遗留） -->
 
 
 - **日期**：2026-11-26。**基线**：master `bfb9c8d9`（Y5 三钉收尾批全闭环：CI run `45679592923` 五必过 job 全绿、`verify-chain --tier=full` 36/36、web 4359 passed、工作树干净）。
@@ -1087,7 +1087,8 @@ if (curRows[0]?.state === 'ACTIVE') {
 - **清扫器侧**：当前行 ACTIVE 时跳过 `collectExecFinalize`（不新造义务），**仍调 `drainRefundObligations`**（队列继续转）。
 - **公平抢到锁的旧删除可以先退款再被恢复盖过**：这是 v6 已接受的「扣费不随快照回滚」。判定与退款同一事务之后，不再存在「画布上节点已活着、这笔退款还按删除收口」——**该结论以「族锁两次 + 平读」形态为前提**（Ruling E 勘误：单语句与「一次族锁 + `AND isCurrent FOR UPDATE`」在 EPQ 下都会返回 0 行而误判删除；见上）。
 - **Ruling F（2026-11-28 边界登记，未在本次实现；2026-11-28 终审勘正界限）**：A3 结清走 `RefundObligation` 的 `unique(intentRowId,execSeq)` 槽并置 `SETTLED`，而 intent 保持 `RUNNING`；若节点随后**再次被删除**，`collectExecFinalize` 的 `skipDuplicates` 无法重建 PENDING 义务——该 intent 的冻结失去删除义务即时收口的通道。义务语义（「节点当前不可交付」）在第二次删除时不成立。
-  **终审勘正（2026-11-28）——界限不是「只能由 deadline reaper 兜底」**：`deadline` reaper 的批〇对「心跳活着」的行**结构性放行**（`intent-reconcile.service.ts:246-250`：`if (row.heartbeatAt >= row.deadlineAt) return;`），所以一条**持续心跳且已越过 deadline** 的 RUNNING 意图**永远不会被该批收敛**。真实的释放界限有两条：①**执行完成** → 交付栅栏 → R3 `orphaned-refund`（`artifact-commit.service.ts:400-408`，投影行 `orphaned` ⇒ `rollbackDeliveryFailed` 冲销冻结）；②**心跳停摆**（`heartbeatAt < deadlineAt`）→ 批〇 deadline 收敛（5 min 轮询周期）。故**不存在「≤15 分钟必释放」的 SLO**——心跳活着的死结会把冻结带到执行完成或进程停摆为止。**处置未定**：可选 SETTLED 可再武装、或把唯一键并入 lifecycleSeq/义务代；属 spec 设计缺口，移交终审 triage，不在 T13 内改。
+  **终审勘正（2026-11-28）——界限不是「只能由 deadline reaper 兜底」**：`deadline` reaper 的批〇对「心跳活着」的行**结构性放行**（`intent-reconcile.service.ts:246-250`：`if (row.heartbeatAt >= row.deadlineAt) return;`），所以一条**持续心跳且已越过 deadline** 的 RUNNING 意图**永远不会被该批收敛**。真实的释放界限有两条：①**执行完成** → 交付栅栏 → R3 `orphaned-refund`（`artifact-commit.service.ts:400-408`，投影行 `orphaned` ⇒ `rollbackDeliveryFailed` 冲销冻结）；②**心跳停摆**（`heartbeatAt < deadlineAt`）→ 批〇 deadline 收敛（5 min 轮询周期）。故**不存在「≤15 分钟必释放」的 SLO**——心跳活着的死结会把冻结带到执行完成或进程停摆为止。
+  **用户签收裁定（2026-11-29，关闭不维持）**：**本项不留到生产。** 义务语义是「这一代删除使节点当前不可交付」；恢复或撤销把节点翻回 `ACTIVE` 时把 `unique(intentRowId, execSeq)` 烧成 `SETTLED`，同一次执行里再删除就无法再建 PENDING——**「恢复后再删」是 Y6 上线后的正常画布动作，不是边角**。当前实现在资金方向上是收紧的（活节点不会被误退款），冻结时长是放开的；开发测试没有用户资金，故不挡 2026-11-29 的推送，但**有真实冻结之前，下一份 spec 必须把唯一键扩进生命周期代（或义务代）**，让新的一次删除能插入新的 PENDING。**明确不采用**：①把 `SETTLED` 重新武装回 `PENDING`（会和 drain 抢同一行）；②`ACTIVE` 时留下 PENDING 不结清（会占住 batch 50 的队头）。
 - `GenerationIntent` 已有 `projectId`/`nodeId`（`schema.prisma:1464-1465`），无需 join。
 
 **这条规则同时覆盖画布上的撤销删除**：撤销也是新开一条 `ACTIVE` 行（`lifecycle.ts:84-89`），今天同样不会取消未消费的删除义务。加了判定后撤销删除也会让未消费的义务失效——**行为改进而非回归**：义务语义是「节点当前不可交付」，节点回来了就不该退款。
@@ -1466,3 +1467,33 @@ if (curRows[0]?.state === 'ACTIVE') {
 - **A6 的 `P2002` 捕获点**：捕获 `idempotencyKey @unique` 冲突后重读；若重读也拿不到行（极端：另一事务回滚），按 `PROJECT_NOT_FOUND` 保守拒——不重试，避免把瞬时冲突放大成循环。
 - **对齐搬进 `vacuumReplace.inTx` 的连带面**：`switchingStage` 的第四参需扩 `expectedNodes?`，`BuildRebuildPayload` 返回联合需加 `expectedNodes?`（vacuum 分支不填）。这是签名扩宽，非冻结契约变更。
 - **T20 MinIO 版本化装置的清理危害（自永续，登记）**：`scripts/minio-versioning.mjs` 的 cleanup 不在 `finally`，且 `versioningBefore` **每次运行重新读**（`:70`）、清扫判据是 `versioningBefore !== 'Enabled'`（`:110`）。故一次失败把桶留在 **Enabled** 后，**下一次成功运行**读到的 `versioningBefore` 仍是 `Enabled` ⇒ 清扫分支**永不执行** `PutBucketVersioning(Suspended)`，状态**自我永续**——对 app 实际使用的 `flowai` 桶而言即「失败一次 = 停在 Enabled 直到人工复原」。本波只登记，不改脚本行为。
+  **用户签收裁定（2026-11-29，关闭不维持）——重做完成前冻结 `--live`**：`node scripts/minio-versioning.mjs --live` **不得再对 `flowai`（`apps/api/.env` 的 `MINIO_BUCKET`）运行**。重做完成并验收前，`--live` 对应用桶一律禁止；已提交的 `gate-evidence/y6-minio-versioning.json` 是干净运行（Suspended → Enabled → 2 版本 → DeleteObjects + Suspended），保留为历史证据，不构成装置可再用。**重做清单（下一份小 spec）**：①专用探针桶（不用应用桶）；②拒绝应用桶名（显式黑名单 + 启动即校验）；③开启版本化**之前**把 `versioningBefore` 落盘；④清理放进 `finally`（任何退出路径都复原）；⑤修复路径读那份落盘值，而不是再问一遍桶（否则「读到 Enabled 就跳过复原」的自永续仍在）。
+
+---
+
+## §10 签收记录
+
+**Y6 批签收（2026-11-29）——用户签收通过，A–L 十二条裁定全部维持。**
+
+推送范围=本地 master 相对 origin/master 的整段 47 笔 `bfb9c8d9..ac1d3e48`（T1–T13 前 27 笔 + T14–T21 后 20 笔，同一条线不可拆），随后 4 笔 CI 修复，终态 HEAD=`d8efe43c`，CI run 162 五个必过 job 全绿（`test`/`collab-core`/`doc-gate`/`gitleaks`/`timezone-matrix`）。
+
+### 10.1 三条运维口径勘正（本批实测，按此进入后续运维）
+
+1. **恢复演练**=`schema` 全库 `--schema-only` + 数据走六表族、外键祖先与 `CollabOpsGate`。`pg_dump -t` 带不走 enum `MaintenanceStage`、触发器函数 `set_updated_at()`、外键祖先 `CanvasProject→Team→User`；**六表族单独恢复在生产上不成立**。
+2. **`n_dead_tup`** 用 `pg_stat_force_next_flush()`（PG16，同事务内）保持 `> 0` 断言。那是共享内存统计滞后（默认约 1s flush），**不是测试写错**；`ANALYZE` 不清零也无助。
+3. **写放大**=`yjs_compact_tombstone_bytes_sum / yjs_compact_deleted_rows_sum`（**bytes/row**，非无量纲放大率）。刻意不用 `yjs_doc_bytes_sum`（三锚求和：装载播种 + compact + shrink，装载流量会主导分子）。**split-role 下 worker 触发的 compact 不在 api 指标面 ⇒ 该值不能当全集 SLO。**
+
+### 10.2 两条「关闭不维持」的已知问题（细则见 §3.3.11 与文末残余节）
+
+1. **A3 SETTLED 槽位**：下份 spec 把 `unique(intentRowId, execSeq)` 扩进生命周期代（或义务代）。**不把 `SETTLED` 再武装回 `PENDING`**（与 drain 抢同一行），**不在 `ACTIVE` 时把 PENDING 留在 batch 50 队头**。有真实冻结之前必须解决。
+2. **MinIO `--live`**：重做完成前**不得再打 `flowai`**。重做=`专用探针桶 / 拒绝应用桶名 / 开启版本化之前把 versioningBefore 落盘 / 清理放进 finally / 修复路径读落盘而不是再问一遍桶`。
+
+### 10.3 本批不动、留给后续的三件
+
+1. **`check-int-coverage` 的 `MIN_TOTAL`**：235→276（本批 +41 例）可过本次门禁，但相对实测 1004 盖不住成片丢测试。**下一笔杂务抬到约 900（留一成余量），不要抬到 1004。**
+2. **模块级控制器注册缺门禁锚**：`collab.module.ts` 的 `controllers` 清单无任何门禁断言；decorator 层摘除仍能变红（T21 门禁证据行 20 实证）。另案补锚。
+3. **`collab-env-single-source` 数字后缀缺口**：正则 `COLLAB_[A-Z_]+` 现无带数字键，`COLLAB_Y6_*` 会被截成 `COLLAB_Y` 然后变红（无害）。**真正缺口=带数字后缀且字母前缀恰等于已注册键**（例 `COLLAB_MAX_DOC_BYTES_2` 会被当成 `COLLAB_MAX_DOC_BYTES`）→ **第一个这类键出现的那个 commit 里把字符类改掉**。
+
+### 10.4 一条工艺遗留（下次碰到该文件时补）
+
+`collab-pg-backup-restore.int.spec.ts` 的 `pgRestoreTolerant` 谓词（跨版本 GUC 单类放行）目前只有本地三档实证，未入仓测试；且函数头注释提到 `errors ignored on restore` 而代码无该判断（**以代码为准**）。下次碰到该文件时，把「真错误抛 / 单类 GUC 放行 / 混合抛」收成同目录纯函数测试。
