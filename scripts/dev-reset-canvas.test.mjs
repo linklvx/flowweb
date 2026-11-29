@@ -26,8 +26,8 @@ test('安全门①：NODE_ENV=production 拒执行（环境白名单——先于
 
 test('安全门②：非白名单 host（生产 DB 形态）拒执行——v11.1⑤ red 判据', () => {
   runExpectFail(
-    { DATABASE_URL: 'postgresql://flowweb:secret@101.42.94.107:5432/flowweb' },
-    /非本地库拒绝执行.*host=101\.42\.94\.107/,
+    { DATABASE_URL: 'postgresql://flowweb:secret@db.example.com:5432/flowweb' },
+    /非本地库拒绝执行.*host=db\.example\.com/,
   );
   runExpectFail(
     { DATABASE_URL: 'postgresql://u:p@prod-db.internal:5432/flowweb' },
@@ -48,7 +48,7 @@ test('安全门③④：默认 dry-run（--apply 缺席才执行）+ 路径限�
   // host 白名单谓词（安全门②判定核）
   assert.equal(isLocalDbHost('postgresql://u:p@localhost:5432/db'), true);
   assert.equal(isLocalDbHost('postgresql://u:p@127.0.0.1:5432/db'), true);
-  assert.equal(isLocalDbHost('postgresql://u:p@101.42.94.107:5432/db'), false);
+  assert.equal(isLocalDbHost('postgresql://u:p@db.example.com:5432/db'), false);
   assert.equal(isLocalDbHost('not-a-url'), false);   // 非法 URL=fail-closed 拒
   // ③ dry-run 默认：--apply 才进执行面（main 消费 APPLY 门——静态面由安全门①②子进程红测承载拒执行序）
 });

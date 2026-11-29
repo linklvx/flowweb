@@ -15,7 +15,7 @@
 
 cd "$(dirname "$0")"   # 相对路径基准固定（Y0a-4 T5）——后续 git rev-parse/tar/scp 一律仓根相对
 
-SERVER="ubuntu@101.42.94.107"
+SERVER="ubuntu@43.142.181.215"
 KEY="$HOME/.ssh/flowweb_server"
 REMOTE_DIR="/home/ubuntu/flowweb"
 MODE="${1:-full}"

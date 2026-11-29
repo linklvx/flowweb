@@ -297,9 +297,9 @@
   },
   {
    "file": "docs/superpowers/full-stack-backup.md",
-   "line": 131,
+   "line": 133,
    "symbol": "backups/vX.X/db/flowweb_plain.sql",
-   "reason": "手动全栈快照恢复步骤的模板性路径（vX.X=版本占位符，backups/ 产物在快照仪式执行时才生成——非仓内代码文件引用；T38 首次入检；卡② K3 §5 拆两段行移位 129→131 同步）",
+   "reason": "手动全栈快照恢复步骤的模板性路径（vX.X=版本占位符，backups/ 产物在快照仪式执行时才生成——非仓内代码文件引用；T38 首次入检；卡② K3 §5 拆两段行移位 129→131 同步；2026-11-30 换机注记插入 +2 行 131→133 同步）",
    "expires_at": "2027-01-14"
   },
   {
@@ -668,9 +668,9 @@
   },
   {
    "file": "docs/superpowers/full-stack-backup.md",
-   "line": 39,
+   "line": 41,
    "symbol": "apps/web/src/collab/local-cache-key.ts",
-   "reason": "Y5 T14 旧 per-tab 快照层整层退役（spec §0.1.1 撤旧层非迁移）——本行是恢复安全载体设计的历史记录，所引模块已删",
+   "reason": "Y5 T14 旧 per-tab 快照层整层退役（spec §0.1.1 撤旧层非迁移）——本行是恢复安全载体设计的历史记录，所引模块已删；2026-11-30 换机注记插入 +2 行 39→41 同步",
    "expires_at": "2027-02-20"
   },
   {

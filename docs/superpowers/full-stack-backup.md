@@ -1,7 +1,9 @@
 <!-- doc-status: active | verified_at: 2026-10-16 -->
 # 备份与恢复单一权威（Full-Stack Backup）
 
-> **单一权威声明（Y0c T38/Z16 起）**：本文档=全仓备份/恢复唯一入口。三轨（部署面 deploy.sh pre-migrate／日常面 daily pg_dump crontab／大版本面手动全栈快照）合一于此；runbook（collab-ops-runbook.md §13）只留指针不复刻内容，避免双源。服务器=Ubuntu 24.04（101.42.94.107），PostgreSQL 16.14，备份目录 `~/backups/`。
+> **单一权威声明（Y0c T38/Z16 起）**：本文档=全仓备份/恢复唯一入口。三轨（部署面 deploy.sh pre-migrate／日常面 daily pg_dump crontab／大版本面手动全栈快照）合一于此；runbook（collab-ops-runbook.md §13）只留指针不复刻内容，避免双源。服务器=Ubuntu 24.04（43.142.181.215），PostgreSQL 16.14，备份目录 `~/backups/`。
+
+> **⚠ 换机注记（2026-11-30）**：IP 已由 `101.42.94.107` 换为 `43.142.181.215`。本文「现状」段落（三轨在役状态、§5 PITR=未启用、crontab 在位）描述的仍是**旧机终态**；新机重装后三轨须重新落地并按 §1/§5.2 重取证据，重取前按「未启用/未在位」处置。
 
 ## 1 现状三轨
 
@@ -42,7 +44,7 @@
 ### 3.4 恢复命令
 
 ```bash
-# 服务器（ubuntu@101.42.94.107）：daily/pre-migrate dump 恢复（整库，-c 先清后建）
+# 服务器（ubuntu@43.142.181.215）：daily/pre-migrate dump 恢复（整库，-c 先清后建）
 DSN=$(grep -m1 "^DATABASE_URL=" /home/ubuntu/flowweb/apps/api/.env | cut -d= -f2- | tr -d '"' | sed "s/?.*$//")
 pg_restore -d "$DSN" -c --if-exists ~/backups/daily-<ts>.dump
 # 恢复后：重启双进程（pm2）→ verifyActive 自动收敛（§3.1）→ 受影响 project bump generation（§3.3）

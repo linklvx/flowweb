@@ -8,6 +8,10 @@
 
 部署链每个外部前置及其 T0 实测状态——任何一条不满足，对应环节 fail-closed 拒绝。
 
+> **⚠ 换机注记（2026-11-30）**：服务器已由 `101.42.94.107` 换为 `43.142.181.215`，本文 ssh 指令已同步。
+> 但下表「T0 实测」与 §9.2/§12 等处数值均系**旧机**实测（server-profile 2026-10-08 采集），**不代表新机现状**：
+> 新机须先完成裸机引导（Node/PG16/Redis/MinIO/nginx/systemd/ecosystem/.env 全套）并按各节断言重采，采完回写对应条目。
+
 | 前置 | 判定方式 | T0 实测（server-profile） |
 |------|---------|--------------------------|
 | 服务器 Node ≥22（fetch+WebSocket 双门——deploy-guard 用 fetch；collab-smoke 的 provider 用原生 WebSocket，Node 20 无→冒烟必挂 `WebSocket is not defined`） | cutover ⓪ 内置断言（`typeof fetch==='function'` + `typeof WebSocket==='function'` 双查） | v22.23.3 ✓（Y0a-4 T12 由 20.20.2 升级——nodesource 20.x→22.x） |
@@ -41,7 +45,7 @@ cd /home/ubuntu/flowweb && pm2 startOrReload ecosystem.config.cjs --update-env &
 **迁移自证（独立 ssh，不依赖部署会话）**：
 
 ```bash
-ssh -i ~/.ssh/flowweb_server ubuntu@101.42.94.107 \
+ssh -i ~/.ssh/flowweb_server ubuntu@43.142.181.215 \
   "pm2 jlist | node -e \"const a=JSON.parse(require('fs').readFileSync(0,'utf8'));const j=a.find(x=>x.name==='flowweb-api');console.log(JSON.stringify({mode:j.exec_mode,instances:j.instances,kill_timeout:j.pm2_env.kill_timeout,max_memory_restart:j.pm2_env.max_memory_restart,old_space:j.pm2_env.node_args,status:j.pm2_env.status,restart_time:j.pm2_env.restart_time,commit:j.pm2_env.GIT_COMMIT_HASH}))\""
 ```
 
@@ -76,8 +80,8 @@ systemctl list-unit-files | grep -i pm2      # 勘察形态：pm2-ubuntu.service
 systemctl is-active pm2-ubuntu               # ★可能 inactive 而 daemon 仍活（孤儿态——见②陷阱）
 which pm2-runtime                            # 期望 /usr/bin/pm2-runtime（不同则同批改 unit ExecStart）
 # ① 上传 unit 文件（不在 deploy 上传面——手动 scp；服务器 deploy/ 可能不存在，先建）
-ssh -i ~/.ssh/flowweb_server ubuntu@101.42.94.107 'mkdir -p ~/flowweb/deploy'
-scp -i ~/.ssh/flowweb_server deploy/flowweb-pm2.service ubuntu@101.42.94.107:/home/ubuntu/flowweb/deploy/
+ssh -i ~/.ssh/flowweb_server ubuntu@43.142.181.215 'mkdir -p ~/flowweb/deploy'
+scp -i ~/.ssh/flowweb_server deploy/flowweb-pm2.service ubuntu@43.142.181.215:/home/ubuntu/flowweb/deploy/
 #    LF 校验=0（.gitattributes *.service eol=lf 钉死——CRLF 上服务器 systemd 解析值带 \r 即无效）
 # ② 停+禁旧开机机制。★孤儿 daemon 陷阱（T31 实录）：pm2-ubuntu 在 systemd 视角可能已 inactive
 #    而 God Daemon 脱离 unit 独活（本机实测 Jul 11 起）——stop 不触发 ExecStop=pm2 kill ⇒ daemon 残留。
@@ -202,7 +206,7 @@ sudo systemctl reload nginx
 **检测式**（部署后核验，判据="存在且仅一个 location /collab"）：
 
 ```bash
-ssh -i ~/.ssh/flowweb_server ubuntu@101.42.94.107 "sudo nginx -T 2>/dev/null | grep -c 'location /collab'"   # 期望 1
+ssh -i ~/.ssh/flowweb_server ubuntu@43.142.181.215 "sudo nginx -T 2>/dev/null | grep -c 'location /collab'"   # 期望 1
 curl -s -o /dev/null -w '%{http_code}\n' https://www.flow123.com/api/drain                                   # 期望 403（deny 生效）
 curl -s -o /dev/null -w '%{http_code}\n' -H 'Connection: Upgrade' -H 'Upgrade: websocket' https://www.flow123.com/collab  # 非 4xx/5xx 拒绝即通（ws 握手由后端应答）
 ```
@@ -591,10 +595,10 @@ process.exit(problems.length ? 1 : 0);
 
 **断言步骤**（触三件/部署验收必跑）：
 ```bash
-ssh -i ~/.ssh/flowweb_server ubuntu@101.42.94.107 \
+ssh -i ~/.ssh/flowweb_server ubuntu@43.142.181.215 \
   "redis-cli INFO persistence | grep -E 'aof_enabled|aof_last_write_status|loading'"
 # 期望：aof_enabled:1 / aof_last_write_status:ok / loading:0
-ssh -i ~/.ssh/flowweb_server ubuntu@101.42.94.107 \
+ssh -i ~/.ssh/flowweb_server ubuntu@43.142.181.215 \
   "redis-cli CONFIG GET appendonly; redis-cli CONFIG GET appendfsync; redis-cli CONFIG GET maxmemory; redis-cli CONFIG GET maxmemory-policy"
 # 期望：yes / everysec / 134217728 / noeviction
 ```
@@ -877,10 +881,10 @@ node scripts/reset-collab.mjs --status                             # 只读：�
    #     ⚠ squash/基线重构形态必红：新 init 名视 pending 在既有 schema 上 CREATE TABLE SQL 红——
    #     squash 形态下 6a 先行于步 ⑤（reset 的 migrate 即新树迁移；T30 复核 M-A 注记，2026-11-03 T30b 演练批）：
    #     先上传新树→reset-collab 的 migrate 阶段按新树跑→6b 省略）：
-   ssh -i ~/.ssh/flowweb_server ubuntu@101.42.94.107 "cd ~/flowweb/apps/api && npx prisma migrate deploy"
+   ssh -i ~/.ssh/flowweb_server ubuntu@43.142.181.215 "cd ~/flowweb/apps/api && npx prisma migrate deploy"
    # 6c dist.next 原子切换（cutover ④ 同形态：sha256 先验后换+dist.prev 保留一代+shared 同窗切换）：
-   ssh -i ~/.ssh/flowweb_server ubuntu@101.42.94.107 'cd ~/flowweb/apps/api && test -f dist.next/main.js && echo "<本地 sha256sum dist/main.js>  dist.next/main.js" | sha256sum -c - && rm -rf dist.prev && { [ ! -d dist ] || mv dist dist.prev; } && mv dist.next dist && test -f dist/main.js'
-   ssh -i ~/.ssh/flowweb_server ubuntu@101.42.94.107 'cd ~/flowweb/packages/shared && rm -rf dist.prev && { [ ! -d dist ] || mv dist dist.prev; } && mv dist.next dist'
+   ssh -i ~/.ssh/flowweb_server ubuntu@43.142.181.215 'cd ~/flowweb/apps/api && test -f dist.next/main.js && echo "<本地 sha256sum dist/main.js>  dist.next/main.js" | sha256sum -c - && rm -rf dist.prev && { [ ! -d dist ] || mv dist dist.prev; } && mv dist.next dist && test -f dist/main.js'
+   ssh -i ~/.ssh/flowweb_server ubuntu@43.142.181.215 'cd ~/flowweb/packages/shared && rm -rf dist.prev && { [ ! -d dist ] || mv dist dist.prev; } && mv dist.next dist'
    ```
    本地/演练=树内直跑无需上传（工作树即新树——6b 可省略〔reset-collab 已按当前树跑过〕、6c 无 dist 切换面）。MinIO 孤儿清理（scripts/cleanup-orphaned-media.ts）可在此步跑（对照步 ④ manifest）。
 7. **人工起序**（**RB1 三步序——api 先起→ready 绿→worker→pm2 save**；代码真值=main-worker.ts:47-56 先门后装配〔worker 轮询 api ready 60s 超限 exit(1)、3002 监听在门后——api 停态下 worker 永远到不了 3002，必须 api 先起〕+deploy.sh 冻结序+Z9②）+就绪检查：
