@@ -269,24 +269,25 @@ jobs:
         run: pnpm --filter @flowweb/api exec vitest run src/modules/collab/collab.library-anchors.spec.ts
       # Y6 T21（spec §3.7-A；探针 P2）：T20 恢复演练真调 pg_dump/pg_restore（collab-pg-backup-restore.int.spec
       # 的 resolvePgBinary：PG_BIN_DIR 显式优先→PATH 兜底；两者皆无=抛错即红，不 skip）。本步门禁=
-      # 「≥16 的 client 二进制可用」而非「apt 成功」也不是「恰好 16」：runner 镜像的 PG 大版本会漂，
-      # 硬编码路径曾令首跑 run 157/158 在 apt exit 100 处误红。做法=先发现 /usr/lib/postgresql/*/bin，
-      # 取 ≥16 的最高版本；一个都没有才走 P2 的 apt 兜底（含 PGDG）；仍未拿到=红。发现到的目录写进
-      # GITHUB_ENV 供后续 int 步使用（下方 int 步不再硬编码 PG_BIN_DIR）。
+      # 「16.x client 可用」：服务端是 postgres:16（服务定义），pg_restore 跨大版本恢复进 16 有兼容风险
+      # （pg17 dump 会带 16 不认识的 GUC），故**优先恰好 16**，仅当没有 16 时才退到 ≥16 的最高版本。
+      # 硬编码单一路径曾在 run 157/158 因 runner 无该目录 + apt exit 100 误红；发现到的目录写
+      # GITHUB_ENV 供 int 步使用（下方 int 步不硬编码 PG_BIN_DIR）。
       - name: pg client 16+（Y6 T20 恢复演练前置——P2 探针）
         run: |
           set -euo pipefail
           echo "runner 自带大版本: $(ls -1 /usr/lib/postgresql 2>/dev/null | tr '\n' ' ')"
           pick() {
-            local best='' d maj bestmaj=0
+            local exact='' best='' d maj bestmaj=0
             for d in /usr/lib/postgresql/*/bin; do
               [ -x "$d/pg_dump" ] && [ -x "$d/pg_restore" ] || continue
               maj=$(basename "$(dirname "$d")")
               case "$maj" in ''|*[!0-9]*) continue ;; esac
+              if [ "$maj" -eq 16 ]; then exact="$d"; fi
               [ "$maj" -ge 16 ] || continue
               if [ -z "$best" ] || [ "$maj" -gt "$bestmaj" ]; then best="$d"; bestmaj="$maj"; fi
             done
-            echo "$best"
+            echo "${exact:-$best}"
           }
           BIN=$(pick)
           if [ -z "$BIN" ]; then
@@ -318,7 +319,25 @@ jobs:
         # PG_BIN_DIR：由上方「pg client 16+」步发现后经 $GITHUB_ENV 注入（不在此硬编码——runner
         # 镜像大版本会漂，硬编码曾在 run 157/158 误红）。缺失=该步已红，本步不会跑到。
         env: { COLLAB_FAKE_AI: '' }
-        run: pnpm --filter @flowweb/api test:int:ci
+        # Y6 T21 收口：失败时把失败用例名+断言消息打成 annotation——logs API 与 artifact 下载都需
+        # admin 权限（run 159/160 实证），annotation 是唯一无需认证可读的 CI-only 失败通道。
+        run: |
+          set -o pipefail
+          if ! pnpm --filter @flowweb/api test:int:ci; then
+            node -e '
+              const fs = require("node:fs");
+              let r; try { r = JSON.parse(fs.readFileSync("apps/api/int.json", "utf8")); } catch { process.exit(0); }
+              const fails = [];
+              for (const f of r.testResults ?? []) for (const a of f.assertionResults ?? []) {
+                if (a.status !== "failed") continue;
+                const msg = (a.failureMessages ?? []).join(" ").replace(/[\r\n]+/g, " ").slice(0, 600);
+                fails.push(`${f.name.split(/[\\/]/).pop()} :: ${a.fullName} :: ${msg}`);
+              }
+              for (const line of fails.slice(0, 10)) console.log(`::error::${line}`);
+              console.log(`::error::int 失败数=${fails.length}（全量见 apps/api/int.json artifact）`);
+            '
+            exit 1
+          fi
       # Y6 T21 收口：int 失败时上传 JSON reporter 产物（含失败用例名+断言消息+栈）——此前失败只有
       # 「exit code 1」注解，日志 API 需 admin 权限不可读，CI-only 失败无法归因（run 159 实证）。
       - name: int 报告上传（失败诊断——JSON reporter 产物）
