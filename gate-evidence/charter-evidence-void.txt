@@ -1,0 +1,19 @@
+=== charter evidence-void 三档探针 + 判据负控（2026-11-29T16:28:44.689Z，HEAD=fae6a45a）===
+
+--- 档 1 红·新数据（当前仓库 CLI）---
+check-production-charter: FAIL（tier=production）——未过项: pitr(pending), pg-sync-commit(pending), minio-versioning(pending), restore-drill(pending)——任一未过不得开放生产流量（spec 偏离 35）
+exit=1
+
+--- 档 2 绿·旧数据（git show 8645cf66:scripts/production-charter.json → decideCharter）---
+verdict=pass
+
+--- 档 3 红·伪造修复（隔离副本 CLI：四项 passed、正文保留标记）---
+check-production-charter: FAIL（tier=production）——证据作废项状态非法（只允许 pending）: pitr(passed), pg-sync-commit(passed), minio-versioning(passed), restore-drill(passed)——作废证据不得挂在已过状态上
+exit=1
+
+--- 档 4 负控·同一副本删掉检查块（稳定边界：注释行 → const open 之前）---
+check-production-charter: PASS（tier=production）——production 档全 13 项过（passed/waived[有实测证据]/na）
+exit=0
+
+期望：档1 exit=1 四项 pending / 档2 pass / 档3 exit=1 证据作废项状态非法 / 档4 exit=0
+结论：四档全部符合预期
