@@ -49,7 +49,7 @@
         {
           "src": "scripts/production-charter.json",
           "line": 18,
-          "text": "\"evidence\": \"服务器窗实弹（2026-11-11 ubuntu@101.42.94.107 PG16.14——docs/superpowers/full-stack-backup.md §5.2 六步全走）：归档目录 /home"
+          "text": "\"evidence\": \"【证据作废 2026-11-29：2026-11-14 服务器重装，旧机 101.42.94.107 窗口不可复现；本项退回 pending，须下次服务器窗重取】服务器窗实弹（2026-11-11 ubuntu@1"
         },
         {
           "src": "scripts/reset-collab.mjs",
