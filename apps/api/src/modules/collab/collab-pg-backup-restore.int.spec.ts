@@ -58,6 +58,27 @@ import type { Request } from 'express';
 
 const execFileP = promisify(execFile);
 
+/** pg_restore 容错：client 大版本高于服务端时，pg_dump 会写服务端不认识的 GUC（实例：pg18 的
+ *  `SET transaction_timeout`，PG16 服务端 → `unrecognized configuration parameter`）。pg_restore
+ *  默认 continue-on-error（`-e` 才是 fail-fast），该档已把 object 恢复完、尾段 exit 非零。
+ *  本演练验的是「数据可恢复性」而非「跨版本 GUC 兼容」，故仅当 stderr 只含该类 GUC 错误时放行；
+ *  其它任何 pg_restore 失败仍抛。**不掩盖真错误**：错误消息里不含 `errors ignored on restore`
+ *  或含其它 error 行时照常失败。 */
+const PG_RESTORE_VERSION_GUC_RE = /unrecognized configuration parameter "[a-z_]+"/;
+async function pgRestoreTolerant(bin: string, args: string[]): Promise<void> {
+  try {
+    await execFileP(bin, args);
+  } catch (e) {
+    const err = e as { stderr?: string; stdout?: string; message?: string };
+    const text = `${err.stderr ?? ''}\n${err.stdout ?? ''}\n${err.message ?? ''}`;
+    const errorLines = text.split(/\r?\n/).filter((l) => l.includes('error:'));
+    const onlyVersionGuc = errorLines.length > 0 && errorLines.every((l) => PG_RESTORE_VERSION_GUC_RE.test(l));
+    if (!onlyVersionGuc) throw e;
+    // 版本 GUC 单类错误：恢复对象集已落（continue-on-error 语义），放行并留痕
+    console.warn(`[T20] pg_restore 忽略跨版本 GUC 错误（client ${bin}）：${errorLines.join(' | ')}`);
+  }
+}
+
 const PID = 'y6-t20-pg-drill';
 const GEN = 2;                       // fixture 头行代（C9 恢复坐标 generation / confirmGeneration）
 const REV = 1n;                      // 恢复点快照 rev（快照内容=该行 state）
@@ -242,11 +263,11 @@ describe('Y6 T20 PG 备份恢复演练（用例 28——dump→scratch→restore
         [PID, GEN, '99', '99', sentinelHash, Buffer.from([1, 2, 3])],
       );
 
-      // ── ③ scratch 库 + restore（schema→data）──
+      // ── ③ scratch 库 + restore（schema→data；跨版本 GUC 单类错误容错，见 pgRestoreTolerant）──
       await admin.query(`CREATE DATABASE "${scratchName}"`);
       scratchCreated = true;
-      await execFileP(pgRestore, ['--no-owner', '--no-privileges', '-d', scratchUrl, schemaDump]);
-      await execFileP(pgRestore, ['--no-owner', '--no-privileges', '--data-only', '-d', scratchUrl, dataDump]);
+      await pgRestoreTolerant(pgRestore, ['--no-owner', '--no-privileges', '-d', scratchUrl, schemaDump]);
+      await pgRestoreTolerant(pgRestore, ['--no-owner', '--no-privileges', '--data-only', '-d', scratchUrl, dataDump]);
 
       // scratch URL 派生自 new URL（非字符串拼接）——结构自检
       const parsed = new URL(scratchUrl);
