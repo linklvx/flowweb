@@ -268,26 +268,46 @@ jobs:
       - name: collab 库行为锚（Z80 四锚+A5-A14——版本 pin 语义 CI 保障）
         run: pnpm --filter @flowweb/api exec vitest run src/modules/collab/collab.library-anchors.spec.ts
       # Y6 T21（spec §3.7-A；探针 P2）：T20 恢复演练真调 pg_dump/pg_restore（collab-pg-backup-restore.int.spec
-      # 的 resolvePgBinary：PG_BIN_DIR 显式优先→PATH 兜底；两者皆无=抛错即红，不 skip）。GitHub ubuntu-latest
-      # 自带 PG 16 client（/usr/lib/postgresql/16/bin）——本步门禁=「16.x 二进制可用」而非「apt 成功」：
-      # 二进制已在则跳过 apt（P2 的 apt 只是缺失时的兜底）；装完仍无=失败。
-      - name: pg client 16（Y6 T20 恢复演练前置——P2 探针）
+      # 的 resolvePgBinary：PG_BIN_DIR 显式优先→PATH 兜底；两者皆无=抛错即红，不 skip）。本步门禁=
+      # 「≥16 的 client 二进制可用」而非「apt 成功」也不是「恰好 16」：runner 镜像的 PG 大版本会漂，
+      # 硬编码路径曾令首跑 run 157/158 在 apt exit 100 处误红。做法=先发现 /usr/lib/postgresql/*/bin，
+      # 取 ≥16 的最高版本；一个都没有才走 P2 的 apt 兜底（含 PGDG）；仍未拿到=红。发现到的目录写进
+      # GITHUB_ENV 供后续 int 步使用（下方 int 步不再硬编码 PG_BIN_DIR）。
+      - name: pg client 16+（Y6 T20 恢复演练前置——P2 探针）
         run: |
           set -euo pipefail
-          BIN=/usr/lib/postgresql/16/bin
-          ver() { "$1" --version 2>/dev/null | grep -o ' 16\.[0-9]*' || true; }
-          have_bin() { test -x "$BIN/pg_dump" && test -x "$BIN/pg_restore"; }
-          echo "runner 自带: $(ls -1 /usr/lib/postgresql 2>/dev/null | tr '\n' ' ')"
-          if have_bin && [ -n "$(ver "$BIN/pg_dump")" ]; then
-            echo "PG16 client 已就位（跳过 apt 兜底）"
-          else
-            echo "缺 PG16 client——走 P2 声明的 apt 兜底"
-            sudo apt-get update || echo "apt-get update 失败（继续尝试 install）"
-            sudo apt-get install -y postgresql-client-16
+          echo "runner 自带大版本: $(ls -1 /usr/lib/postgresql 2>/dev/null | tr '\n' ' ')"
+          pick() {
+            local best='' d maj bestmaj=0
+            for d in /usr/lib/postgresql/*/bin; do
+              [ -x "$d/pg_dump" ] && [ -x "$d/pg_restore" ] || continue
+              maj=$(basename "$(dirname "$d")")
+              case "$maj" in ''|*[!0-9]*) continue ;; esac
+              [ "$maj" -ge 16 ] || continue
+              if [ -z "$best" ] || [ "$maj" -gt "$bestmaj" ]; then best="$d"; bestmaj="$maj"; fi
+            done
+            echo "$best"
+          }
+          BIN=$(pick)
+          if [ -z "$BIN" ]; then
+            echo "无 ≥16 的 pg_dump/pg_restore——走 P2 声明的 apt 兜底"
+            sudo apt-get update || echo "apt-get update 失败（继续尝试 install，最终仍失败会红）"
+            sudo apt-get install -y postgresql-client-16 || echo "apt 安装失败（继续尝试 PGDG）"
+            BIN=$(pick)
           fi
-          have_bin || { echo "PG_BIN_DIR 路径缺二进制：$BIN"; exit 1; }
+          if [ -z "$BIN" ]; then
+            echo "官方源无 16——加 PGDG 源再试"
+            sudo install -d /usr/share/postgresql-common/pgdg
+            sudo curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+            . /etc/os-release
+            echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt ${VERSION_CODENAME}-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list
+            sudo apt-get update
+            sudo apt-get install -y postgresql-client-16
+            BIN=$(pick)
+          fi
+          [ -n "$BIN" ] || { echo "最终仍无 ≥16 的 pg_dump/pg_restore（见上方 apt 输出）"; exit 1; }
           "$BIN/pg_dump" --version && "$BIN/pg_restore" --version
-          [ -n "$(ver "$BIN/pg_dump")" ] || { echo "pg_dump 非 16.x：$("$BIN/pg_dump" --version)"; exit 1; }
+          echo "PG_BIN_DIR=$BIN" >> "$GITHUB_ENV"
       # Y0a-3（V27/X16）：专用配置串行（CollabLease 单行全局资源，fileParallelism=false）+集合断言
       # 单源化——显式清单+条数阈值退役（新增 int 文件漏登记=静默漏跑的根因由 git ls-files 集合比对消除）。
       - name: collab int（专用配置串行——CollabLease 单行全局资源；双 reporter=失败用例名在 CI 日志可读）
@@ -295,8 +315,9 @@ jobs:
         # 步级覆盖：job 级 COLLAB_FAKE_AI=1（演练子进程豁免档）不得泄入 int 池——T9 query-first
         # 用例（execseq-generation.int.spec）依赖真 HTTP mock provider，fake 档会令 callImageGen
         # 零外呼直接返回假图（api-caller.service.ts fakeAiEnabled 首行短路）=三用例必红。
-        # PG_BIN_DIR：T20 恢复演练在 ubuntu 上的 16.x 工具目录（本机同语义=D:/programfiles/PostgreSQL/16/bin）。
-        env: { COLLAB_FAKE_AI: '', PG_BIN_DIR: /usr/lib/postgresql/16/bin }
+        # PG_BIN_DIR：由上方「pg client 16+」步发现后经 $GITHUB_ENV 注入（不在此硬编码——runner
+        # 镜像大版本会漂，硬编码曾在 run 157/158 误红）。缺失=该步已红，本步不会跑到。
+        env: { COLLAB_FAKE_AI: '' }
         run: pnpm --filter @flowweb/api test:int:ci
       - name: int 完整性断言（V27——集合+零失败+零跳过+下限）
         run: node scripts/check-int-coverage.mjs
