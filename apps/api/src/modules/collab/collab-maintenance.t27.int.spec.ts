@@ -510,7 +510,9 @@ maybe('Y1c T27 维护状态机（真 PG）', () => {
     // `hydrate.updates.length` 只是装载尾（seq > 指针快照 stateSeq），指针之下有未清档行时尾长 < count
     // ⇒ 离线 CLI 假 vacuumRowsDrifted。正腿=count 查询在且无 generation 谓词（与 vacuumReplace 守卫同集）；
     // 负腿=`updateRowCount = hydrate.updates.length` 零命中（旧口径不得回归）。
-    const countMatches = cliSrc.match(/SELECT count\(\*\)::int AS n FROM "CanvasDocUpdate" WHERE "projectId" = \$1/g) ?? [];
+    // 终审修复：正则必须捕获谓词之后的余文（旧形态截到 `$1` 即止 → 追加 `AND generation` 仍绿=空转断言）。
+    // 匹配至 SQL 字符串收尾（`'`）或语句分号；`[^;']*` 覆盖 `AND …` 任意追加。
+    const countMatches = cliSrc.match(/SELECT count\(\*\)::int AS n FROM "CanvasDocUpdate"[^;']*/g) ?? [];
     expect(countMatches.length, 'CLI drift 口径=count(*) 全项目行数（EXPORTING/REBUILDING 两段各一处）').toBe(2);
     expect(countMatches[0], '无 generation 谓词（与 vacuumReplace 锁内 findMany 同一集合）').not.toContain('generation');
     expect(cliSrc, '负腿：updateRowCount 不得再由装载尾长度供给').not.toMatch(/updateRowCount\s*=\s*hydrate\.updates\.length/);

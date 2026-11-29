@@ -1,6 +1,8 @@
-# Y6 门禁「故意变红」实弹证据（Task 21 · spec §6 表 → 14 门逐族实跑）
+# Y6 门禁「故意变红」实弹证据（Task 21 · spec §6 表全 30 数据行逐行实跑）
 
-生成时间：2026-11-28（宿主本地时钟 2026-11-29 06:39–08:0x +08:00；§12-§14 为评审 round 1 追加）
+生成时间：2026-11-28（宿主本地时钟 2026-11-29 06:39–08:0x +08:00；§12-§14 为评审 round 1 追加；
+          §16-§31 为终审修复波追加——任务令勘正：**绑定面是 spec §6 的 ~30 行表，不是 brief 的 10 族**，
+          故本轮补齐行 5/11/12/13/14/15/20/21/22/23/24/25/26/29/30 的实弹证据，并把行 17 显式映射到 §8）
 宿主：Windows 10.0.26300 x64 / Git Bash / Node v24.14.1 / PostgreSQL 16.13（本机服务 127.0.0.1:5432）
 方法：每条 = ①改一处源码（exact-string replace，MUTATION-Y6-GATE-N 标记）→ ②跑对应测试命令 → ③记录失败断言行 →
 ④`git checkout -- <file>` 还原 → ⑤`git status` 确认无残留 → 下一条。
@@ -9,7 +11,8 @@
        代码提交 c6d14a5d 在盘）为「`git status` 仅余本证据文件自身（`M gate-evidence/y6-gates-red.txt`）」。
        每轮突变后均实测该文件从 `git status` 消失。
 纪律：零伪造——下列输出全部为当次实跑 stdout/stderr 的裁剪；无一门「改后仍绿」被隐去（见 §4 的一条
-     局部突变绿档披露）。int 池命令均先 `export DATABASE_URL=$(node -e "…apps/api/.env…")`（本机 shell 无该变量）。
+     局部突变绿档披露，以及 §19b 的一条「spec 字面突变不可红」findings 登记）。int 池命令均先
+     `export DATABASE_URL=$(node -e "…apps/api/.env…")`（本机 shell 无该变量）。
 基线（突变前同一组命令全绿，作为对照）：6 int 文件 46 tests passed
 （canvas-doc-snapshot-retention 9 + canvas-doc-purge-fence 6 + collab-restore-align 9 +
 collab-maintenance-persist-error 3 + collab-maintenance-restore-resume 6 + collab-maintenance-restore-payload 13）；
@@ -262,41 +265,403 @@ lifecycle-obligation-revived + collab-restore.controller + collab-maintenance-re
 结论     : 红确认（4 例：四坐标差 ⑨ / confirm 差 ⑩ / kind 差 ⑪ / 残留坐标损坏行 ⑬）
 
 ════════════════════════════════════════════════════════════════════════════
-§15 汇总
+§16 旧代收敛（三处）（spec §6 数据行 5 = design.md:1255 · 用例 11）
 ════════════════════════════════════════════════════════════════════════════
-| # | 门族 | 节 | spec §6 数据行 | 红确认 | 失败例数 |
-|---|---|---|---|---|---|
-| 1 | 门限纯函数值域 | §1 | 行 1 | ✓ | 3/4 |
-| 2 | 门限失败不折 | §2 | 行 2 | ✓ | 1/9 |
-| 3 | worker 首 tick 不风暴 ★额外 | §3 | 行 3 | ✓ | 2/9 |
-| 4 | K/N 保留 ★额外 | §4 | 行 4 | ✓（两处同改；单改锁候选仍绿——见 §4 披露） | 1/9 |
-| 5 | keyset 公平性 | §5 | 行 6 | ✓ | 1/9 |
-| 6 | 维护关闸 DELETE 谓词 | §6 | 行 7 | ✓ | 3/6 |
-| 7 | 对齐 inTx 回调 | §7 | 行 8 | ✓ | 8/9 |
-| 8 | A1 `persistError` 持锁（兼证「损坏态 FAILED 落库」） | §8 | 行 10 + 行 17 | ✓（两行 spec 的变红证据列指向同一处回退；§8 输出中 ③ 档 `expected 'SWITCHING' to be 'FAILED'` 即行 17 的 41② 实弹锚） | 4/9 |
-| 9 | 恢复重建零装载 | §9 | 行 16 | ✓ | 1/13 |
-| 10 | 容量模型公式 ★额外 | §10 | 行 27 | ✓ | 3/6 |
-| 11 | 健康阈值单源 ★额外 | §11 | 行 28 | ✓ | 1/41 |
-| 12 | 义务清扫三判定 | §12 | 行 9 | ✓（三判定同改 2 例；逐条单独改各 1-2 例——见 §12） | 2/6 |
-| 13 | 恢复控制器鉴权 | §13 | 行 18 | ✓ | 1/23 |
-| 14 | 幂等载荷对账（四档） | §14 | 行 19 | ✓（`same=true` 覆盖 `restoreConfirmGeneration` 差 ⑩ 档） | 4/14 |
+（终审修复波追加。spec 声明「去掉任一 → 11 红」——三处路径逐条实弹验证。）
 
-**brief 点名 10 族已全覆盖**：门限值域（§1）、失败不折（§2）、keyset（§5）、维护关闸（§6）、
-对齐 `inTx` 回调（§7）、义务清扫三判定（§12）、恢复零装载（§9）、损坏态落库（§8）、
-控制器鉴权（§13）、幂等四项（§14）。
-**额外 4 族**（brief 未点名、本文件补充）：worker 首 tick 不风暴（§3）、K/N 保留（§4）、
-容量模型公式（§10）、健康阈值单源（§11）。
-合计 **14 族 / 14 节**，全部实弹变红，无「改后仍绿」被隐去的门族（§4 的单点突变绿档是断言面
-归属的正确性副产品，已显式披露）。
+── 16a) postSwitchActions 的 prune（缺口 A 修复 1）──
+文件:行 : apps/api/src/modules/collab/collab-maintenance.service.ts:738-740
+突变     : `void this.repo.pruneSnapshots(pid, targetGeneration, 0n).catch(...)` 整段替换为注释（换代后不触发收敛）
+命令     : npx vitest run -c vitest.int.config.ts src/modules/collab/canvas-doc-snapshot-retention.int.spec.ts   （cwd=apps/api）
+失败输出 :
+  × Y6 T15 快照保留 K/N + 旧代收敛 + restore 目标行排除（真 PG） > ⑥ I-3 端到端：service.run() 换代 ⇒ vacuumReplace 先于 pruneSnapshots，且零写入项目旧代按 N 收敛（库行断言）
+    → 换代提交后 prune 真跑（fire-and-forget——轮询到落定）: expected "pruneSnapshots" to be called at least once
+  Test Files 1 failed (1) / Tests 1 failed | 8 passed (9)
+还原     : git checkout -- …collab-maintenance.service.ts → git status 无该文件（✓）
+结论     : 红确认（用例 11 端到端档失守）
 
-关于 §8 与 spec 行 10/行 17 的关系（避免误读为漏门）：行 10「A1 `persistError` 持锁」与行 17
-「损坏态 FAILED 落库」的「故意变红证据」列写的是**同一处突变**（回退 `persistError` 的持锁写），
-区别只在断言面（行 10 看 22①/41②，行 17 专看 41②「库行停在 SWITCHING」）。故 §8 一次突变同时
-覆盖两行门族——本表按「独立门族」列 14 行；若按 spec 数据行口径计数则为 15 行（14 个独立突变族
-+ 行 17 与行 10 同源）。
+── 16b) poller 旧代扫描的 pruneSnapshots（缺口 A 修复 2）──
+文件:行 : apps/api/src/modules/collab/collab-compact.poller.ts:199
+突变     : `await this.repo.pruneSnapshots(row.projectId, row.generation, BigInt(row.currentSnapshotRev));` 整行替换为注释
+命令     : npx vitest run -c vitest.int.config.ts src/modules/collab/collab-compact-gate-wiring.int.spec.ts   （cwd=apps/api）
+失败输出 :
+  × … > ①维护关闸（用例 32①-④ 真 SQL）：…；清闸后旧代收敛
+    → expected [ 1n, 2n ] to deeply equal [ 2n ]
+  Test Files 1 failed (1) / Tests 1 failed | 1 passed (2)
+还原     : git checkout -- …collab-compact.poller.ts → git status 无该文件（✓）
+结论     : 红确认（零写入项目旧代不再收敛——无新写入时缺口 A 复现）
 
-全部突变文件已还原：`git status --short` 仅余本任务自有变更
-（.github/workflows/ci.yml、docs/…y6…design.md、scripts/check-int-coverage.mjs、
-scripts/verify-manifest.mjs、gate-evidence/y6-gates-red.txt 本身——后者在本次评审修订时已入库，
-生成期首版曾以 `?? gate-evidence/y6-gates-red.txt` 出现，属本文件自身）。
-未覆盖的 spec §6 其余门族：不声称覆盖；本文件按 brief 点名的 10 族 + 4 族额外代表执行。
+── 16c) resumePurges 的 pruneSnapshots（缺口 A 修复 3 的消费面）──
+文件:行 : apps/api/src/modules/collab/canvas-doc-update.repository.ts:1413
+突变     : `await this.pruneSnapshots(p.projectId, p.generation, p.currentSnapshotRev);` 整行替换为注释
+命令     : npx vitest run -c vitest.int.config.ts src/modules/collab/collab-replay-canary.c22a.int.spec.ts   （cwd=apps/api）
+失败输出 :
+  × C2-2a canary 捕获面（真 PG——红④⑤+捕获协议+poller） > 红⑤-a pin 存活谓词挡住 prune/purge 删除区间：pinned 快照行+增量 (stateSeq,pgSeqAt] 幸存→readAt 仍可读；过期后 resumePurges 收敛
+    → expected 1 to be +0 // Object.is equality
+  Test Files 1 failed (1) / Tests 1 failed | 11 passed (12)
+还原     : git checkout -- …canvas-doc-update.repository.ts → git status 无该文件（✓）
+结论     : 红确认（三处路径逐条独立可红——spec「去掉任一 → 11 红」的断言面归属成立）
+
+════════════════════════════════════════════════════════════════════════════
+§17 A2 提交前失败 ABORTED（spec §6 数据行 11 = design.md:1261 · 用例 42）
+════════════════════════════════════════════════════════════════════════════
+文件:行 : apps/api/src/modules/collab/collab-maintenance.service.ts:695（vacuumReplace .catch 的 `switch-tx-rolled-back` 收口）
+突变     : `return { aborted: 'switch-tx-rolled-back' as const, cause: (err as Error).message };` → `throw err;`
+           （=去掉收口，异常穿出 switchingStage 落到 run() 外层 catch 的 FAILED 档——spec 声明的红形态）
+命令     : npx vitest run -c vitest.int.config.ts src/modules/collab/collab-maintenance-precommit-abort.int.spec.ts   （cwd=apps/api）
+失败输出 :
+  × Y6 T8 A2：提交点前失败落 ABORTED 并解冻（真 PG——用例 42） > ① switchingStage：vacuumReplace 抛非 drift 错误 → {result:'aborted', detail:'switch-tx-rolled-back'}、frozen 已清、代数/行集/快照不变、闸已清
+    → expected { result: 'failed', …(2) } to deeply equal { result: 'aborted', …(2) }
+      Object { -"detail": "switch-tx-rolled-back", -"result": "aborted", -"stage": "ABORTED",
+               +"error": "boom", +"result": "failed", +"stage": "FAILED" }
+  Test Files 1 failed (1) / Tests 1 failed | 4 passed (5)
+还原     : git checkout -- …collab-maintenance.service.ts → git status 无该文件（✓）
+结论     : 红确认（FAILED + frozen 未清的 spec 预言形态精确复现）
+
+════════════════════════════════════════════════════════════════════════════
+§18 A3 资金事务内判定（spec §6 数据行 12 = design.md:1262 · 用例 44）
+════════════════════════════════════════════════════════════════════════════
+文件:行 : apps/api/src/modules/team/team-credit.service.ts:450-466（lockBalance 之后的生命周期当前行判定）
+突变     : 判定挪回清扫器侧（事务外预判）：`drainRefundObligation` 资金事务**之前**插入
+           `this.prisma.$queryRaw(SELECT state … AND "isCurrent")` 的 ACTIVE 早退，并整段删除
+           资金事务内（`lockBalance` 之后）的 `curRows` 判定块——等价于 v6 的事务外预判形态
+命令     : npx vitest run -c vitest.int.config.ts src/modules/team/team-credit-refund-revived.int.spec.ts   （cwd=apps/api）
+失败输出 :
+  × Y6 T13-B：A3 退款判定进资金事务（lockBalance 之后的 NodeLifecycle 当前行）——真 PG > 用例 44（A3 实弹）：资金事务 lockBalance 之后窗口内节点翻回 ACTIVE——该笔义务 SETTLED 零资金动作；同批乙照常 collected
+    → expected 'FAILED' to be 'RUNNING' // Object.is equality
+      （甲 intent 被打 FAILED = 窗口内翻转未被看见、按「已删除」退款——A3 病灶精确复现）
+  Test Files 1 failed (1) / Tests 1 failed | 1 passed (2)
+还原     : git checkout -- …team-credit.service.ts → git status 无该文件（✓）
+结论     : 红确认
+
+════════════════════════════════════════════════════════════════════════════
+§19 A4 墓碑代际去重（spec §6 数据行 13 = design.md:1263 · 用例 43）
+════════════════════════════════════════════════════════════════════════════
+── 19a) 去掉代际谓词 → 43① 红 ──
+文件:行 : apps/api/src/modules/collab/lifecycle-obligation.sweeper.ts:211（去重 SQL 的 `AND generation = ${generation}::int`）
+突变     : 该行删除（去重退化为 projectId+kind+nodeId——旧代墓碑吞掉新代）
+命令     : npx vitest run -c vitest.int.config.ts src/modules/collab/lifecycle-obligation-revived.int.spec.ts   （cwd=apps/api）
+失败输出 :
+  × Y6 T13-A：删除义务认当前行 + A4 代际墓碑（真 PG——用例 39/43） > 用例 43①：generation=2 新代再删甲——旧代（generation=1）墓碑不吞新代，新代墓碑落库
+    → expected [ { …(8) } ] to have a length of 2 but got 1
+  × … > 用例 43②：同代重复删除去重命中——事件仍 2 条，新义务 DONE
+    → expected [ { …(8) } ] to have a length of 2 but got 1
+  Test Files 1 failed (1) / Tests 2 failed | 4 passed (6)
+还原     : git checkout -- …lifecycle-obligation.sweeper.ts → git status 无该文件（✓）
+结论     : 红确认（43① 直锚；43② 连带=同代去重被旧代事件误命中）
+
+── 19b) 改回 `appendEvent` → 43③ 红？【实测未红——如实披露】──
+文件:行 : apps/api/src/modules/collab/lifecycle-obligation.sweeper.ts:220（`await append('node.deleted', …)`）
+突变（两种形态分别测）：
+  (i) 窄形态：把 `await append(...)` 换成 `await this.feed.appendEvent(pid, 'node.deleted', …)`（仍包在
+      `appendEventTransaction` 的 body 里）；
+  (ii) 全回退：整个 `executeFeedTombstone` 回退到 pre-Y6 形态（自带 `$queryRaw` 去重 + `feed.appendEvent` +
+      `notifyProject`，无 `appendEventTransaction`、无 `lockProject`、无代际谓词）。
+命令     : npx vitest run -c vitest.int.config.ts src/modules/collab/lifecycle-obligation-revived.int.spec.ts   （cwd=apps/api）
+实测输出 :
+  (i) Tests 6 passed (6)                    ← **43③ 仍绿**
+  (ii) Tests 3 failed | 3 passed (6)        ← 43③ 仍绿；红的是 39 + 43① + 43②
+       × 用例 39 … → expected [ { …(8) } ] to have a length of +0 but got 1
+       × 用例 43① … → expected [ { …(8) } ] to have a length of 2 but got 1
+       × 用例 43② … → expected [ { …(8) } ] to have a length of 2 but got 1
+还原     : git checkout -- …lifecycle-obligation.sweeper.ts → git status 无该文件（✓）
+**分析（门禁不可红=findings，不掩饰、不弱化突变）**：
+  43③ 的注入点是 `vi.spyOn(feed, 'appendEventInTx').mockRejectedValueOnce(...)`。`appendEvent()` 的实现
+  （`runtime-feed.service.ts:157` 恒 `$transaction(tx => this.appendEventInTx(tx, …))`）**必然复访同一个被 spy
+  的 `appendEventInTx`**——故 (i) 形态下 mock 的 rejected 仍抛出、外层判定事务仍回滚、义务仍不 DONE，
+  断言全部保持绿。这是**断言面与突变面的耦合同源**（appendEvent 是 appendEventInTx 的薄包装，15 行—
+  `:152-160`），不是门禁缺口。
+  (ii) 全回退能红，但红的是其他断言档（39/43①/43②=义务认当前行 + 代际谓词），**不是 43③ 的「同一事务
+  回滚」本体**——被回退的 `appendEvent` 自开第二事务，:43③ 的内层 spy 抛错只回滚那个内层事务，
+  外层判定事务（已被 (ii) 删除）本就不存在，故「义务不被记 DONE」这档在 (ii) 下由「41/39 档」间接覆盖。
+  更强的诊断突变（证实 43③ **非空转**）：把事件写改成 `feed.appendEvent(...).catch(() => undefined)` 并
+  `void append`（=事件写脱离判定事务且吞错）→ 43③ 立刻红：
+    × 用例 43③：appendEventInTx 抛错 → 义务 PENDING attempts+1、丙零事件（事务回滚）
+      → expected 'DONE' to be 'PENDING' // Object.is equality
+    Test Files 1 failed (1) / Tests 1 failed | 5 passed (6)
+  该诊断突变已还原（git checkout 后 git status 无该文件）。
+**结论**：43① 红确认（19a）；43③ 的**spec 字面突变**（改回 appendEvent）在现有注入点下**不可红**——原因是
+appendEvent 与 appendEventInTx 同源包装；43③ 本身**被更强突变证实非空转**（吞错/脱事务形态红）。
+此条按任务令如实登记，未弱化、未改测试。
+
+════════════════════════════════════════════════════════════════════════════
+§20 A5 快照 `FOR SHARE`（spec §6 数据行 14 = design.md:1264 · 用例 45）
+════════════════════════════════════════════════════════════════════════════
+文件:行 : apps/api/src/modules/collab/canvas-doc-update.repository.ts:580（`readSnapshotRowForShare` 的点读 SQL）
+突变     : `FOR SHARE` 整行删除（点读退化为普通 SELECT）
+命令     : npx vitest run -c vitest.int.config.ts src/modules/collab/collab-maintenance-restore-forshare.int.spec.ts   （cwd=apps/api）
+失败输出 :
+  × Y6 T7 A5 FOR SHARE + A6 P2002 兜底（用例 45，真 PG 跨连接） > ①A A5 服务面：旁路持目标快照行 FOR UPDATE ⇒ service.request() 在校验 #3 点读处阻塞，放锁后成功
+    → 请求事务应在目标快照行的 FOR SHARE 上等旁路的 FOR UPDATE（plain 读不等待=本档 RED）: expected false to be true
+  × … > ① 请求先提交：pruneSnapshots 在目标行 FOR SHARE 上阻塞；请求提交后目标行仍在、非目标候选行照常收敛
+    → 请求事务必须已 FOR SHARE 持锁（probe NOWAIT 失败）: expected false to be true
+  × … > ② 剪枝先提交 … → Hook timed out in 10000ms.（后续档连带：前置档未释放的锁等待）
+  Test Files 1 failed (1) / Tests 6 failed | 1 passed (7)
+还原     : git checkout -- …canvas-doc-update.repository.ts → git status 无该文件（✓）
+结论     : 红确认（45① 直锚；⑧ 例连带=前置等待档超时）
+
+════════════════════════════════════════════════════════════════════════════
+§21 A6 所有者 resume（spec §6 数据行 15 = design.md:1265 · 用例 46）
+════════════════════════════════════════════════════════════════════════════
+── 21a) 路由不注册 → 46① 红 ──
+文件:行 : apps/api/src/modules/collab/collab-restore.controller.ts:64（`@Post('restore')` 装饰器）
+突变     : 装饰器行删除、handler 改名（`restore` → `restoreEntryUnregistered`）——路由不存在（真·不注册）
+命令     : npx vitest run -c vitest.int.config.ts src/modules/collab/collab-restore.controller.int.spec.ts   （cwd=apps/api）
+失败输出 :
+  × Y6 T12 控制器形态静态锚（spec §3.3.9） > 五个路由面齐 + 类级不挂 admin guard（不 import/不 @UseGuards）
+    → expected '// apps/api/src/modules/collab/collab…' to contain '@Post(\'restore\')'
+  × … > ② 未设 COLLAB_ADMIN_TOKEN：个人创建者五端点全通（POST 用非法坐标=400 证明过了鉴权门）  → ctl.restore is not a function
+  × … > ② 团队 OWNER 五端点全通                                                → ctl.restore is not a function
+  × … > ② 非 OWNER 编辑者（team MEMBER=PROJECT_EDITOR）→ 五端点全 403          → ctl.restore is not a function
+  × … > ④ 同键重放（op 已 COMPLETED/ABORTED）→ 同 maintenanceId、不换代（用例 46③）  → ctl.restore is not a function
+  × … > ④′ POST 合法坐标 → 后台 run() 轮询到 COMPLETED、代数=target、快照恢复生效（入口判据不拦新鲜驱动）  → ctl.restore is not a function
+  × … > ⑥ snapshotRev 形态非法六档 … → 400 …                                    → ctl.restore is not a function
+  （共 13 failed | 10 passed (23)）
+还原     : git checkout -- …collab-restore.controller.ts → git status 无该文件（✓）
+结论     : 红确认（46① 的「五端点全通」档与静态路由锚双面失守）
+
+── 21b) `resume()` 不持锁 → 46⑤ 红 ──
+文件:行 : apps/api/src/modules/collab/collab-maintenance.service.ts:1077-1080（FAILED→VERIFYING 的 lockProject 事务写）
+突变     : 整段 `$transaction(async tx => { await lockProject(tx, …); await tx.maintenanceOperation.update(…) })`
+           替换为裸 `this.prisma.maintenanceOperation.update(…)`（=A1 前的 delegate 直写形态）
+命令     : npx vitest run -c vitest.int.config.ts src/modules/collab/collab-maintenance-persist-error.int.spec.ts   （cwd=apps/api）
+失败输出 :
+  × Y6 T5 A1：persistError 持锁 + resume() 持锁（真 PG——用例 41④⑤） > ④ resume()：stage=FAILED 且 generation>=target 的 restore op → 重新读库 stage=VERIFYING
+    → 写锁门禁：guarded 模型 maintenanceOperation.update 无锁写入（测试态 fail-closed——写事务首语句 lockProject/fenceProject/fenceTeam/lockScope 先行；登记面=C4-2 census 接线）
+  Test Files 1 failed (1) / Tests 1 failed | 2 passed (3)
+还原     : git checkout -- …collab-maintenance.service.ts → git status 无该文件（✓）
+结论     : 红确认（46⑤ 的持锁面失守=写门直接拒）
+
+════════════════════════════════════════════════════════════════════════════
+§22 C9 全链（spec §6 数据行 20 = design.md:1270 · 用例 12-23）
+════════════════════════════════════════════════════════════════════════════
+文件:行 : apps/api/src/modules/collab/collab-restore.controller.ts:64（`@Post('restore')`——C9 唯一入口）
+突变     : 不注册 POST 路由（同 §21a 的代表突变；spec 原文「不注册路由 → 12-23 红」，代表档合格）
+命令     : npx vitest run -c vitest.int.config.ts src/modules/collab/collab-restore.controller.int.spec.ts   （cwd=apps/api）
+失败输出 :
+  × … 五个路由面齐 …                                    → expected … to contain '@Post(\'restore\')'
+  × … ② 个人创建者五端点全通                             → ctl.restore is not a function
+  × … ⑥⑦⑧ snapshotRev 三档校验（400/404）              → ctl.restore is not a function
+  Test Files 1 failed (1) / Tests 13 failed | 10 passed (23)
+还原     : git checkout -- …collab-restore.controller.ts → git status 无该文件（✓）
+结论     : 红确认（C9 全链入口缺失 → 恢复链 12-23 的请求/驱动面全挂；用例 12 的 service 面规格另由
+           `collab-maintenance-restore-payload.int.spec.ts` 13 例直锚，路由不注册不会让它们假绿——两层并存）
+
+════════════════════════════════════════════════════════════════════════════
+§23 C9 不读增量尾（spec §6 数据行 21 = design.md:1271 · 用例 12）
+════════════════════════════════════════════════════════════════════════════
+文件:行 : apps/api/src/modules/collab/collab-maintenance.service.ts:638（`buildRestorePayload` 的快照 PK 点读之后）
+突变     : 插入 `const tail = await this.repo.readAt(pid, restore.generation, restore.snapshotRev, 0n); void tail;`
+           （把增量尾拼回快照——spec 声明的「在 payload 里补 readAt 调用」）
+命令     : npx vitest run -c vitest.int.config.ts src/modules/collab/collab-maintenance-restore-payload.int.spec.ts   （cwd=apps/api）
+失败输出 :
+  × Y6 T9 恢复 payload：快照行点读重建 + REBUILDING 不装载 + restoreTargetHash（真 PG） > ② 装载分布：REBUILDING 零装载（loadForHydration/readAt/loadForHydrationAt/readConsistent）、EXPORTING 1、VERIFYING 1、readSnapshotRow 恰 1
+    → readAt 零调用: expected "readAt" to not be called at all, but actually been called 1 times
+  Test Files 1 failed (1) / Tests 1 failed | 12 passed (13)
+还原     : git checkout -- …collab-maintenance.service.ts → git status 无该文件（✓）
+结论     : 红确认（用例 12 的「生产路径零 readAt」档）
+
+════════════════════════════════════════════════════════════════════════════
+§24 C9 续跑入口（spec §6 数据行 22 = design.md:1272 · 用例 33）
+════════════════════════════════════════════════════════════════════════════
+文件:行 : apps/api/src/modules/collab/collab-maintenance.service.ts:809-834（`run()` 入口的 boot 续跑代数判据块）
+突变     : 整块 `if (opts?.entry === 'boot') { … }` 删除（=只保留 `derivePayloadForResume` 改动形态）
+命令     : npx vitest run -c vitest.int.config.ts src/modules/collab/collab-maintenance-restore-resume.int.spec.ts   （cwd=apps/api）
+失败输出 :
+  × Y6 T11：run() 入口代数判据 + 损坏态（真 PG——用例 21/21b/22/33 + 41①③） > ① REBUILDING + generation < target 的 restore op：run(mid, {entry:'boot'}) … → aborted/restore-resume-unsupported、解冻、闸清、零装载
+    → expected { result: 'completed', generation: 4 } to deeply equal { result: 'aborted', …(2) }
+  × … > ② REBUILDING 段 kill（直接造行）→ resumeActiveOnBoot() → op ABORTED、解冻、generation 不变
+    → boot 续跑中止（不续跑当前态）: expected 'COMPLETED' to be 'ABORTED' // Object.is equality
+  × … > ③ stage='SWITCHING' 且代数未前进 → failed + error 含 switch-without-generation …
+    → 返回 error 含 switch-without-generation: expected 'restore target hash missing' to contain 'switch-without-generation'
+  Test Files 1 failed (1) / Tests 3 failed | 3 passed (6)
+还原     : git checkout -- …collab-maintenance.service.ts → git status 无该文件（✓）
+结论     : 红确认（用例 33① 是主档；用例 21/21b 连带）
+
+════════════════════════════════════════════════════════════════════════════
+§25 C9 请求前置校验（spec §6 数据行 23 = design.md:1273 · 用例 34）
+════════════════════════════════════════════════════════════════════════════
+文件:行 : apps/api/src/modules/collab/collab-maintenance.service.ts:306（`validateRestorePointInTx` 的 #4 字节自证）
+突变     : `if (createHash('sha256').update(snapshot.state).digest('hex') !== snapshot.stateHash) throw new RestoreRequestError('RESTORE_SNAPSHOT_CORRUPT');` 整行删除
+命令     : npx vitest run -c vitest.int.config.ts src/modules/collab/collab-maintenance-restore-request.int.spec.ts   （cwd=apps/api）
+失败输出 :
+  × Y6 T6 恢复请求面：六项校验抛错回滚 + 幂等四项 + 六列写入（真 PG） > ④⑫ 快照 stateHash 不符 → RESTORE_SNAPSHOT_CORRUPT、闸 NULL、代数不变、零新行
+    → expected { ok: true, …(2) } to deeply equal { ok: false, …(1) }
+  Test Files 1 failed (1) / Tests 1 failed | 13 passed (14)
+还原     : git checkout -- …collab-maintenance.service.ts → git status 无该文件（✓）
+结论     : 红确认（用例 34 的 hash 档）
+
+════════════════════════════════════════════════════════════════════════════
+§26 C9 通过条件不假绿（spec §6 数据行 24 = design.md:1274 · 用例 22②）
+════════════════════════════════════════════════════════════════════════════
+※ 本行 spec 声明的证据形态是**正控**（positive control），不是红：
+  「把 restore 分支改回 `orderBy desc` 取最新审计 → 22② 绿（证其必要）」——即：该突变使本应 FAILED 的档
+  **变绿**（假绿），从而反证当前「只比维护行列、禁止回落 EXPORTING 判据」是必要的。本文件如实按正控记录。
+
+文件:行 : apps/api/src/modules/collab/collab-maintenance.service.ts:754-759（`verifyingStage` 的 restore 分支）
+突变     : restoreTargetHash 缺失时**回落**到最新审计（`orderBy: { createdAt: 'desc' }`）取 EXPORTING 的
+           `exportHash` 当通过条件——即 spec 所写的「改回 orderBy desc 取最新审计」形态
+命令     : npx vitest run -c vitest.int.config.ts src/modules/collab/collab-maintenance-restore-resume.int.spec.ts   （cwd=apps/api）
+实测输出（正控方向=**绿档失守**）：
+  × Y6 T11：run() 入口代数判据 + 损坏态（真 PG——用例 21/21b/22/33 + 41①③） > ④b restoreTargetHash 空且最新审计是 EXPORTING（exportHash 与活态读模型相等）→ 仍 FAILED（禁止回落 EXPORTING 判据）
+    → 禁止回落 EXPORTING 判据: expected 'completed' to be 'failed' // Object.is equality
+  Test Files 1 failed (1) / Tests 1 failed | 5 passed (6)
+**正控解释**：该突变令 op 走到 COMPLETED（**用例 22② 变绿**——`expected 'completed'` 即 run 返回 COMPLETED，
+而断言要求 failed）。即：撤销「不回落」的实现后，22② 会以假绿通过——反证当前实现对 22② 是必要的。
+还原     : git checkout -- …collab-maintenance.service.ts → git status 无该文件（✓）
+结论     : 正控达成（22② 在错误实现下变绿；当前实现对 22② 必要）
+
+════════════════════════════════════════════════════════════════════════════
+§27 drift 口径（spec §6 数据行 25 = design.md:1275 · 用例 30）
+════════════════════════════════════════════════════════════════════════════
+文件:行 : apps/api/src/modules/collab/collab-maintenance.service.ts:621（`rebuildCanonical` 的 updateRowCount）
+突变     : `updateRowCount: await this.repo.count(pid)` → `updateRowCount: hydrate.updates.length`（装载尾长度——回退旧口径）
+命令     : npx vitest run -c vitest.int.config.ts src/modules/collab/collab-maintenance-drift-count.int.spec.ts   （cwd=apps/api）
+失败输出 :
+  × Y6 T17 drift 行数口径（用例 30——真 PG） > ① run() canonical 内置重建：updateRowCount=repo.count(pid)（5≠装载尾 3）⇒ 换代 COMPLETED、vacuumReplace 第三参=5
+    → run() 应 COMPLETED（口径=装载尾 3 时守卫 drift ⇒ aborted generation-drift；got {"result":"aborted","stage":"ABORTED","detail":"generation-drift"}）
+  × … > ④ 续跑：stage=SWITCHING 且代数未前进 ⇒ derivePayloadForResume 走 rebuildCanonical 成功换代（口径=repo.count）
+    → SWITCHING 续跑应 COMPLETED（口径错=guard drift ⇒ aborted；got …）: expected { result: 'aborted', …(2) } to deeply equal { result: 'completed', generation: 1 }
+  Test Files 1 failed (1) / Tests 2 failed | 2 passed (4)
+还原     : git checkout -- …collab-maintenance.service.ts → git status 无该文件（✓）
+结论     : 红确认（用例 30 主档 + 续跑档；假 vacuumRowsDrifted 中止形态）
+
+════════════════════════════════════════════════════════════════════════════
+§28 bloat gauge（spec §6 数据行 26 = design.md:1276 · 用例 25）
+════════════════════════════════════════════════════════════════════════════
+文件:行 : apps/api/src/modules/collab/collab-relations.metrics.ts:138（reader 的缺失表判定）
+突变     : `if (agg.missing.length > 0) collabRelationsStatsFailTotal.inc();` 整行删除
+           （spec 原文「去掉 stats_fail_total」）
+命令     : npx vitest run -c vitest.int.config.ts src/modules/collab/collab-relations-metrics.int.spec.ts   （cwd=apps/api）
+失败输出 :
+  × Y6 T18 用例 25——三表 pg_stat 真库路径 > 三表全查不到：_max = -1，三表 label **保持上次值**（不 set、不置 0；stats_fail_total 计数）
+    → 缺表计 stats_fail_total: expected 8 to be greater than 8
+  Test Files 1 failed (1) / Tests 1 failed | 11 passed (12)
+还原     : git checkout -- …collab-relations.metrics.ts → git status 无该文件（✓）
+结论     : 红确认
+
+════════════════════════════════════════════════════════════════════════════
+§29 模块行数锚（spec §6 数据行 29 = design.md:1279）
+════════════════════════════════════════════════════════════════════════════
+── 29a) 新文件超锚 → 主脚本红 ──
+文件:行 : apps/api/src/modules/collab/collab-compact-gate.ts（锚 52 行；文件=Y6 T3 新文件）
+突变     : 文件尾追加 60 行合法注释（实测 101 行 > 锚 52）
+命令     : node scripts/check-collab-module-size.mjs   （cwd=仓根）
+失败输出 :
+  FAIL  check-collab-module-size（… collab-compact-gate 101/52）
+        - 超限 apps/api/src/modules/collab/collab-compact-gate.ts：实测 101 > 锚 52（锚语义=防倒退禁再膨胀——偏离 65；超限即红，禁改锚绕行）
+  check-collab-module-size FAIL     （exit=1）
+还原     : git checkout -- …collab-compact-gate.ts → git status 无该文件（✓）
+结论     : 红确认
+
+── 29b) 自测 `keys.length` 未改 → 自测红 ──
+文件:行 : scripts/check-collab-module-size.mjs（SIZE_LIMITS 表尾）
+突变     : 新增一条锚条目（`collab-compact.config.ts: 100`）而 `check-collab-module-size.test.mjs` 的
+           `assert.equal(keys.length, 19)` 未同步
+命令     : node --test scripts/check-collab-module-size.test.mjs   （cwd=仓根）
+失败输出 :
+  ✖ SIZE_LIMITS：恰十九文件（…） (0.6631ms)
+    AssertionError [ERR_ASSERTION]: Y6 T3 新文件入锚（18→19）
+      actual: 20, expected: 19
+  ℹ tests 9 / pass 8 / fail 1
+还原     : git checkout -- scripts/check-collab-module-size.mjs → git status 无该文件（✓）
+结论     : 红确认（两腿=主脚本超锚 + 自测键数漂移）
+
+════════════════════════════════════════════════════════════════════════════
+§30 env 单源 + census（spec §6 数据行 30 = design.md:1280）
+════════════════════════════════════════════════════════════════════════════
+── 30a) 新键不进 zod → env 单源红 ──
+文件:行 : apps/api/src/modules/collab/collab-compact.poller.ts（tick 尾部）
+突变     : 插入 `void Number(process.env.COLLAB_Y6_GATE_UNREGISTERED ?? 0);`——COLLAB_ 前缀读点，envSchema 无键
+命令     : npx vitest run src/config/collab-env-single-source.spec.ts   （cwd=apps/api）
+失败输出 :
+  × Y0a-4 env 单源结构锚（双向） > 方向一：apps/api 内每个 COLLAB_/COMPACT/EXEC_/PROVIDER_/DASHSCOPE 读点都在 envSchema 或豁免表
+    → 以下读点未进 env zod 也未豁免（新 env 必须同批进 config/env.ts 或登记 EXEMPT）: COLLAB_Y: expected [ 'COLLAB_Y' ] to deeply equal []
+  Test Files 1 failed (1) / Tests 1 failed | 6 passed (7)
+还原     : git checkout -- …collab-compact.poller.ts → git status 无该文件（✓）
+结论     : 红确认
+（注：无 COLLAB_/COMPACT/EXEC_/PROVIDER_/DASHSCOPE 前缀的键**不红**——该 spec 的读点族按前缀闭集采集，
+ 非前缀键不在其执法面内。这不是门禁缺口（前缀族是该 spec 的显式契约），本条如实记录以说明为何突变
+ 必须选 COLLAB_ 前缀键。）
+
+── 30b) 改名漏 census → census 红 ──
+文件:行 : apps/api/src/modules/collab/collab-compact.config.ts（函数区）
+突变     : 新增 `readCompactRetentionParamsVoidUnregistered()` 内含 `process.env.COLLAB_COMPACT_UNREGISTERED_GAUGE`
+           读点（=新增/改名读点未进 census 白名单㉒）
+命令     : node scripts/check-collab-census.mjs   （cwd=仓根）
+失败输出 :
+  FAIL  ㉒ env 裸读两分（Z79/T34 重划终态——136 键项/51 文件；白名单 135 键项/51 文件+登记红 0 项）
+        - 白名单外未登记直读 apps/api/src/modules/collab/collab-compact.config.ts COLLAB_COMPACT_UNREGISTERED_GAUGE ×1——整改（Z79）或入白名单（同批注释形态分类）；须暂留则登记红 until=任务号
+  check-collab-census: 36/37 PASS
+  check-collab-census FAIL: ㉒          （exit=1）
+还原     : git checkout -- …collab-compact.config.ts → git status 无该文件（✓）
+结论     : 红确认
+
+════════════════════════════════════════════════════════════════════════════
+§31 §6 行 17「损坏态 FAILED 落库」→ §8 显式映射（不重复突变）
+════════════════════════════════════════════════════════════════════════════
+spec §6 行 17（design.md:1267）的「故意变红证据」列写的是「改回 `persistError` → 41② 红（DB 行仍是
+SWITCHING）」，与行 10（A1 `persistError` 持锁）**同一处突变、同一失败输出**——§8 已实弹执行：
+  文件:行 : apps/api/src/modules/collab/collab-maintenance.service.ts:514-524
+  突变     : `$transaction{lockProject + updateMany}` → 裸 `updateMany(...).catch(() => {})`
+  失败输出（§8 已录，此处只做行映射，不重复跑）：
+    × … > ③ stage='SWITCHING' 且代数未前进 → failed + error 含 switch-without-generation、重新读库 FAILED、零装载、再跑不改写
+      → 重新读库——持锁 FAILED，非 ABORTED: expected 'SWITCHING' to be 'FAILED'
+      （`expected 'SWITCHING'` 即「DB 行仍是 SWITCHING」的 41② 断言面）
+结论     : 行 17 由 §8 覆盖，映射成立（非 N/A、非漏门）。
+
+════════════════════════════════════════════════════════════════════════════
+§15 汇总（重写：spec §6 全 30 数据行 → 节号 → 红确认）
+════════════════════════════════════════════════════════════════════════════
+（行号口径：spec 表头 design.md:1249/分隔 1250 之后从 1 起算；「★额外」=brief 未点名但 §6 表有的行。）
+
+| spec §6 行 | 门禁 | 节 | 红确认 | 失败例数 / 备注 |
+|---|---|---|---|---|
+| 行 1 | 门限纯函数（两段式值域） | §1 | ✓ | 3/4 |
+| 行 2 | 门限失败不折 | §2 | ✓ | 1/9 |
+| 行 3 | worker 首 tick 不风暴 | §3 | ✓ | 2/9 |
+| 行 4 | K/N 保留 | §4 | ✓（两处同改；单改锁候选仍绿——§4 已披露） | 1/9 |
+| 行 5 | 旧代收敛（三处） | §16（16a/16b/16c） | ✓（三处逐条独立可红） | 16a 1/9 · 16b 1/2 · 16c 1/12 |
+| 行 6 | 扫描公平性（keyset） | §5 | ✓ | 1/9 |
+| 行 7 | 维护关闸（三路+前置+DELETE 谓词） | §6 | ✓ | 3/6 |
+| 行 8 | 生命周期对齐（换代事务内） | §7 | ✓ | 8/9 |
+| 行 9 | 义务清扫认当前行 | §12 | ✓（三判定同改；逐条单独改各 1-2 例） | 2/6 |
+| 行 10 | A1 `persistError` 持锁 | §8 | ✓ | 4/9 |
+| 行 11 | A2 提交前失败 ABORTED | §17 | ✓ | 1/5 |
+| 行 12 | A3 资金事务内判定 | §18 | ✓ | 1/2 |
+| 行 13 | A4 墓碑代际去重 | §19（19a 红；19b 见备注） | ✓（19a 43① 红） | 2/6；**43③ 的 spec 字面突变不红——§19b 如实登记并给出更强突变红证** |
+| 行 14 | A5 快照 `FOR SHARE` | §20 | ✓ | 6/7 |
+| 行 15 | A6 所有者 resume | §21（21a/21b） | ✓（两腿） | 21a 13/23 · 21b 1/3 |
+| 行 16 | 恢复重建零装载 | §9 | ✓ | 1/13 |
+| 行 17 | 损坏态 FAILED 落库 | §8（显式映射，§31 说明） | ✓ | 同 §8 的 4/9（行 17 专看 41② 的 `SWITCHING≠FAILED` 档） |
+| 行 18 | 恢复控制器鉴权 | §13 | ✓ | 1/23 |
+| 行 19 | 幂等载荷对账 | §14 | ✓（`same=true` 覆盖 `restoreConfirmGeneration` 差 ⑩ 档） | 4/14 |
+| 行 20 | C9 全链 | §22 | ✓（代表突变=不注册 POST 路由） | 13/23 |
+| 行 21 | C9 不读增量尾 | §23 | ✓ | 1/13 |
+| 行 22 | C9 续跑入口 | §24 | ✓ | 3/6 |
+| 行 23 | C9 请求前置校验 | §25 | ✓ | 1/14 |
+| 行 24 | C9 通过条件不假绿 | §26 | ✓（**正控档**：错误实现下 22② 变绿） | 绿档失守 1/6（见 §26 解释） |
+| 行 25 | drift 口径 | §27 | ✓ | 2/4 |
+| 行 26 | bloat gauge | §28 | ✓ | 1/12 |
+| 行 27 | 容量模型 | §10 | ✓ | 3/6 |
+| 行 28 | 健康阈值 | §11 | ✓ | 1/41 |
+| 行 29 | 模块行数锚 | §29（29a/29b） | ✓（两腿） | 29a exit=1 · 29b 1/9 |
+| 行 30 | env 单源 + census | §30（30a/30b） | ✓（两腿） | 30a 1/7 · 30b exit=1（㉒ FAIL） |
+
+**覆盖计数：30/30 行有证据或显式映射。**（其中行 17 = 显式映射到 §8，理由见 §31；其余 29 行均为该行
+自有的独立实弹突变。行 24 的证据形态是 spec 明文规定的正控——记录为「错误实现下用例 22② 变绿」，
+而非红。行 13 的 43③ 腿在 spec 字面突变下不可红，已按任务令在原位如实登记分析，并以更强突变
+（事件写脱事务+吞错）给出 43③ 非空转的实证；43① 腿正常红。）
+
+**brief 点名 10 族 ↔ §6 行**：门限值域（行 1/§1）、失败不折（行 2/§2）、keyset（行 6/§5）、维护关闸
+（行 7/§6）、对齐 `inTx`（行 8/§7）、义务清扫三判定（行 9/§12）、恢复零装载（行 16/§9）、损坏态落库
+（行 17/§8+§31）、控制器鉴权（行 18/§13）、幂等四项（行 19/§14）。
+**§6 表其余行**（brief 未点名但 spec 表列）=行 3/4/5/10/11/12/13/14/15/20/21/22/23/24/25/26/27/28/29/30，
+本文件全部补做。
+
+**本轮（终审修复波）新增节**：§16（行 5，三腿）、§17（行 11）、§18（行 12）、§19（行 13，两腿+一条
+不可红披露）、§20（行 14）、§21（行 15，两腿）、§22（行 20）、§23（行 21）、§24（行 22）、§25（行 23）、
+§26（行 24，正控）、§27（行 25）、§28（行 26）、§29（行 29，两腿）、§30（行 30，两腿）、§31（行 17 映射）。
+
+**突变残留核验**：本节全部突变均 `git checkout -- <file>` 还原；末轮 `grep -rn 'MUTATION-Y6' apps/ scripts/`
+零命中，`git status` 只余本波自有编辑（本证据文件 + t27 spec + 两份文档勘正）。

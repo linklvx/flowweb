@@ -1086,7 +1086,8 @@ if (curRows[0]?.state === 'ACTIVE') {
 - **不把 `lockProject` 塞进资金事务**：恢复事务是「项目锁 → 生命周期行」，资金事务是「余额锁 → 生命周期行」——两边都不会反过来等对方，**锁序不成环**。资金域「先 `lockBalance`」的契约不动。
 - **清扫器侧**：当前行 ACTIVE 时跳过 `collectExecFinalize`（不新造义务），**仍调 `drainRefundObligations`**（队列继续转）。
 - **公平抢到锁的旧删除可以先退款再被恢复盖过**：这是 v6 已接受的「扣费不随快照回滚」。判定与退款同一事务之后，不再存在「画布上节点已活着、这笔退款还按删除收口」——**该结论以「族锁两次 + 平读」形态为前提**（Ruling E 勘误：单语句与「一次族锁 + `AND isCurrent FOR UPDATE`」在 EPQ 下都会返回 0 行而误判删除；见上）。
-- **Ruling F（2026-11-28 边界登记，未在本次实现）**：A3 结清走 `RefundObligation` 的 `unique(intentRowId,execSeq)` 槽并置 `SETTLED`，而 intent 保持 `RUNNING`；若节点随后**再次被删除**，`collectExecFinalize` 的 `skipDuplicates` 无法重建 PENDING 义务——该 intent 的冻结只能由 deadline reaper（`rollbackRunning`）兜底释放，而非删除义务即时收口。义务语义（「节点当前不可交付」）在第二次删除时不成立。**处置未定**：可选 SETTLED 可再武装、或把唯一键并入 lifecycleSeq/义务代；属 spec 设计缺口，移交终审 triage，不在 T13 内改。
+- **Ruling F（2026-11-28 边界登记，未在本次实现；2026-11-28 终审勘正界限）**：A3 结清走 `RefundObligation` 的 `unique(intentRowId,execSeq)` 槽并置 `SETTLED`，而 intent 保持 `RUNNING`；若节点随后**再次被删除**，`collectExecFinalize` 的 `skipDuplicates` 无法重建 PENDING 义务——该 intent 的冻结失去删除义务即时收口的通道。义务语义（「节点当前不可交付」）在第二次删除时不成立。
+  **终审勘正（2026-11-28）——界限不是「只能由 deadline reaper 兜底」**：`deadline` reaper 的批〇对「心跳活着」的行**结构性放行**（`intent-reconcile.service.ts:246-250`：`if (row.heartbeatAt >= row.deadlineAt) return;`），所以一条**持续心跳且已越过 deadline** 的 RUNNING 意图**永远不会被该批收敛**。真实的释放界限有两条：①**执行完成** → 交付栅栏 → R3 `orphaned-refund`（`artifact-commit.service.ts:400-408`，投影行 `orphaned` ⇒ `rollbackDeliveryFailed` 冲销冻结）；②**心跳停摆**（`heartbeatAt < deadlineAt`）→ 批〇 deadline 收敛（5 min 轮询周期）。故**不存在「≤15 分钟必释放」的 SLO**——心跳活着的死结会把冻结带到执行完成或进程停摆为止。**处置未定**：可选 SETTLED 可再武装、或把唯一键并入 lifecycleSeq/义务代；属 spec 设计缺口，移交终审 triage，不在 T13 内改。
 - `GenerationIntent` 已有 `projectId`/`nodeId`（`schema.prisma:1464-1465`），无需 join。
 
 **这条规则同时覆盖画布上的撤销删除**：撤销也是新开一条 `ACTIVE` 行（`lifecycle.ts:84-89`），今天同样不会取消未消费的删除义务。加了判定后撤销删除也会让未消费的义务失效——**行为改进而非回归**：义务语义是「节点当前不可交付」，节点回来了就不该退款。
@@ -1464,3 +1465,4 @@ if (curRows[0]?.state === 'ACTIVE') {
 - **A5 的锁面**：快照行的 `FOR SHARE` 与 `pruneSnapshots` 第一段候选行的 `FOR NO KEY UPDATE` 是同一行的读写互斥（第二段 DELETE 才能拿到新快照）；`vacuumReplace:750-753` 已有 `CanaryPin` 的 `FOR SHARE` 先例，语义同族。prune 事务首句 `lockProject` 是**正确性组成部分**（跨锚点锁序倒置的唯一解），不是可选优化。
 - **A6 的 `P2002` 捕获点**：捕获 `idempotencyKey @unique` 冲突后重读；若重读也拿不到行（极端：另一事务回滚），按 `PROJECT_NOT_FOUND` 保守拒——不重试，避免把瞬时冲突放大成循环。
 - **对齐搬进 `vacuumReplace.inTx` 的连带面**：`switchingStage` 的第四参需扩 `expectedNodes?`，`BuildRebuildPayload` 返回联合需加 `expectedNodes?`（vacuum 分支不填）。这是签名扩宽，非冻结契约变更。
+- **T20 MinIO 版本化装置的清理危害（自永续，登记）**：`scripts/minio-versioning.mjs` 的 cleanup 不在 `finally`，且 `versioningBefore` **每次运行重新读**（`:70`）、清扫判据是 `versioningBefore !== 'Enabled'`（`:110`）。故一次失败把桶留在 **Enabled** 后，**下一次成功运行**读到的 `versioningBefore` 仍是 `Enabled` ⇒ 清扫分支**永不执行** `PutBucketVersioning(Suspended)`，状态**自我永续**——对 app 实际使用的 `flowai` 桶而言即「失败一次 = 停在 Enabled 直到人工复原」。本波只登记，不改脚本行为。
