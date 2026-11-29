@@ -319,6 +319,15 @@ jobs:
         # 镜像大版本会漂，硬编码曾在 run 157/158 误红）。缺失=该步已红，本步不会跑到。
         env: { COLLAB_FAKE_AI: '' }
         run: pnpm --filter @flowweb/api test:int:ci
+      # Y6 T21 收口：int 失败时上传 JSON reporter 产物（含失败用例名+断言消息+栈）——此前失败只有
+      # 「exit code 1」注解，日志 API 需 admin 权限不可读，CI-only 失败无法归因（run 159 实证）。
+      - name: int 报告上传（失败诊断——JSON reporter 产物）
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: collab-int-report
+          path: apps/api/int.json
+          if-no-files-found: ignore
       - name: int 完整性断言（V27——集合+零失败+零跳过+下限）
         run: node scripts/check-int-coverage.mjs
       # Y0a-2/3 演练=本 job 真增量（子进程形态 test job 无法跑，spec §4.5③）：七跑必须串行——触发器函数名
