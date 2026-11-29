@@ -39,6 +39,7 @@ export function decidePost(body, epochPre, degraded = null) {
 // dev-test/beta 档=诚实登记放行；空挂（项缺 id/owner/date/requirement/status）任何档均 fail。
 const CHARTER_TIERS = ['dev-test', 'beta', 'production'];
 const CHARTER_REQUIRED_FIELDS = ['id', 'owner', 'date', 'requirement', 'status'];
+export const CHARTER_VOID_MARKER = '证据作废';   // 2026-11-29 批：旧机窗口随重装不可复现——带此标记的项状态只允许 pending
 
 export function decideCharter(charter) {
   const tier = charter?.trafficTier;
@@ -49,6 +50,15 @@ export function decideCharter(charter) {
     .map((it) => ({ it, missing: CHARTER_REQUIRED_FIELDS.filter((f) => !it?.[f]) }))
     .filter((h) => h.missing.length);
   if (hollow.length) return { verdict: 'fail', why: `charter 项空挂（偏离 38⑳「空挂=没闭环」——${CHARTER_REQUIRED_FIELDS.join('/')} 任一缺失即红）: ${hollow.map((h) => `${h.it?.id ?? '(无 id)'} 缺 ${h.missing.join('+')}`).join('; ')}` };
+  // 证据作废项：状态只允许 pending——作废证据不得挂在任何已过状态上（分档之前，任何档均执法）
+  const forged = items.filter(
+    (it) => typeof it?.evidence === 'string'
+      && it.evidence.includes(CHARTER_VOID_MARKER)
+      && it.status !== 'pending',
+  );
+  if (forged.length) {
+    return { verdict: 'fail', why: `证据作废项状态非法（只允许 pending）: ${forged.map((it) => `${it.id}(${it.status})`).join(', ')}——作废证据不得挂在已过状态上` };
+  }
   const open = items.filter((it) => it.status === 'pending' || it.status === 'armed');
   if (tier !== 'production') {
     return { verdict: 'pass', why: `${tier} 档诚实登记：${open.length} 项 pending/armed（${open.map((it) => it.id).join(', ')}）未达标——未开放生产流量（Spooled≠已保存；单机机损 RPO=PG 批延迟）` };

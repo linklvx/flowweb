@@ -122,12 +122,70 @@ test('T29：空挂检测（偏离 38⑳「空挂=没闭环」机器化）——�
   }
 });
 
-test('T29：真实 charter 数据回归——scripts/production-charter.json 判据通过（dev-test 档）且 13 项全登记', () => {
+test('T29：真实 charter 与判据按档自洽（不断言当前整体 pass/fail；四 id 永久在档）', () => {
   const charterPath = pathResolve(pathFileURLToPath(import.meta.url), '../production-charter.json');
   const charter = JSON.parse(readFileSync(charterPath, 'utf8'));
-  const r = decideCharter(charter);
-  assert.equal(r.verdict, 'pass', `真实 charter 须在当前档通过：${r.why ?? ''}`);
+
+  // 与档无关的三条
   assert.equal(charter.items.length, 13);
+  for (const it of charter.items) {
+    for (const f of ['id', 'owner', 'date', 'requirement', 'status']) {
+      assert.ok(it[f], `charter 项 ${it.id ?? '(无 id)'} 缺 ${f}`);
+    }
+  }
+  for (const id of ['pitr', 'pg-sync-commit', 'minio-versioning', 'restore-drill']) {
+    assert.ok(charter.items.some((it) => it.id === id), `charter 必须在档: ${id}`);
+  }
+
+  // 按档分叉（spec §3.4(b)：合取只在 production 成立；dev-test/beta 仅 forged 致 fail）
+  const MARK = gateDecisionNs.CHARTER_VOID_MARKER;
+  const open = charter.items.filter((it) => it.status === 'pending' || it.status === 'armed');
+  const bareWaived = charter.items.filter((it) => it.status === 'waived' && !it.evidence);
+  const forged = charter.items.filter(
+    (it) => typeof it.evidence === 'string' && it.evidence.includes(MARK) && it.status !== 'pending',
+  );
+  const verdict = decideCharter(charter).verdict;
+  const tier = charter.trafficTier;
+  if (tier === 'production') {
+    assert.equal(verdict, (open.length || bareWaived.length || forged.length) ? 'fail' : 'pass');
+  } else if (tier === 'dev-test' || tier === 'beta') {
+    assert.equal(verdict, forged.length ? 'fail' : 'pass');
+  } else {
+    assert.equal(verdict, 'fail');
+  }
+});
+
+// ===== 2026-11-29 批：证据作废标记（旧机窗口随 2026-11-14 重装不可复现）=====
+const voidItem = (over = {}) => ({
+  id: 'pitr', requirement: 'r', owner: 'o', date: '2026-11-03',
+  status: 'pending',
+  evidence: `【${gateDecisionNs.CHARTER_VOID_MARKER} 2026-11-29：旧机窗口不可复现】原文`,
+  ...over,
+});
+
+test('T29-void：passed/waived/na/armed + 标记 ⇒ production/dev-test/beta 三档都 fail', () => {
+  for (const status of ['passed', 'waived', 'na', 'armed']) {
+    for (const tier of ['production', 'dev-test', 'beta']) {
+      const r = decideCharter({ trafficTier: tier, items: [voidItem({ status })] });
+      assert.equal(r.verdict, 'fail', `${tier} 档 ${status}+标记 必须 fail`);
+      assert.match(r.why, /证据作废|void/i, `${tier}/${status} 的 why 须指明作废项`);
+    }
+  }
+});
+
+test('T29-void：pending + 标记 ⇒ production fail（未过项）/ dev-test 与 beta pass（诚实登记）', () => {
+  const prod = decideCharter({ trafficTier: 'production', items: [voidItem({ status: 'pending' })] });
+  assert.equal(prod.verdict, 'fail');
+  assert.match(prod.why, /pitr/);
+  for (const tier of ['dev-test', 'beta']) {
+    const r = decideCharter({ trafficTier: tier, items: [voidItem({ status: 'pending' })] });
+    assert.equal(r.verdict, 'pass', `${tier} 档 pending+标记 必须 pass`);
+  }
+});
+
+test('T29-void：无标记行为不回归——带 evidence 的 waived 在 production 仍 pass', () => {
+  const r = decideCharter({ trafficTier: 'production', items: [voidItem({ status: 'waived', evidence: '实测未超标' })] });
+  assert.equal(r.verdict, 'pass');
 });
 
 // ===== Y1c T30：reset-collab 破坏性 reset 判据（decideResetGuard）+ 阶段状态机 + --confirm 守卫 =====
