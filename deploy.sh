@@ -211,7 +211,7 @@ provision_tarball() {
     --exclude='backups' --exclude='.data' --exclude='.worktrees' \
     --exclude='.claude' --exclude='.git' --exclude='.env' \
     --exclude='.deploy-guard-state.json' --exclude='.preflight-*.ok' --exclude='.installed-lock-sha' \
-    apps/ packages/ scripts/ ecosystem.config.cjs package.json pnpm-workspace.yaml pnpm-lock.yaml \
+    apps/ packages/ scripts/ patches/ ecosystem.config.cjs package.json pnpm-workspace.yaml pnpm-lock.yaml \
     turbo.json tsconfig.base.json .eslintrc.base.json .gitignore \
     | ssh -i "$KEY" "$SERVER" "cd $REMOTE_DIR && tar xzf -"
 }
