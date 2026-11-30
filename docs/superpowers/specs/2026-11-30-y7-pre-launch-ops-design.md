@@ -1,12 +1,12 @@
-<!-- doc-status: draft | created: 2026-11-30 | v8 按用户 2026-11-30 第二轮六处互斥收口（v7 的七处绑定全部保留）：①`--bits-only` 正向换目录 = deploy_web 同一份三步（v7 §3.7 括号误抄了 §8.1 的回滚命令，照做会先删刚上传的 `.next` 再把旧目录搬回）+ 上传前磁盘水位 ②阈值算术只用 `pg_settings.setting` 整数秒（§4.2/§10/§16 三处残留「用 SHOW」已清）+ 停摆判定 `prev === undefined` 才是首跑（`!prev` 在基线 0 时与失败增量同报）③§3.4 删 `--dbname="$DSN"` ④`clear-bull-prefix` 末次复查走一整轮且测试 `page=4` ⑤生产锁探针顺序改「停→立刻写锁→30 秒证明」并补代码前提（须有比 epochStartedAt 新的当前代段，否则记「第二闸本次无对象」）⑥Plan Task 2 干跑期望按当前档位（dev-test 有违规=red-honest，无违规=PASS）。v1=b39f39c4/v2=b2e02996/v3=c27cedb5/v4=96cfb6cd/v5=3bfeb589/v6=daacbb9e/v7=173aa1c0 均为历史记录；协作拓扑、两道闸、备份角色、门禁分档四块自 v6 起保留 -->
+<!-- doc-status: draft | created: 2026-11-30 | v9=2026-12-01 第三轮评审「先改正文」（五处，裁定见 §16 末尾）；v8=edc5571e v7=173aa1c0 v6=daacbb9e v5=3bfeb589 v4=96cfb6cd v3=c27cedb5 v2=b2e02996 v1=b39f39c4 均为历史记录。正文是唯一有效规则，头注不复述正文 -->
 
-# Y7 上线前运维批 设计 spec v8
+# Y7 上线前运维批 设计 spec v9
 
 > **一句话定义（总目录 Y7 行收口定义，逐字采用）：** 一台 4C / 3659MB 的单机，库 dump 约 225KB，协作拓扑已经钉死为单实例加 PG 租约。本批要让这台机器在误删、坏迁移、磁盘还在的前提下能恢复，并且门禁与运行口径和这台机器一致。
 >
 > **本批只解决一件事**：磁盘还在时，误删、坏迁移、误 DROP 能恢复；门禁和内存口径改成这台 4C / 3659MB 单机的事实。协作拓扑维持单实例 + `CollabLease`。**主机整盘丢失继续登记为未设防**，`trafficTier` 维持 `dev-test`。
 >
-> **v8 的六处（正文已按此逐条落，§16 有裁定记录）**：①`--bits-only` 的**正向换目录三步与 `deploy_web` 逐字相同**——`rm -rf X.prev` → `[ ! -d X ] || mv X X.prev` → `mv X.next X`；v7 §3.7 第 8 步第 4 条括号里写的是 §8.1 的**回滚**形态（`rm -rf X.next && mv X X.next && mv X.prev X`），照做会把刚上传的 `.next` 删掉再把旧目录搬回。四目录只在同一个 `set -e` 远程脚本里一次性换，且上传前先过与 `deploy_api` 相同的磁盘水位（`USED` 非整数或 `>85` 即退出，什么都不上传）。②**阈值算术只用 `pg_settings.setting` 的整数秒**，`SHOW` 的 `5min` 形态只写进证据文件给人看；停摆判定的首跑判据是 `prev === undefined`，`!prev` 会让 `failed_count` 基线为 0 时与失败增量同报。③§3.4 的 `pg_basebackup` 示例**删掉 `--dbname="$DSN"`**，连接参数走 `PGHOST`/`PGPORT`/`PGDATABASE`/`PGUSER=flowweb_backup` + `.pgpass`。④`clear-bull-prefix.mjs` 的末次复查是**把游标走回 `'0'` 的一整轮**逐页判空（空页且游标非 0 时后面还有键），测试里滑动窗口末次返回空页，`calls` 仍是 `['0','7','0','0']` 而 `page` 断成 **4**。⑤生产锁探针顺序与 §3.7 一致：**停 → 立刻写锁 → 连续 30 秒证明 →（失败则锁留着停在这里）→ 删锁只放在 `systemctl start` 上一行**；并补代码前提——`shouldQuarantineSegment` 只在锁在且段头 `lastWriteAtMs > epochStartedAtMs` 时置 `recoverySuspect`，spool 里没有比当前 epoch 更新的段时写锁启动会直接 ready，这时记「**第二闸本次无对象**」，不记通过，也不许往 spool 造段。⑥Plan Task 2 的干跑期望按**当前档位**写：不注入 charter 时读 `scripts/production-charter.json`，`trafficTier=dev-test` 恒退出码 0，有违规打印 `red-honest`、无违规打印 `PASS（dev-test）`；**不把「今天六份 manifest 是红的」写进永久测试**。
+> **v9 改了五处（正文为准，这里只给节号）**：①`--bits-only` 四目录换完后原样接 `deploy_api` 的条件 install，五个清单文件先 `cp` 成 `.prev` 再覆盖；不 `tar scripts/`；只配 `api`（§3.7 第 8 步）。②演练分 A–D 四段：锁探针从 `stop` 开始，清队列只在 unit `inactive` 时打服务器 Redis（§14 第 11 步）；进程检查正则补 `^(PM2|pm2) `（§3.7 第 1 步）。③`archive_command` 的目录 `sync` 挪到 `fi` 之后，用 `&&` 接上（§3.2）。④基础备份的磁盘探测失败即退出，不当成 0 继续（§3.4）。⑤停摆判定的代码块与正文同一句（§4.2.1）。任务顺序与清队列源码约束写在 plan 里。
 
 ---
 
@@ -46,7 +46,7 @@
 ### 0.2 已成立、按原文做（本版不重议）
 
 - 归档目录 `/var/lib/postgresql/wal-archive`，属主 `postgres:walarchive`，模式 **2770**——唯一同时满足「`archive_command` 以 postgres 运行要能创建段文件」与「ubuntu 的 cron 要能删旧段」。删除看的是**目录写权限**，段文件即使 600 也能清掉。路径落在 Ubuntu PostgreSQL 的 AppArmor 允许范围内（本机无 postgres profile）；postgres 写入探针就是这项检查。
-- `archive_command` 五段语义：无目标文件先写 `.tmp` → 对 `.tmp` 执行 `sync` → `mv` 转正 → **对归档目录再 `sync`** → 目标已存在则 `cmp -s` 返回 0；不一致则 `if` 的退出码就是 `cmp` 的非 0，PostgreSQL 重试。`mv` 返回后命令若退出 0，PostgreSQL 就把这段标成已归档——只刷文件内容不刷目录项时，掉电可能丢掉最终文件名，而这段不会再归档。
+- `archive_command` 语义：目标已存在走 `cmp -s`（一致返回 0，不一致则 `if` 的退出码就是 `cmp` 的非 0，PostgreSQL 重试）；目标不存在则 `cp` 到 `.tmp` → 对 `.tmp` 执行 `sync` → `mv` 转正。**目录 `sync` 只有一处，在 `fi` 之后用 `&&` 接上**——`cmp` 成功和复制成功都会刷目录。`mv` 返回后命令若退出 0，PostgreSQL 就把这段标成已归档——只刷文件内容不刷目录项时，掉电可能丢掉最终文件名，而这段不会再归档。目录 `sync` 若留在 `else` 里：`mv` 已成功而目录 `sync` 失败时，重试会看见目标文件、`cmp` 成功、返回 0，目录项从此不再刷盘。
 - `archive_timeout=300`、**不建复制槽**、基础备份 `-Fp -X stream`、先写 `.partial` 再转正、`START WAL LOCATION` 对不上就 `die` 且不删 WAL。
 - `MemoryMax=2200M`（2306867200 字节）；`MemorySwapMax=128M` 不动。`max_memory_restart` 仍是每进程 1G，`check-ecosystem.mjs` 里还有「单进程不超过 1.9GB」的断言——**这两条重启线不能加进稳态预算，也不能抬到 2200**。
 - `decideGateEvidence` 与 `decideCharter` 同档；**不增加 `--tier` 命令行参数**；插在 `deploy.sh` charter 门与 gate-collab 门之间；受 `--skip-preflight` 约束。
@@ -67,13 +67,13 @@
 10. **事故工序只停 `flowweb-pm2` 与 `postgresql@16-main` 两个 unit，不 `pm2 stop`。** 前者是 `Restart=on-failure` 的失控面，只有 `systemctl stop` 能保证不被 5 秒后自动拉起。**连带摘掉三条 cron**（否则 `pg_archivecleanup` 会在换数据目录期间删掉恢复要用的 WAL）。
 11. **`restore.lock` 由运维写、运维删；代码只读。** 本批不改 `collab-spool.service.ts` 的读面，也不加自动清理。路径是 `COLLAB_SPOOL_DIR` **本身**（`/home/ubuntu/flowweb-data/collab-spool`，`ecosystem.config.cjs:34`），不在 owner 子目录。
 12. **bump `historyId` 与清 `CollabLease` 的 `scope='primary'` 行必须是自成异常的 DO 块，且用 `sudo -u postgres psql` 执行**：`UPDATE "SystemHistory"` 影响行数 ≠1 或清后仍有 `owner IS NOT NULL` 都 `RAISE EXCEPTION`。**行缺失算成功**（`attemptAcquire` 会 `INSERT … ON CONFLICT DO NOTHING` 自愈），`epoch` 列保留单调增加，**不 DELETE 租约行、不改 `epoch`**。`flowweb_backup` 保持只读（LOGIN/REPLICATION/`pg_read_all_data`/`pg_monitor`），**不授 `pg_write_all_data`**。
-13. **事故恢复期间禁跑 `./deploy.sh full` 与 `./deploy.sh api`。** `cutover_api` 会先 `prisma migrate deploy`（`deploy.sh:148`）再 `pm2 startOrReload`（`:163-165`），后者在 unit 停止态会起一个不归 unit 管理的进程。**对齐发布物只做只读集合比对**；需要旧产物时只走新增的 `./deploy.sh api --bits-only --migration-head <leaf>`，它在 **preflight 之前**分派返回——不进 `deploy_api` 的上传段，不跑 migrate，不调 pm2，不 `systemctl`。
-14. **起 unit 前必须按前缀把 `bull:*` 扫到空**：`scripts/clear-bull-prefix.mjs` 循环 `SCAN`+`DEL` 到一整轮结果为空；库号与口令从 `REDIS_URL` 用 `URL` 解析，口令只进进程环境；**禁 `FLUSHDB`**，**禁按 `queue.constants.ts` 点名删**。**禁手工重投被打断的 job。**
+13. **事故恢复期间禁跑 `./deploy.sh full` 与 `./deploy.sh api`。** `cutover_api` 会先 `prisma migrate deploy`（`deploy.sh:148`）再 `pm2 startOrReload`（`:163-165`），后者在 unit 停止态会起一个不归 unit 管理的进程。**对齐发布物只做只读集合比对**；需要旧产物时只走新增的 `./deploy.sh api --bits-only --migration-head <leaf>`，它在 **preflight 之前**分派返回——不进 `deploy_api` 的上传段，不跑 migrate，不调 pm2，不 `systemctl`，**不 `tar scripts/`**（旧修订会把 `clear-bull-prefix.mjs` 冲掉）。**四目录换完后原样接 `deploy_api` 按 `.installed-lock-sha` 判断的那段条件 install**（运行时依赖在服务器 `node_modules`，`prisma generate` 也靠它——只换 dist/src/prisma/shared 时，坏迁移回退后旧 dist 会配上新依赖）；为此五个清单文件（根 `package.json`、`apps/api/package.json`、`apps/web/package.json`、`packages/shared/package.json`、`pnpm-lock.yaml`）先 `cp` 成同名 `.prev` 再覆盖。**`--bits-only` 只允许配 `api`**：配上 `--rollback`，或配上 `web` / `full` / `ffprobe`，直接退出 1；`case` 只改 `api)` 这一支。
+14. **起 unit 前必须按前缀把 `bull:*` 扫到空**：`scripts/clear-bull-prefix.mjs` 循环 `SCAN`+`DEL` 到一整轮结果为空；库号与口令从 `REDIS_URL` 用 `URL` 解析，口令只进进程环境；**禁 `FLUSHDB`**，**禁按 `queue.constants.ts` 点名删**。**禁手工重投被打断的 job。** **脚本源码（含注释、字符串）不得出现 `flushdb`/`flushall` 两词**——测试是整文件匹配，注释写「禁止整库清空」。**清队列只在 unit `inactive` 时打服务器 Redis**：不在 55432 临时实例那一段里做，unit 还在跑时 worker 会继续写入，循环也停不下来。
 15. **`.pgpass` 库名是 `*`**（`pg_basebackup` 查口令的库名是 `replication`）；`pg_hba` 的 `replication` 行不改，普通连接行只在探针失败时补。**应用角色 `flowweb` 不加 `REPLICATION`、不加 `pg_monitor`。**
 16. **演练的 `recovery_target_time` 取探针提交后的下一拍**，并写 `recovery_target_inclusive = on`。**逻辑恢复/dump 轨临时集群要自建 `flowweb` 角色**（dump 里没有角色口令），并**保留属主**；`--no-owner --no-acl` 只用于丢弃的演练库。
 17. **迁移对齐看集合全等，不看「笔数」、也不只看叶子**：恢复库 `SELECT migration_name FROM _prisma_migrations WHERE finished_at IS NOT NULL ORDER BY migration_name` 与即将运行的 `apps/api/prisma/migrations` 目录名排序后的列表**全等**才算对齐。全等 ⇒ 什么都不部署。不等 ⇒ 在本地检出「目录名集合等于这个列表」的那个修订，再用 `--bits-only --migration-head <该修订的最后一项>` 上传；上传后再比一次；仍不等 ⇒ unit 保持停止，`restore.lock` 保持不删。**不拿当前 HEAD 去盖一个更老的库。**
-18. **生产库上的锁探针不 bump、不清生产队列、不换数据目录**：写锁 → 启动 → 断言 `/api/ready` 非 ready 且日志有 `wal_recovery_blocked` → `systemctl stop` → 删锁 → 再启动 → 断言 ready。DO 块的零行回滚、`owner` 非空回滚、`expiresAt` 拨到未来再清掉，全部在**临时实例**上做 SQL 断言。**不把生产 API 的 `DATABASE_URL` 指到 55432**（那个进程仍连着生产 Redis）。
-19. **`archive_command` 在 `mv` 前对 `.tmp` 执行 `sync`，`mv` 之后再 `sync` 归档目录**（`/bin/sync "$F.tmp"` 只刷文件内容，不刷目录项；掉电可能丢掉最终文件名，而这段不会再归档）；巡检增加 `pg-archiver-stalled`：postgres 能连上、`failed_count` 窗口增量 0、而 `now() - last_archived_time` 超过 `2 × max(archive_timeout, checkpoint_timeout)` ⇒ P1。**阈值算术只用 `pg_settings.setting` 的整数秒**（`SHOW archive_timeout` 返回 `5min`，拿去乘会得 NaN，停摆检查恒不告警）；`SHOW` 的 `5min` 形态只写进证据文件给人看。**首跑判据是 `prev === undefined`，不是 `!prev`**——`failed_count` 基线为 0 时 `!prev` 为真，失败增量与停摆会同时报；`last_archived_time` 为空同样记 `insufficient-samples`，不记 P1。**采集失败不要合成一个 else**：`psql` 失败只记 `backup-observability-unavailable`，备份目录仍能 `stat` 时 `backup-age`/`base-backup-age` 照常判定。
+18. **生产库上的锁探针不 bump、不清生产队列、不换数据目录**：先看 spool，没有当前代、且 `lastWriteAtMs` 严格大于 `epochStartedAt` 的段就记「第二闸本次无对象」，本段结束；有对象才 **`systemctl stop` → 写锁 → 启动**（对已 active 的 unit 再 start 是空操作，锁不会被重新读）→ 断言 `/api/ready` 非 ready 且日志有 `wal_recovery_blocked` → `systemctl stop` → 删锁 → 再启动 → 断言 ready。DO 块的零行回滚、`owner` 非空回滚、`expiresAt` 拨到未来再清掉，全部在**临时实例**上做 SQL 断言。**清队列单独一段，只在 unit `inactive` 时打服务器 Redis**，不写进 55432 那一段。**不把生产 API 的 `DATABASE_URL` 指到 55432**（那个进程仍连着生产 Redis）。四段的唯一写法见 §14 第 11 步。
+19. **`archive_command` 在 `mv` 前对 `.tmp` 执行 `sync`；目录 `sync` 在 `fi` 之后用 `&&` 接上，`cmp` 成功和复制成功都会刷目录**（`/bin/sync "$F.tmp"` 只刷文件内容，不刷目录项；掉电可能丢掉最终文件名，而这段不会再归档）；巡检增加 `pg-archiver-stalled`：postgres 能连上、`failed_count` 窗口增量 0、而 `now() - last_archived_time` 超过 `2 × max(archive_timeout, checkpoint_timeout)` ⇒ P1。**阈值算术只用 `pg_settings.setting` 的整数秒**（`SHOW archive_timeout` 返回 `5min`，拿去乘会得 NaN，停摆检查恒不告警）；`SHOW` 的 `5min` 形态只写进证据文件给人看。**停摆判定按这个顺序**：`last_archived_time` 为空记 `insufficient-samples`，不记告警；否则 `prev === undefined` 才是首跑（`prev` 为 0 不是首跑，`!prev` 会把基线 0 当成首跑、与失败增量同报）；两者都过了，并且失败计数增量是 0、年龄超过阈值秒数，才记 P1。**采集失败不要合成一个 else**：`psql` 失败只记 `backup-observability-unavailable`，备份目录仍能 `stat` 时 `backup-age`/`base-backup-age` 照常判定；反过来备份目录采集失败时，归档按自己的数据判定。测试把这一条钉死：归档采集抛错、备份时间未过期 ⇒ 只有 `backup-observability-unavailable`，没有 `backup-age`；备份采集抛错、归档健康 ⇒ 只有可观测性那条，归档不告。
 
 ### 0.4 本批交付八块
 
@@ -99,7 +99,7 @@
 | `docs/superpowers/specs/2026-11-26-y6-snapshot-restore-design.md:7` | Y7 启动条件=「裸机部署拓扑定案之后另立」——已满足 |
 | `scripts/production-charter.json:4` | `"trafficTier": "dev-test"` |
 | 同上 `:13/21/29/37/41` | 四项 `status: pending`（`pitr`/`pg-sync-commit`/`minio-versioning`/`restore-drill`），evidence 以「证据作废 2026-11-29」开头 |
-| `scripts/lib/gate-decision.mjs:41/42` | `CHARTER_TIERS` 三档；`CHARTER_VOID_MARKER='证据作废'` |
+| `scripts/lib/gate-decision.mjs:40/42` | `CHARTER_TIERS` 三档；`CHARTER_VOID_MARKER='证据作废'` |
 | 同上 `:44-72` | `decideCharter`：作废标记只允许 `pending`（`:53-61`，任何档） |
 | `deploy.sh:58-88` | `preflight()`：`:63` 脏树、`:65` 祖先、`:81` 本地 `prisma migrate deploy`、`:86` charter、`:87` gate-collab；`:70-71` `--skip-preflight` |
 | `deploy.sh:123-125` | `wait_api_ready()`（60s 短轮询——仅部署链用，事故工序不调用） |
@@ -242,11 +242,11 @@ sudo -u postgres rm /var/lib/postgresql/wal-archive/.write-probe
 wal_level = replica
 archive_mode = on
 archive_timeout = 300
-archive_command = 'F="/var/lib/postgresql/wal-archive/%f"; if [ -f "$F" ]; then /usr/bin/cmp -s "%p" "$F"; else /bin/cp "%p" "$F.tmp" && /bin/sync "$F.tmp" && /bin/mv "$F.tmp" "$F" && /bin/sync /var/lib/postgresql/wal-archive; fi'
+archive_command = 'F="/var/lib/postgresql/wal-archive/%f"; if [ -f "$F" ]; then /usr/bin/cmp -s "%p" "$F"; else /bin/cp "%p" "$F.tmp" && /bin/sync "$F.tmp" && /bin/mv "$F.tmp" "$F"; fi && /bin/sync /var/lib/postgresql/wal-archive'
 ```
 
 - `archive_mode` 只在重启后生效（`systemctl restart postgresql`，非 reload）。
-- **`.tmp` 必须在 `mv` 前 `sync`，目录必须在 `mv` 后 `sync`**：崩在 rename 前后都不会把未落盘的段当成「已归档」，也不会因为目录项未落盘而永久丢掉一个已经被 PostgreSQL 记账的段名。目标已存在走 `cmp -s` 幂等，不做二次覆盖。
+- **`.tmp` 必须在 `mv` 前 `sync`；目录 `sync` 只有一处，在 `fi` 之后用 `&&` 接上**——`cmp` 成功和复制成功都会刷目录。崩在 rename 前后都不会把未落盘的段当成「已归档」，也不会因为目录项未落盘而永久丢掉一个已经被 PostgreSQL 记账的段名。**目录 `sync` 不能放在 `else` 里**：`mv` 已成功而目录 `sync` 失败时，PostgreSQL 重试会看见目标文件、`cmp` 成功、返回 0，目录项从此不再刷盘；掉电后这个段名会丢，而且不会再归档。目标已存在走 `cmp -s` 幂等，不做二次覆盖。**spec §3.2、`deploy/postgres/99-y7-pitr.conf` 与 plan Task 9 都用上面这一行。**
 - 启用后立刻：
 
 ```bash
@@ -283,7 +283,7 @@ PGHOST=127.0.0.1 PGPORT=5432 PGDATABASE=flowweb PGUSER=flowweb_backup \
 - 解析规则只有一行：`START WAL LOCATION: … (file <24 hex>)`；对不上就 `die`，**不删任何 WAL、不猜段名**。
 - **脚本开头删掉上次留下的 `.base-*.partial`**——失败的 plain 目录有一整份数据目录那么大，留着会每晚叠一份。
 - 只在新备份发布成功之后把 `base-*` 收到 2 份（`.partial` 不算一份），再对**剩下最老那份**的起始段跑 `pg_archivecleanup`。
-- **磁盘已超 85% 时直接 `die`，不删 WAL，也不删已完成的 `base-*`。`pg_archivecleanup` 失败只多留 WAL，不 `die`。**
+- **`used` 不是整数，或者大于 85，就 `die`：不删 WAL，不删已经完成的 `base-*`。`pg_archivecleanup` 失败只打警告，不多删。** 与同仓 `pg-dump-daily.sh:54-55` 和 `--bits-only` 是同一句——探测失败即退出；不许把 `used` 设成 0 继续，那会把水位门绕开。
 
 **体积口径（v3 的「上限」撤回）**：`archive_timeout=300` 只保证**有提交时最迟 300 秒切出一段 16MB**；写得比这快，段会更密，**体积没有这个顶**。这台机器一旦打开归档，空闲也会按 `archive_timeout`（且期间有过任何 WAL 活动，含一次 checkpoint）的节奏出段，量级约 **4.6GB/天**（16MB × 288）；两份日备之间大约留两天，约 **9GB**。现有约 **61GB** 空闲放得下；26 小时的 `base-backup-age` 会在磁盘被写满之前变红。磁盘真满时 `archive_command` 失败、`pg-archiver-failed` 会红。归档是否停摆归 §4 的 `pg-archiver-stalled`（阈值 `2 × max(archive_timeout, checkpoint_timeout)`），**不靠「最后归档时间」单点告警**。
 
@@ -299,7 +299,7 @@ PGHOST=127.0.0.1 PGPORT=5432 PGDATABASE=flowweb PGUSER=flowweb_backup \
 
 ### 3.6 备份角色 `flowweb_backup`
 
-新建 `flowweb_backup`：`LOGIN`、`REPLICATION`、`pg_read_all_data`、`pg_monitor`。**口令只放在 `/home/ubuntu/.pgpass`（0600）。**
+新建 `flowweb_backup`：`LOGIN`、`REPLICATION`、`pg_read_all_data`、`pg_monitor`。**口令只用 `[A-Za-z0-9]`，只放在 `/home/ubuntu/.pgpass`（0600）；建角色的 SQL 写进 0600 文件、执行完立刻删除。口令不进命令行、不进证据、不进 shell 历史。**
 
 **应用角色 `flowweb` 不加 `REPLICATION`，也不加 `pg_monitor`。** `pg_dump`、`pg_basebackup`、巡检读 `pg_stat_archiver` 都走 `flowweb_backup`。
 
@@ -332,15 +332,20 @@ PGHOST=127.0.0.1 PGPORT=5432 PGDATABASE=flowweb PGUSER=flowweb_backup \
 
 ```bash
 # 建角色（superuser）。pg_hba 是 scram-sha-256——没有口令时两个探针都会失败，后面的归档和 cron 全部做不了。
-# 带口令的 SQL 放 0600 临时文件用 -f 执行，执行完立刻删除；口令不进命令行、不进证据文件。
+# 口令只用 [A-Za-z0-9]，用 read -rs 读进变量：不进命令行、不进证据、不进 shell 历史。
+# SQL 写进 0600 文件，执行完立刻删除。文件是 ubuntu 的 0600，postgres 读不了（-f 会 permission denied），
+# 所以由 ubuntu 侧 shell 重定向喂 psql 的 stdin——等价于 -f，口令不进任何进程的命令行。
 umask 077
+read -rs -p 'flowweb_backup 口令: ' PW; echo
+[[ "$PW" =~ ^[A-Za-z0-9]+$ ]] || { echo '口令只允许 [A-Za-z0-9]'; unset PW; exit 1; }
 PW_FILE=$(mktemp /home/ubuntu/.y7-role-pw.XXXXXX)          # mktemp 已是 0600
-printf "CREATE ROLE flowweb_backup LOGIN REPLICATION PASSWORD '%s';\n" '<口令>' > "$PW_FILE"
-sudo -u postgres psql -f "$PW_FILE"
+printf "CREATE ROLE flowweb_backup LOGIN REPLICATION PASSWORD '%s';\n" "$PW" > "$PW_FILE"
+sudo -u postgres psql -v ON_ERROR_STOP=1 < "$PW_FILE"
 rm -f "$PW_FILE"
 sudo -u postgres psql -c "GRANT pg_read_all_data, pg_monitor TO flowweb_backup;"
-# /home/ubuntu/.pgpass（0600）: 127.0.0.1:5432:*:flowweb_backup:<同一口令>
+printf '127.0.0.1:5432:*:flowweb_backup:%s\n' "$PW" > /home/ubuntu/.pgpass
 chmod 600 /home/ubuntu/.pgpass
+unset PW
 # 探针：环境变量传参，命令行不含口令
 PGHOST=127.0.0.1 PGPORT=5432 PGDATABASE=flowweb PGUSER=flowweb_backup \
   pg_basebackup -D /tmp/y7-bb-probe -Fp -X stream
@@ -387,7 +392,8 @@ PGHOST=127.0.0.1 PGPORT=5432 PGDATABASE=flowweb PGUSER=flowweb_backup \
      systemctl show -p ActiveState --value flowweb-pm2 | grep -qx inactive || { echo 'unit 非 inactive'; exit 1; }
      # 行首锚=argv[0] 必须是 node/PM2；检查命令自身（ps/grep/bash -c）的 argv[0] 不是它们，天然排除。
      # v6 的 pgrep -af 'dist/main.js|…' 匹配自身命令行，30 秒证明恒失败——禁用。
-     if ps -eo args= | grep -Eq '^(node|/usr/bin/node|/usr/bin/pm2-runtime|PM2)( .*)?(pm2-runtime|dist/main\.js|dist/main-worker\.js)'; then
+     # ^(PM2|pm2) ：pm2 把 God 进程标题改成 "PM2 v…: God Daemon"，里面没有 pm2-runtime/dist 路径——不单列就漏过去。
+     if ps -eo args= | grep -Eq '^(PM2|pm2) |^(node|/usr/bin/node|/usr/bin/pm2-runtime)( .*)?(pm2-runtime|dist/main\.js|dist/main-worker\.js)'; then
        echo '残留进程'; exit 1
      fi
      sleep 1
@@ -395,7 +401,7 @@ PGHOST=127.0.0.1 PGPORT=5432 PGDATABASE=flowweb PGUSER=flowweb_backup \
    echo 'inactive-30s-no-process'
    ```
 
-   **这 30 秒里不要跑 `pm2 start`。** v6 的 `pgrep -af 'dist/main.js|…'` 会匹配到自己的命令行，30 秒证明会永远失败；这里用 `ps` 行首锚排除自身。
+   **这 30 秒里不要跑任何 `pm2` 命令（含 `pm2 list`）**——`^(PM2|pm2) ` 会把它算成残留进程。v6 的 `pgrep -af 'dist/main.js|…'` 会匹配到自己的命令行，30 秒证明会永远失败；这里用 `ps` 行首锚排除自身。pm2 把 God 进程的标题改成 `PM2 v…: God Daemon`，里面没有 `pm2-runtime`、也没有 `dist/main.js`——只锚 node 路径时 God 进程会漏过去，所以行首单列 `^(PM2|pm2) `。**进程检查只有这一条命令，spec §3.7、§14 段 A 与 plan Task 13 同一句。**
 
    **锁的路径就是 `COLLAB_SPOOL_DIR` 本身**（`ecosystem.config.cjs:34` 写死），也就是 `restoreLockPresent()` 做 `stat(join(this.dir,'restore.lock'))` 的那个目录（`collab-spool.service.ts:543-546`）。**不在 owner 子目录里。**
 
@@ -483,16 +489,18 @@ PGHOST=127.0.0.1 PGPORT=5432 PGDATABASE=flowweb PGUSER=flowweb_backup \
    ```
 
    - 两边**集合全等** ⇒ 什么都不部署，直接跳到第 9 步。
-   - **不等** ⇒ 在本地检出「目录名集合等于恢复库列表」的那个修订，构建，再 `./deploy.sh api --bits-only --migration-head <该修订排序后的最后一项>` 上传。该函数**在 `preflight` 之前分派返回**：不跑 preflight、不跑 migrate、不调用现有 pm2 行、不 `systemctl`；上传前先过与 `deploy_api` 相同的磁盘水位，远端先确认 `flowweb-pm2` 的 `ActiveState=inactive`，只上传到 `dist.next`/`packages/shared/dist.next`/`prisma.next`/`src.next`，再在同一个 `set -e` 远程脚本里一次性换上（正向三步 `rm -rf X.prev` → `[ ! -d X ] || mv X X.prev` → `mv X.next X`），换完才 `prisma generate`。
+   - **不等** ⇒ 在本地检出「目录名集合等于恢复库列表」的那个修订，构建，再 `./deploy.sh api --bits-only --migration-head <该修订排序后的最后一项>` 上传。该函数**在 `preflight` 之前分派返回**：不跑 preflight、不跑 migrate、不调用现有 pm2 行、不 `systemctl`；上传前先过与 `deploy_api` 相同的磁盘水位，远端先确认 `flowweb-pm2` 的 `ActiveState=inactive`，只上传到 `dist.next`/`packages/shared/dist.next`/`prisma.next`/`src.next`，再在同一个 `set -e` 远程脚本里一次性换上（正向三步 `rm -rf X.prev` → `[ ! -d X ] || mv X X.prev` → `mv X.next X`，三步用分号配 `set -e`），换完再换五个清单文件（先 `cp` 成 `.prev`）、原样接 `deploy_api` 的条件 install（两个分支各带 `prisma generate`），最后 `deploy_web`。
    - 上传后**在服务器上再比一次集合**；仍不等 ⇒ **unit 保持停止，`restore.lock` 保持不删**。**不拿当前 HEAD 去盖一个更老的库。**
    - 服务器 `/home/ubuntu/flowweb` 没有 `.git`——切发布物只能本地用该修订 `--bits-only` 上传，不能 `git checkout`。**不要把迁移笔数写死。**
 
-   **`./deploy.sh api --bits-only --migration-head <name>` 的契约（七条，实现与文本锚测试同源）：**
+   **`./deploy.sh api --bits-only --migration-head <name>` 的契约（八条，实现与文本锚测试同源）：**
 
-   1. **在 `case api` 里、`preflight` 之前进入 `deploy_api_bits_only` 并 `exit`。** 不跑 preflight，不跑 `migrate deploy`，不调用现有那几行 `pm2 startOrReload`，不 `systemctl`。
-   2. **本地 `apps/api/prisma/migrations` 按名字排序的最后一项必须等于 `--migration-head`**，否则退出，**什么都不上传**。
-   3. **远端先确认 `flowweb-pm2` 的 `ActiveState=inactive`**（`systemctl show -p ActiveState --value flowweb-pm2`）。不是 `inactive` 就退出，不上传。
-   4. **只上传到 `dist.next`、`packages/shared/dist.next`、`prisma.next`、`src.next`**，再在**同一个 `set -e` 远程脚本**里一次性换上 `dist`、`packages/shared/dist`、`prisma`、`src`。正向三步**每个目录都逐字相同**，与 `deploy_web` 是同一份：
+   1. **只允许配 `api`。** 配上 `--rollback`，或配上 `web` / `full` / `ffprobe`，直接退出 1。这条校验放在旗标解析之后、`case "$MODE"` 之前；**`case` 只改 `api)` 这一支，其余分支不动**。
+   2. **在 `case api` 里、`preflight` 之前进入 `deploy_api_bits_only` 并 `exit`。** 不跑 preflight，不跑 `migrate deploy`，不调用现有那几行 `pm2 startOrReload`，不 `systemctl`。
+   3. **本地 `apps/api/prisma/migrations` 按名字排序的最后一项必须等于 `--migration-head`**，否则退出，**什么都不上传**。
+   4. **远端先确认 `flowweb-pm2` 的 `ActiveState=inactive`**（`systemctl show -p ActiveState --value flowweb-pm2`）。不是 `inactive` 就退出，不上传。
+   5. **上传前先过磁盘水位**，与 `deploy_api` 同一判据：`df --output=pcent /` 的 `USED` 不是整数或 `>85` 即退出，**什么都不上传**。
+   6. **只上传到 `dist.next`、`packages/shared/dist.next`、`prisma.next`、`src.next`**，再在**同一个 `set -e` 远程脚本**里一次性换上 `dist`、`packages/shared/dist`、`prisma`、`src`。正向三步**每个目录都相同**，与 `deploy_web` 同形，**三步用分号配 `set -e`**：
 
       ```
       rm -rf X.prev
@@ -500,12 +508,11 @@ PGHOST=127.0.0.1 PGPORT=5432 PGDATABASE=flowweb PGUSER=flowweb_backup \
       mv X.next X
       ```
 
-      **这是发布形态，不是回滚形态。** §8.1 的 `rm -rf X.next && mv X X.next && mv X.prev X` 只能用于「已经换上去、要退回旧一份」；把它当发布命令会先删掉刚上传的 `.next`、再把旧目录搬回原处——脚本退出 0 但什么都没换。
-   5. **上传前先过磁盘水位**，与 `deploy_api` 同一判据：`df --output=pcent /` 的 `USED` 不是整数或 `>85` 即退出，**什么都不上传**。
-   6. **换完才 `prisma generate`。**
-   7. **同一 git SHA 的 web dist 用现有 `deploy_web` 那种只换目录的方式上传**（`tar | ssh` 解 `dist.next` → `mv`）；**web 上传不重启 API**。
+      **不要收成一条没有大括号的 `&&` 链**：`rm -rf X.prev && [ ! -d X ] || mv X X.prev && mv X.next X` 在旧目录不存在时会短路，新目录换不上去。**这是发布形态，不是回滚形态。** §8.1 的 `rm -rf X.next && mv X X.next && mv X.prev X` 只能用于「已经换上去、要退回旧一份」；把它当发布命令会先删掉刚上传的 `.next`、再把旧目录搬回原处——脚本退出 0 但什么都没换。**远程脚本中途非 0 退出时 unit 保持停止**；某个目录同时有 `X` 和 `X.prev` 时，才用 §8.1 的回滚三步；`X` 已经不在、只剩 `X.prev` 时，执行 `mv X.prev X`。
+   7. **四目录换完后，五个清单文件先 `cp` 成同名 `.prev` 再覆盖**：根 `package.json`、`apps/api/package.json`、`apps/web/package.json`、`packages/shared/package.json`、`pnpm-lock.yaml`。**然后原样抄 `deploy.sh` 里按 `.installed-lock-sha` 判断的那段 install**（`deploy.sh:267-276`：本地 `pnpm-lock.yaml` 的 sha 与服务器 `.installed-lock-sha` 相同就只 `npx prisma generate`；否则 `pnpm install --frozen-lockfile`、`npx prisma generate`，再写回 `.installed-lock-sha`）。**运行时依赖在服务器 `node_modules`，`prisma generate` 也靠它**——只换 dist/src/prisma/shared 时，坏迁移回退后旧 dist 会配上新依赖。这段的两个分支各自已带 `npx prisma generate`，不另加。**不跑 migrate，不调 pm2，不 `tar scripts/`**（`--bits-only` 不覆盖 `scripts/`，否则旧修订会把 `clear-bull-prefix.mjs` 冲掉）。
+   8. **然后再 `deploy_web`**：同一 git SHA 的 web dist 用现有 `deploy_web` 那种只换目录的方式上传（`tar | ssh` 解 `dist.next` → `mv`）；**web 上传不重启 API**。
 
-   **文本锚测试钉死**：`deploy_api_bits_only` 函数体内**没有** `migrate deploy`、**没有** `pm2 startOrReload`、**没有** `cutover_api`、**没有** `mv X.prev X` 这一回滚搬回动作；四目录的换法只有 `rm -rf X.prev` / `[ ! -d X ] || mv X X.prev` / `mv X.next X` 这一种形态（上传段里 `rm -rf X.next` 是清空暂存目录，合法）；且分派位置的 `--bits-only` 分支在 `preflight` 调用之前。
+   **文本锚测试钉死**：`deploy_api_bits_only` 函数体内**没有** `migrate deploy`、**没有** `pm2 startOrReload`、**没有** `cutover_api`、**没有** `mv X.prev X` 这一回滚搬回动作、**没有** `scripts/` 的 `tar`；四目录的换法只有 `rm -rf X.prev` / `[ ! -d X ] || mv X X.prev` / `mv X.next X` 这一种形态（上传段里 `rm -rf X.next` 是清空暂存目录，合法）；体内**有** `pnpm install --frozen-lockfile`、有 `df --output=pcent`、有五个清单文件；分派位置的 `--bits-only` 分支在 `preflight` 调用之前；`--bits-only` 配 `--rollback`、`web`、`full`、`ffprobe` 四种组合都退出 1，且输出提到 `--bits-only`。
 
 9. **清掉 `REDIS_URL` 指向的库里的 `bull:*`，扫到空为止，再启动 unit。**
 
@@ -516,7 +523,7 @@ PGHOST=127.0.0.1 PGPORT=5432 PGDATABASE=flowweb PGUSER=flowweb_backup \
    ```
 
    - **不能一边 SCAN 一边 DEL**——哈希表扩容时会漏键。unit 已停、没有新写入，所以**循环到一整轮 `SCAN MATCH bull:*` 结果为空**为止；最后再扫一次，**末次复查要把游标走回 `'0'` 的一整轮**逐页判空（空页且游标非 0 时后面还有键），计数不是 0 就退出非 0。
-   - 脚本从环境里的 `REDIS_URL` 用 `URL` 解析**库号和口令**（无库号落到 0；无口令不设 auth），口令只进进程环境；只 `SCAN`/`DEL`，**拒绝任何 flush**。
+   - 脚本从环境里的 `REDIS_URL` 用 `URL` 解析**库号和口令**（无库号落到 0；无口令不设 auth），口令只进进程环境；只 `SCAN`/`DEL`，**拒绝任何 flush**。**脚本源码（含注释、字符串）不得出现 `flushdb`/`flushall` 两词**——测试是整文件匹配，注释写「禁止整库清空」。**只在 unit `inactive` 时跑**：unit 还在跑时 worker 会继续写入，循环也停不下来（§14 段 D）。
    - **测试只断言「循环直到 0」**：注入多轮非空页 + 末次一整轮为空页，断言 `calls === ['0','7','0','0']`、删除键序、末次复查页数 **4**；**不要断言「插 300 键单遍扫仍留键」**——Redis 扩容/缩容时的键搬迁未定义，那种夹具会变成对实现的误约束。
    - **不要按 `queue.constants.ts` 点名删**：`execution-daemon.module.ts:63-64` 还有 `subscription-expire` 与 `subscription-grant-credit`，`team.module.ts:24-25` 还有 `team-recharge-close-expired`/`team-recharge-active-query`，`storyboard.constants.ts:5` 还有 `stitch`。前缀 `bull` 是 `app.module.ts:57` 与 `worker.module.ts:141` 写死的——**按前缀清才覆盖得全**。
    - **禁止 `FLUSHDB`**：同一 URL 上还有认证用的键。
@@ -643,24 +650,29 @@ host all postgres 127.0.0.1/32 trust
 | 检查 | 红条件 |
 |---|---|
 | `pg-archiver-failed` | 窗口增量 > 0，记 P1；计数回落只重基线 |
-| `pg-archiver-stalled` | postgres 能连上、`failed_count` 窗口增量 0、而 `now() - last_archived_time` 超过 `2 × max(archive_timeout, checkpoint_timeout)`，记 P1；`last_archived_time` 为空（还没归档过）记 `insufficient-samples` |
+| `pg-archiver-stalled` | `last_archived_time` 为空记 `insufficient-samples`，不记告警；否则 `prev === undefined` 才是首跑（记 `insufficient-samples`）；两者都过了，并且 `failed_count` 窗口增量 0、而 `now() - last_archived_time` 超过 `2 × max(archive_timeout, checkpoint_timeout)` 秒，记 P1。秒数只读 `pg_settings.setting` |
 | `backup-age` | 没有 `daily-*.dump`，或最新一份 mtime 超过 26 小时，记 P1 |
 | `base-backup-age` | 没有 `base-*`，或最新一份超过 26 小时，记 P1 |
 
-- `psql` 不存在、连接失败、权限失败 → 记 `backup-observability-unavailable` **P1**；**备份目录仍能 `stat` 时，`backup-age`/`base-backup-age` 照常判定**（两项采集各自 try/catch，不做成一个 else）。
+- `psql` 不存在、连接失败、权限失败 → 记 `backup-observability-unavailable` **P1**；**备份目录仍能 `stat` 时，`backup-age`/`base-backup-age` 照常判定**（两项采集各自 try/catch，不做成一个 else）。反过来，备份目录采集失败时归档按自己的数据判定——归档采集抛错、备份时间未过期 ⇒ 只有 `backup-observability-unavailable`，没有 `backup-age`；备份采集抛错、归档健康 ⇒ 只有可观测性那条。
 - **空闲库很久没有新归档段是正常的**——用 `pg-archiver-stalled` 配合 `failed_count` 判定，不用「最后归档时间」单点告警。`archive_timeout=300` 且服务器在跑 checkpoint 时，健康的归档大约每 5 分钟有新段；**证据里不要写「空闲库长时间没有新段是正常的」当解释**——那句话会把这条 P1 解释掉。
 - 没有 `base-backup-age` 时，dump 每天成功而 base 连续失败，巡检仍绿，WAL 会涨到撑满磁盘。26 小时告警远早于撑满。
 - **阈值不写死 5 分钟**：`2 × max(archive_timeout, checkpoint_timeout)` 的算术**只用 `pg_settings.setting` 的纯秒整数**；`SHOW` 的 `5min` 形态只写进证据文件给人看。默认组合下 = 2 × 300s = 600s。
-- **停摆判定的首跑判据是 `prev === undefined`**：`prev` 来自 `last.counters['pg_stat_archiver.failed_count']`，用 `!prev` 会把「基线本来就是 0」错认成首跑，失败增量与停摆同时报。
+- **停摆判定按这个顺序**：`last_archived_time` 为空，记 `insufficient-samples`，不记告警；否则 `prev === undefined` 才是首跑——`prev` 来自 `last.counters['pg_stat_archiver.failed_count']`，`prev` 为 0 不是首跑，`!prev` 会把「基线本来就是 0」错认成首跑，失败增量与停摆同时报；两者都过了，并且失败计数增量是 0、年龄超过 `2 × max(archive_timeout, checkpoint_timeout)` 秒，才记 P1。秒数只读 `pg_settings.setting`。代码块见 §4.2.1，与 plan Task 6 是同一段。
 
 ### 4.2.1 `pg-archiver-stalled` 的判定形态
 
 ```js
-const prev = last?.counters?.[key];
-if (prev === undefined) findings.push(insuff('pg-archiver-stalled', '首跑基线'));
-else if (ar.failedCount === prev && now - ar.lastArchivedAtMs > stallMs)
-  findings.push({ check: 'pg-archiver-stalled', level: 'P1', /* ... */ });
+if (ar.lastArchivedAtMs === null) {
+  findings.push(insuff('pg-archiver-stalled', '尚无 last_archived_time'));
+} else if (prev === undefined) {
+  findings.push(insuff('pg-archiver-stalled', '首跑基线'));
+} else if (ar.failedCount === prev && now - ar.lastArchivedAtMs > stallMs) {
+  findings.push({ check: 'pg-archiver-stalled', level: 'P1', detail: '...' });
+}
 ```
+
+`prev` 是 `last?.counters?.['pg_stat_archiver.failed_count']`，`stallMs = 2 × max(archiveTimeoutS, checkpointTimeoutS) × 1000`，两个秒数来自 `pg_settings.setting`。`prev === 0` 是已有基线；写成 `!prev` 会把基线 0 当成首跑。
 
 ### 4.3 实现纪律
 
@@ -674,6 +686,8 @@ else if (ar.failedCount === prev && now - ar.lastArchivedAtMs > stallMs)
 `check-collab-health.test.mjs` 有 41 个用例、**3 处 `deepEqual(findings, [])`（`:266/416/426`）**。
 
 **这三处保持为「结果就是空」**——测试夹具提供**归档增量 0**、**未过期的 `last_archived_time`** 和**未过期的备份时间**（`daily-*`/`base-*` 的 mtime 都在 26h 内）。**把这几键过滤掉再比较，会把健康路径的回归藏起来。**
+
+**再补一条夹具把「两项采集各自独立」钉死**：归档采集抛错、备份时间未过期 ⇒ 只有 `backup-observability-unavailable`，没有 `backup-age`；备份采集抛错、归档健康 ⇒ 只有可观测性那条，归档按自己的数据判定。停摆判定另加两例：基线已在但 `last_archived_time` 为空仍是 `insufficient-samples`、不记告警；基线为 0 时超阈值只报停摆、不报失败增量。
 
 ---
 
@@ -715,7 +729,7 @@ else if (ar.failedCount === prev && now - ar.lastArchivedAtMs > stallMs)
 decideGateEvidence(tier, violations) →
   violations 空                  ⇒ { verdict:'pass',       blocking:false }
   tier === 'production' 且有违规 ⇒ { verdict:'fail',       blocking:true  }
-  其他合法档且有违规             ⇒ { verdict:'red-honest', blocking:false }
+  其他合法档（dev-test/beta）且有违规 ⇒ { verdict:'red-honest', blocking:false }
   非法档                         ⇒ { verdict:'fail',       blocking:true  }
 ```
 
@@ -736,7 +750,7 @@ decideGateEvidence(tier, violations) →
 ### 6.4 测试形态
 
 - 探针在测试里直接调用纯函数（三态 + 非法档）。
-- **`main()` 测试用夹具钉退出码**：有违规且 `dev-test` → 0；有违规且 `production` → 1；无违规且 `production` → 0。
+- **`main()` 测试用夹具钉退出码**：有违规且 `dev-test` → 0；有违规且 `beta` → 0（`decideGateEvidence('beta', ['x'])` 的 verdict 是 `red-honest`、blocking 是 `false`）；有违规且 `production` → 1；无违规且 `production` → 0。档位数组只用 `gate-decision.mjs:40` 现有的 `CHARTER_TIERS`，不另抄一份。
 - **不要把「今天这六份 manifest 是红的」写进永久测试。**
 - V6 的现场干跑仍期望 production 档 `check-gate-evidence` 为红。
 
@@ -781,7 +795,7 @@ decideGateEvidence(tier, violations) →
 | 工序第 2 步的 `pg_switch_wal`（或补 WAL）已完成，**未换数据目录** | 多了一段归档 | 无需回滚（多一段归档无害）。按需删锁 + `systemctl start flowweb-pm2` + 装回 cron |
 | 工序第 5 步的 `main` 改名已完成，**新目录未就位或 PG 未起** | 生产数据目录名变了 | `mv main.pre-restore-<ts> main` + `chown postgres:postgres` + `systemctl start postgresql`；**删 `restore.lock` 前先确认库是原库**（原库意味着 `historyId` 未换，锁必须清掉，否则启动会 fail-closed） |
 | 工序第 7 步的 DO 块已提交，**unit 未起** | `historyId` 已换代；租约行已清 | **不可逆**。旧 spool 段已判定为旧代，只能向前。此时照样删锁 + `systemctl start flowweb-pm2`；**不要试图改回 `historyId`**（那会让旧段重新可被收养） |
-| 工序第 8 步已用 `--bits-only` 覆盖了发布物，**unit 未起** | 服务器上的 dist/prisma/src/shared dist 已是新一份 | **回滚形态（只在这一行使用，绝不用于发布）**：对四个目录逐个 `rm -rf X.next && mv X X.next && mv X.prev X`——先把当前新一份挪到 `.next`、再把 `.prev` 搬回来，`.next` 里保留的是刚换上的那一份。`packages/shared/dist`、`prisma`、`src` 同款。**不执行 `rollback_api` 里的 `pm2 startOrReload`**。bump 之后同样不改回旧 `historyId` |
+| 工序第 8 步已用 `--bits-only` 覆盖了发布物，**unit 未起** | 服务器上的 dist/prisma/src/shared dist、五个清单文件已是旧修订那一份；条件 install 若已跑，`node_modules` 也已跟着换 | **先看每个目录的状态**：`X` 与 `X.prev` 同时在，才用**回滚形态（只在这一行使用，绝不用于发布）**——`rm -rf X.next && mv X X.next && mv X.prev X`：先把当前那一份挪到 `.next`、再把 `.prev` 搬回来，`.next` 里保留的是刚换上的那一份。`X` 已经不在、只剩 `X.prev` 时，执行 `mv X.prev X`。`packages/shared/dist`、`prisma`、`src` 同款。五个清单文件同样从各自的 `.prev` 搬回。**install 若已执行**：搬回清单后，在服务器上按搬回的 `pnpm-lock.yaml` 重跑 `pnpm install --frozen-lockfile` 与 `cd apps/api && npx prisma generate`，再 `sha256sum pnpm-lock.yaml \| cut -d' ' -f1 > .installed-lock-sha`（不经 deploy.sh，不起 unit）。**不执行 `rollback_api` 里的 `pm2 startOrReload`**。bump 之后同样不改回旧 `historyId` |
 | 工序第 9 步的 `clear-bull-prefix.mjs` 已执行，**`systemctl start` 未执行** | 队列为空 | 不可逆但无害：repeatable 在 `onModuleInit` 重建；被清掉的一次性 job 由 `verifyActive` 按 PG 行收敛 |
 
 **红线**：bump 提交之后不要「回滚到旧 `historyId`」、不要「把旧 spool 段放回去」。这两件都会把已回滚的帧重新变成可回放。
@@ -793,14 +807,14 @@ decideGateEvidence(tier, violations) →
 | # | 判据 | 红相（今天） |
 |---|---|---|
 | V1 | `crontab -l` 是**三行**，且 `.data` 已存在 | `no crontab`；`.data` 不存在 |
-| V2 | `archive_mode=on`、`archive_timeout=5min`、归档目录有段、一份**普通格式** `base-*`、`backup_label` 能解析、`pg_archivecleanup` 按最老 base 跑过、`flowweb_backup` 四项权限齐（LOGIN/REPLICATION/pg_read_all_data/pg_monitor）且**有口令**（`.pgpass` 库名 `*`）、`pg_basebackup` 与 `pg_stat_archiver` 两个探针都成功过、**`flowweb` 角色仍是 `rolreplication=false` 且无 `pg_monitor`**、`archive_command` 含**文件 `sync`（`mv` 前）与目录 `sync`（`mv` 后）**且不一致探针五步走完并清场、**`sg walarchive -c` 写探针通过** | `archive_mode=off`、`archive_timeout=0`、无 base、无角色、无 `.pgpass` |
+| V2 | `archive_mode=on`、`archive_timeout=5min`、归档目录有段、一份**普通格式** `base-*`、`backup_label` 能解析、`pg_archivecleanup` 按最老 base 跑过、`flowweb_backup` 四项权限齐（LOGIN/REPLICATION/pg_read_all_data/pg_monitor）且**有口令**（`.pgpass` 库名 `*`）、`pg_basebackup` 与 `pg_stat_archiver` 两个探针都成功过、**`flowweb` 角色仍是 `rolreplication=false` 且无 `pg_monitor`**、`archive_command` 含**文件 `sync`（`mv` 前），目录 `sync` 只有一处、在 `fi` 之后用 `&&` 接上**且不一致探针五步走完并清场、**`sg walarchive -c` 写探针通过** | `archive_mode=off`、`archive_timeout=0`、无 base、无角色、无 `.pgpass` |
 | V3 | 临时实例 `data_directory` 在 `/tmp/y7-pitr-drill-<ts>/data`、**自带 `hba_file`/`ident_file`**、**有 `recovery.signal`**、生产 `SHOW data_directory` 不变、目标时间带时区、**探针插在 base 之后**且演练前 `pg_switch_wal` 切出的段**已在归档目录**、`recovery_target_action=pause` 且**未 promote**、**dump 轨用 `initdb` 空集群 + 断言六对象（含 `SystemHistory` 且 `historyId` 非空）** | 无装置 |
 | V4 | 四项 `pending`→`passed`；evidence **不含「证据作废」四字**；`restore-drill` 写两层；日期晚于 2026-11-14；引用 `gate-evidence/` 路径 | 四项 pending + 作废前缀 |
 | V5 | `systemctl show flowweb-pm2 -p MemoryMax` = `2306867200`；`ecosystem.config.cjs` 无 `nice`；`check-ecosystem` 有「两 app 无 nice」反向断言；runbook 不再写禁删；`pnpm verify` 绿 | 1205862400 + `nice` 五处 + runbook 禁删句 |
 | V6 | `trafficTier` 仍 `dev-test`；production 干跑 `decideCharter` 四项判 `pass`；production 干跑 `check-gate-evidence` 仍红（**预期**） | — |
 | V7 | **首份 dump 和 base 都在盘之后，跑第二轮巡检，不得再出现 `backup-age`、`base-backup-age`、`pg-archiver-failed`、`pg-archiver-stalled`**（第一轮是 `insufficient-samples` 基线；其他计数器的 insuff 仍可出现） | 四条 finding 存在但无数据 |
-| V8 | `pnpm verify` 全绿，工作树干净；`clear-bull-prefix` 的「循环直到 0」测试与 `--bits-only` 文本锚测试都在 verify 链里 | — |
-| V9 | **事故工序的判据在权威文档与 runbook 里都能逐条对上代码**：①摘三条 cron（空表 `\|\| true`）、`systemctl show -p ActiveState`=inactive **连续 30 秒**且 `ps` 行首锚展示无残留（`flowweb-pm2.service:31-32`）②`restore.lock` 写在 `COLLAB_SPOOL_DIR` 本身、**stop 返回后立刻写**（`collab-spool.service.ts:543`；`collab.gateway.ts:970`）③bump 与清租约是**用 postgres 执行的 DO 块**，缺行算成功、`owner` 非空算失败 ④**迁移名集合全等**，需要时只走 `--bits-only --migration-head`（禁 `deploy.sh full/api`，因 `deploy.sh:81/148` 的 migrate 在 `:163` pm2 之前；`--bits-only` 在 preflight 之前返回，正向三步与 `deploy_web` 同形）⑤`clear-bull-prefix.mjs` **扫到空**（末次复查走一整轮），`URL` 解析库号/口令，禁 `FLUSHDB`，禁按名单点删 ⑥生产锁探针**不 bump**，且文档写明「须有比 `epochStartedAt` 新的当前代段，否则记第二闸本次无对象」⑦客户端 `handleClientOutdatedRecovery` 三档一句（无差分从恢复库装载 / 有差分库留下并可能并回 / 强刷两档都不阻断） | 文档仍只写「停 pm2 等 15 秒 → 起 pm2」，或仍写 `deploy.sh full` 对齐，或仍用 `flowweb_backup` 跑 DO 块，或 `--bits-only` 写着回滚命令 |
+| V8 | `pnpm verify` 全绿，工作树干净；`clear-bull-prefix` 的「循环直到 0」测试与 `--bits-only` 文本锚测试都在 verify 链里——后者断言体内有 `pnpm install --frozen-lockfile`、体内没有 `scripts/` 的 `tar`；前者断言脚本源码（含注释）不含 flush 两词 | — |
+| V9 | **事故工序的判据在权威文档与 runbook 里都能逐条对上代码**：①摘三条 cron（空表 `\|\| true`）、`systemctl show -p ActiveState`=inactive **连续 30 秒**且 `ps` 行首锚（含 `^(PM2\|pm2) `）展示无残留（`flowweb-pm2.service:31-32`）②`restore.lock` 写在 `COLLAB_SPOOL_DIR` 本身、**stop 返回后立刻写**（`collab-spool.service.ts:543`；`collab.gateway.ts:970`）③bump 与清租约是**用 postgres 执行的 DO 块**，缺行算成功、`owner` 非空算失败 ④**迁移名集合全等**，需要时只走 `--bits-only --migration-head`（禁 `deploy.sh full/api`，因 `deploy.sh:81/148` 的 migrate 在 `:163` pm2 之前；`--bits-only` 在 preflight 之前返回、只配 `api`，正向三步与 `deploy_web` 同形，四目录换完先换五个清单文件、再原样接条件 install，不 `tar scripts/`）⑤`clear-bull-prefix.mjs` **扫到空**（末次复查走一整轮），`URL` 解析库号/口令，禁 `FLUSHDB`，禁按名单点删 ⑥生产锁探针**不 bump、从 `stop` 开始**，且文档写明「须有比 `epochStartedAt` 新的当前代段，否则记第二闸本次无对象」；清队列只在 unit `inactive` 时打服务器 Redis，不写进 55432 那一段⑦客户端 `handleClientOutdatedRecovery` 三档一句（无差分从恢复库装载 / 有差分库留下并可能并回 / 强刷两档都不阻断） | 文档仍只写「停 pm2 等 15 秒 → 起 pm2」，或仍写 `deploy.sh full` 对齐，或仍用 `flowweb_backup` 跑 DO 块，或 `--bits-only` 写着回滚命令或没带条件 install，或清队列写进了 55432 那一段 |
 
 ---
 
@@ -809,7 +823,7 @@ decideGateEvidence(tier, violations) →
 | 守卫 | 探针 | 失败分支 |
 |---|---|---|
 | `archive_command` 不一致 | §3.3 五步（当前段名 → postgres 预放坏文件 → switch → failed_count+1 → 移走 → 正确段替换且不再增） | ①目录不存在→PG 重试并记失败；②磁盘满→`cp` 失败→同；③可达（`failed_count`） |
-| `archive_command` 的 fsync | 文本锚断言命令含 `sync "$F.tmp"` 且它在 `mv` **之前**，另含 `sync /var/lib/postgresql/wal-archive` 且它在 `mv` **之后**；不一致探针里坏文件替换后目标内容正确 | ①缺文件 sync→rename 前未落盘，崩溃后归档目录可能留下空/半文件；②缺目录 sync→`mv` 已被记账而目录项可能丢，这段永久不再归档；③`cmp -s` 保留；④可达（文本+文件内容） |
+| `archive_command` 的 fsync | 文本锚断言命令含 `sync "$F.tmp"` 且它在 `mv` **之前**，另含 `sync /var/lib/postgresql/wal-archive` 且它在 `fi` **之后**（`fi && /bin/sync`——`cmp` 成功和复制成功都会刷目录）；不一致探针里坏文件替换后目标内容正确 | ①缺文件 sync→rename 前未落盘，崩溃后归档目录可能留下空/半文件；②缺目录 sync→`mv` 已被记账而目录项可能丢，这段永久不再归档；③目录 sync 放在 `else` 里→`mv` 成功而目录 sync 失败时，重试走 `cmp` 返回 0，目录项不再刷盘；④`cmp -s` 保留；⑤可达（文本+文件内容） |
 | `recovery.signal` | 删掉它再起临时实例，观察探针行不在（证伪） | ①缺失→只做 backup 一致性恢复；②存在→按 target 恢复；③可达（探针行有无） |
 | **临时实例 `pg_hba`** | 不带 `hba_file` 起 55432 → 起不来（证伪）；带两行 `pg_hba` → `sudo -u postgres` 能连 | ①缺 `hba_file`→实例无法启动；②`host all postgres 127.0.0.1/32 trust` 只对演练实例；③可达（`pg_isready -p 55432`） |
 | **备份时序（探针在 base 之后）** | 演练前先查 `pg_walfile_name`/归档目录有那段再做；反向：用插在 base 之前的行做 target → 断言读不到 | ①时序不对→演练恒假绿；②按 §3.8 第 4 步轮询文件在盘；③可达 |
@@ -817,16 +831,16 @@ decideGateEvidence(tier, violations) →
 | **真事故 promote 收尾** | 演练不 promote；真事故在临时实例上等到 `pg_is_in_recovery()=false`、`CHECKPOINT`、`pg_ctl stop -m fast`、删 `recovery.signal`、剥 `postgresql.auto.conf` | ①暂停态目录直接换生产→起不来；②漏清 `restore_command`→生产再次进恢复；③可达（`pg_is_in_recovery`+启动日志） |
 | `backup_label` 解析 | 对 `base-*` 取 `START WAL LOCATION`，打印 24 hex | ①缺失→`die`（不猜段名、不删 WAL）；②解析失败→`die`；③可达 |
 | `pg_archivecleanup` | 对最老 base 起始段跑一次 | ①段不存在→只留多余 WAL，不 die；②权限不足→同；③可达 |
-| **systemd 拉起** | `systemctl show -p ActiveState`=inactive **且** `ps` 行首锚连续 30 秒无 `pm2-runtime`/`dist/main.js`/`dist/main-worker.js`（`Restart=on-failure`+`RestartSec=5` 面已证伪）；**停 → 立刻写锁 → 30 秒证明 →（失败则锁留着停在这里）→ 删锁**，删锁只放在 `systemctl start` 上一行；演练只在生产 unit 上做这一段 | ①只 `kill`→5s 后 unit 拉起→写回；②`stop` 后仍拉起→unit 未接管（查 `pm2 list` 残留）；③`pgrep` 自匹配→证明恒假红（v6 形态，禁用）；④可达（unit 状态+进程表） |
-| **`restore.lock` 第二闸** | **生产上只做不 bump 的探针**：**先取证**——spool 里存在至少一个当前代段，且段头 `lastWriteAtMs` **严格大于** `SystemHistory.epochStartedAt`；有对象才写 marker、起 unit → 断言 `wal_recovery_blocked` 且 `/api/ready` 非 ready；`systemctl stop`、删 marker、再起 → 断言 ready。**没有这样的段就记「第二闸本次无对象」，不记通过，也不许往 spool 里造段。不 bump、不清生产队列、不换数据目录** | ①marker 不在→时间戳栅栏零求值（忘 bump 无拦截）；②**没有比 `epochStartedAt` 新的段→写锁启动直接 ready，这次探针不能记成「第二闸已证明」**（`shouldQuarantineSegment` 只在 `lastWriteAtMs > epochStartedAtMs` 时置 `recoverySuspect`；`historyId` 不匹配只隔离段、不拒启动）；③代码只读→本批不改读面；④可达（`recoverySuspect` 计数） |
+| **systemd 拉起** | `systemctl show -p ActiveState`=inactive **且** `ps` 行首锚（§3.7 第 1 步那一条，行首单列 `^(PM2\|pm2) `——God 进程的标题是 `PM2 v…: God Daemon`）连续 30 秒无 `PM2`/`pm2-runtime`/`dist/main.js`/`dist/main-worker.js`（`Restart=on-failure`+`RestartSec=5` 面已证伪）；**停 → 立刻写锁 → 30 秒证明 →（失败则锁留着停在这里）→ 删锁**，删锁只放在 `systemctl start` 上一行；演练只在生产 unit 上做这一段 | ①只 `kill`→5s 后 unit 拉起→写回；②`stop` 后仍拉起→unit 未接管（查 `pm2 list` 残留）；③`pgrep` 自匹配→证明恒假红（v6 形态，禁用）；④只锚 node 路径→God 进程漏过去；⑤30 秒内跑了 `pm2 list`→假红；⑥可达（unit 状态+进程表） |
+| **`restore.lock` 第二闸** | **生产上只做不 bump 的探针**：**先取证**——spool 里存在至少一个当前代段，且段头 `lastWriteAtMs` **严格大于** `SystemHistory.epochStartedAt`；有对象才：**先 `systemctl stop`**（对已 active 的 unit 再 start 是空操作，锁不会被重新读）→ 写 marker → 起 unit → 断言 `wal_recovery_blocked` 且 `/api/ready` 非 ready；`systemctl stop`、删 marker、再起 → 断言 ready。**没有这样的段就记「第二闸本次无对象」，不记通过，也不许往 spool 里造段。不 bump、不清生产队列、不换数据目录** | ①marker 不在→时间戳栅栏零求值（忘 bump 无拦截）；②**没有比 `epochStartedAt` 新的段→写锁启动直接 ready，这次探针不能记成「第二闸已证明」**（`shouldQuarantineSegment` 只在 `lastWriteAtMs > epochStartedAtMs` 时置 `recoverySuspect`；`historyId` 不匹配只隔离段、不拒启动）；③代码只读→本批不改读面；④unit 已 active 时直接 start→空操作，探针假绿；⑤可达（`recoverySuspect` 计数） |
 | **bump DO 块** | 在**临时实例**（`target_port` ≠ 5432）用 **postgres** 跑整段 DO：正常提交；再造零行（改 `WHERE id = 2`）断言 `RAISE EXCEPTION` 回滚且 `historyId` 未变；把 `expiresAt` 拨到未来再跑，断言行 `owner IS NULL` | ①零行→异常回滚，锁保持、unit 停；②`owner` 非空→第二处 `RAISE`；③用 `flowweb_backup` 跑→权限失败（反例）；④可达（`SELECT historyId` 前后比对） |
-| **租约清行** | PITR 演练副本上把 `expiresAt` 置未来、`owner` 置非空 → 跑 DO 后断言行 `owner IS NULL`；再起进程断言 ready | ①不清→新进程永远拿不到 primary；②不清但等 TTL→白等且依赖墙钟；③可达（`/api/ready` 的 `lease` 字段） |
-| **BullMQ 残留** | `clear-bull-prefix.mjs` 的「循环直到 0」测试：注入多轮非空 SCAN 结果 → 断言循环继续、DEL 分批、最终一轮为空；脚本自身再扫一次断言 0。文本锚：只 `scan`/`del`、无 `flushdb`、无 `queue.constants` 点名 | ①单遍 `SCAN|DEL`→扩容漏键；②`FLUSHDB`→会清掉认证键（禁）；③`head` 管道+SIGPIPE→141 提前退出（v6 形态，禁用）；④`REDIS_URL` 无库号→落到 0；⑤可达（最终 `SCAN` 计数=0） |
-| **发布物对齐** | 恢复库 `_prisma_migrations` 已完成**名字集合** vs `apps/api/prisma/migrations` 目录名集合**全等**；反向：故意造不一致 → 断言只 `--bits-only --migration-head` 上传、`pm2` 未被调用、unit 仍 inactive；文本锚断言 `deploy_api_bits_only` 函数体内无 `migrate deploy`/`pm2 startOrReload`/`cutover_api`，且分派在 `preflight` 之前 | ①跑 `deploy.sh api`→migrate 重打+pm2 另起→写回；②只比叶子→集合差一项也放行（v6 形态，禁用）；③`generation>0` 缺列时 `assertSchemaGenerationDiscipline` 放行；④可达（unit 状态 + `_prisma_migrations` 集合） |
+| **租约清行** | PITR 演练副本上把 `expiresAt` 置未来、`owner` 置非空 → 跑 DO 后断言行 `owner IS NULL`（§14 段 C；不在临时实例上起 API） | ①不清→新进程永远拿不到 primary；②不清但等 TTL→白等且依赖墙钟；③可达（SQL 断言） |
+| **BullMQ 残留** | `clear-bull-prefix.mjs` 的「循环直到 0」测试：注入多轮非空 SCAN 结果 → 断言循环继续、DEL 分批、最终一轮为空；脚本自身再扫一次断言 0。文本锚：只 `scan`/`del`、整文件（含注释、字符串）无 `flushdb`/`flushall` 两词、无 `queue.constants` 点名；**只在 unit `inactive` 时跑**（§14 段 D，打服务器 Redis，不进 55432 那一段） | ①单遍 `SCAN|DEL`→扩容漏键；②`FLUSHDB`→会清掉认证键（禁）；③`head` 管道+SIGPIPE→141 提前退出（v6 形态，禁用）；④`REDIS_URL` 无库号→落到 0；⑤注释里写了 flush 两词→自己的绿测红；⑥unit 在跑时清→worker 继续写入，循环停不下来；⑦可达（最终 `SCAN` 计数=0） |
+| **发布物对齐** | 恢复库 `_prisma_migrations` 已完成**名字集合** vs `apps/api/prisma/migrations` 目录名集合**全等**；反向：故意造不一致 → 断言只 `--bits-only --migration-head` 上传、`pm2` 未被调用、unit 仍 inactive；文本锚断言 `deploy_api_bits_only` 函数体内无 `migrate deploy`/`pm2 startOrReload`/`cutover_api`/`scripts/` 的 `tar`、有 `pnpm install --frozen-lockfile`，且分派在 `preflight` 之前；`--bits-only` 配 `--rollback`/`web`/`full`/`ffprobe` 四种组合都退出 1 | ①跑 `deploy.sh api`→migrate 重打+pm2 另起→写回；②只比叶子→集合差一项也放行（v6 形态，禁用）；③`generation>0` 缺列时 `assertSchemaGenerationDiscipline` 放行；④只换四目录不接 install→旧 dist 配新依赖；⑤`tar scripts/`→旧修订冲掉 `clear-bull-prefix.mjs`；⑥可达（unit 状态 + `_prisma_migrations` 集合） |
 | `decideGateEvidence` | 纯函数四输入 + `main()` 夹具三档退出码 | ①manifest 不可读→violations 非空；②非法 tier→fail-closed；③可达 |
 | `backup-age`/`base-backup-age` | 改 mtime 超 26h → P1；夹具给未过期 mtime → 无 finding | ①`psql` 缺失→observability P1；②目录缺→P1；③可达 |
 | `pg-archiver-failed` | 注入 1→2 → P1；注入 2→1 → 只重基线 | ①DSN 失败→observability P1；②权限失败→同；③可达 |
-| `pg-archiver-stalled` | 注入 `failed_count` 增量 0 + `last_archived_time` 老于 `2 × max(pg_settings.setting)` → P1；`last_archived_time` 为空 → `insufficient-samples`；首跑（`prev` 未定义，即便基线是 0）→ `insufficient-samples`；夹具给未过期值 → 无 finding | ①阈值写死 5min→`checkpoint_timeout` 调大后假绿；②用 `SHOW` 的 `5min` 做算术→NaN→恒不告警；③`prev` 判据写成 `!prev`→基线 0 时与失败增量同报；④`last_archived_time` NULL 直接红→首跑误报；⑤可达（`pg_stat_archiver` 行） |
+| `pg-archiver-stalled` | 按 §4.2.1 的顺序：`last_archived_time` 为空 → `insufficient-samples`（基线已在时也为空、不记告警）；否则首跑（`prev` 未定义）→ `insufficient-samples`；两者都过、`failed_count` 增量 0 且老于 `2 × max(pg_settings.setting)` → P1；基线 0 时只报停摆、不报失败增量；夹具给未过期值 → 无 finding。**两项采集各自独立**：归档采集抛错、备份未过期 → 只有 `backup-observability-unavailable`；备份采集抛错、归档健康 → 只有可观测性那条 | ①阈值写死 5min→`checkpoint_timeout` 调大后假绿；②用 `SHOW` 的 `5min` 做算术→NaN→恒不告警；③`prev` 判据写成 `!prev`→基线 0 时与失败增量同报；④`last_archived_time` NULL 直接红→首跑误报；⑤两项采集合成一个 else→psql 挂了但 daily/base 都在的健康路径被判死；⑥可达（`pg_stat_archiver` 行） |
 
 ---
 
@@ -850,18 +864,18 @@ decideGateEvidence(tier, violations) →
 | `scripts/check-ecosystem.mjs` | 删 `:135`；**新增「两 app 无 nice」断言**；改 `:4`/`:240` | 自身 + verify |
 | `scripts/check-ecosystem.test.mjs` | 删 nice=10 专测；改 `:3`/`:17`；新增反向断言用例（两 app 都无 nice 才绿，任一有就红） | 自身 |
 | `deploy/flowweb-pm2.service` | `MemoryMax` 2200M + `:13-14` + `:19` | runbook 文本 |
-| `deploy/postgres/99-y7-pitr.conf` | 新增 drop-in（`archive_command` 含 `sync`；`archive_timeout=300`） | 无门禁 |
+| `deploy/postgres/99-y7-pitr.conf` | 新增 drop-in（`archive_command` 文件 `sync` 在 `mv` 前、目录 `sync` 在 `fi` 后；`archive_timeout=300`） | 无门禁 |
 | `deploy/postgres/pitr-template.conf` | 删除；内容并入 `99-y7-pitr.conf`；引用处同批改写 | `deploy-server-profile-2026-10.md:245`、`full-stack-backup.md` |
 | `scripts/pg-dump-daily.sh` | 改 `PGHOST`/`PGPORT`/`PGDATABASE`/`PGUSER=flowweb_backup`+`.pgpass`，DSN 不进命令行 | 自身 |
-| `scripts/pg-basebackup-daily.sh` | 新增（`-Fp -X stream` + `.partial` 发布 + 24hex 解析 + 保留 2 份 + `pg_archivecleanup` + 开头清 `.partial` + >85% die） | `docs` |
+| `scripts/pg-basebackup-daily.sh` | 新增（`-Fp -X stream` + `.partial` 发布 + 24hex 解析 + 保留 2 份 + `pg_archivecleanup` + 开头清 `.partial` + **磁盘探测失败或 >85% 即 die——`used` 不是整数不当成 0**） | `docs` |
 | `scripts/check-collab-health.mjs` | 四条 finding（`pg-archiver-failed`/`pg-archiver-stalled`/`backup-age`/`base-backup-age`）+ `execFileSync` psql 环境变量面 | `check-collab-health.test.mjs` |
-| `scripts/check-collab-health.test.mjs` | **三处空断言保持为空**，夹具补「增量 0 + 未过期 `last_archived_time` + 未过期 mtime」；新增四键注入用例 | 自身 |
-| `scripts/clear-bull-prefix.mjs` | 新增（URL 解析库号/口令、循环 SCAN+DEL 到空、禁 flush、最终计数断言） | `scripts/clear-bull-prefix.test.mjs`、事故工序第 9 步 |
+| `scripts/check-collab-health.test.mjs` | **三处空断言保持为空**，夹具补「增量 0 + 未过期 `last_archived_time` + 未过期 mtime」；新增四条 finding 用例 + **「两项采集各自独立」夹具** + 停摆判定两例（基线已在但 `last_archived_time` 为空仍 insuff；基线 0 只报停摆不报失败增量） | 自身 |
+| `scripts/clear-bull-prefix.mjs` | 新增（URL 解析库号/口令、循环 SCAN+DEL 到空、禁 flush——**源码含注释不出现 flush 两词**、最终计数断言；**只在 unit inactive 时跑**） | `scripts/clear-bull-prefix.test.mjs`、事故工序第 9 步 |
 | `scripts/lib/gate-decision.mjs` | 新增 `decideGateEvidence` | `check-gate-evidence.mjs` + 新测试 |
 | `scripts/check-gate-evidence.mjs` | `main()` 按档退出码 | `deploy.sh:86` 后新行 |
-| `deploy.sh` | 插一行 gate-evidence；**新增 `--bits-only --migration-head <name>` 旗标与 `deploy_api_bits_only()` 函数**：在 `case api` 里 `preflight` 之前分派返回；本地迁移目录末项必须等于 `--migration-head`；不跑 preflight/migrate/pm2/systemctl；**上传前过与 `deploy_api` 相同的磁盘水位（`USED` 非整数或 >85 即退，什么都不上传）**；远端先验 `flowweb-pm2` 为 inactive；只上传到 `dist.next`/`packages/shared/dist.next`/`prisma.next`/`src.next` 后在一个 `set -e` 远程脚本里按**正向三步**（`rm -rf X.prev` / `[ ! -d X ] \|\| mv X X.prev` / `mv X.next X`）一次性换；换完才 `prisma generate`；web dist 同 SHA 时按目录换法上传。**现有 pm2 调用行不动**；`:145` 迁移前备份改环境变量 | 自身（事故工序第 8 步） |
+| `deploy.sh` | 插一行 gate-evidence；**新增 `--bits-only --migration-head <name>` 旗标与 `deploy_api_bits_only()` 函数**：在 `case api` 里 `preflight` 之前分派返回；本地迁移目录末项必须等于 `--migration-head`；不跑 preflight/migrate/pm2/systemctl；**上传前过与 `deploy_api` 相同的磁盘水位（`USED` 非整数或 >85 即退，什么都不上传）**；远端先验 `flowweb-pm2` 为 inactive；只上传到 `dist.next`/`packages/shared/dist.next`/`prisma.next`/`src.next` 后在一个 `set -e` 远程脚本里按**正向三步**（`rm -rf X.prev` / `[ ! -d X ] \|\| mv X X.prev` / `mv X.next X`）一次性换；换完再换五个清单文件（先 `cp` 成 `.prev`）、原样接 `deploy_api` 的 `.installed-lock-sha` 条件 install（`pnpm install --frozen-lockfile` + `prisma generate`）；**不 `tar scripts/`**；`--bits-only` 只配 `api`（配 `--rollback` 或 `web`/`full`/`ffprobe` 退出 1——校验在旗标解析之后、`case` 之前，`case` 只改 `api)` 一支）；web dist 同 SHA 时按目录换法上传。**现有 pm2 调用行不动**；`:145` 迁移前备份改环境变量 | 自身（事故工序第 8 步） |
 | `scripts/production-charter.json` | 四项 status + evidence 整段换新 | `decideCharter`、`deploy-guard.test.mjs:136` |
-| **`docs/superpowers/full-stack-backup.md`** | **§3.3/§3.4/§5.1/§5.2 按 §3.7 全文替换**（含十二步事故工序、`restore.lock`、postgres DO 块、`clear-bull-prefix.mjs`、`--bits-only` 集合对齐、promote 收尾）；§4 按 §7/H 收口；RPO 三行 | doc-gate canonical |
+| **`docs/superpowers/full-stack-backup.md`** | **§3.3/§3.4/§5.1/§5.2 按 §3.7 全文替换**（含十二步事故工序、`restore.lock`、postgres DO 块、`clear-bull-prefix.mjs`、`--bits-only` 集合对齐与条件 install、promote 收尾）；§4 按 §7/H 收口；RPO 三行 | doc-gate canonical |
 | 总目录 `:158` | Y7 行整行改写 | doc-gate canonical |
 | `docs/superpowers/collab-ops-runbook.md` | §1.1/§5/§6/§9.2/§12/§13/§15 + **§事故恢复顺序（十二步全文）** + 客户端 4406/hold 一句 + `restore.lock` 处置口径 + `clear-bull-prefix.mjs` | doc-gate canonical |
 
@@ -871,9 +885,9 @@ decideGateEvidence(tier, violations) →
 
 | 文件 | 用途 |
 |---|---|
-| `scripts/pg-basebackup-daily.sh` | `pg_basebackup -Fp -X stream` + `.partial` 发布 + 保留 2 份 + `pg_archivecleanup` + 开头清 `.partial` + >85% die |
-| `scripts/clear-bull-prefix.mjs` | 按 `bull:*` 前缀循环 `SCAN`+`DEL` 到空（URL 解析库号/口令；禁 flush） |
-| `deploy/postgres/99-y7-pitr.conf` | drop-in 模板（仓内留档；`archive_command` 含 `sync`） |
+| `scripts/pg-basebackup-daily.sh` | `pg_basebackup -Fp -X stream` + `.partial` 发布 + 保留 2 份 + `pg_archivecleanup` + 开头清 `.partial` + 磁盘探测失败或 >85% die |
+| `scripts/clear-bull-prefix.mjs` | 按 `bull:*` 前缀循环 `SCAN`+`DEL` 到空（URL 解析库号/口令；禁 flush——源码含注释不出现 flush 两词） |
+| `deploy/postgres/99-y7-pitr.conf` | drop-in 模板（仓内留档；`archive_command` 含文件 `sync` 与 `fi` 之后的目录 `sync`） |
 | `gate-evidence/y7-pitr-server-window.txt` | `pitr`/`pg-sync-commit`/`restore-drill` 证据 |
 | `gate-evidence/y7-minio-versioning-probe.txt` | `minio-versioning` 证据 |
 
@@ -915,18 +929,31 @@ decideGateEvidence(tier, violations) →
 
    `--bits-only` **不覆盖 `scripts/`**；清队列脚本必须来自本次 Y7 提交——为了对齐迁移检出的旧修订里没有这个文件，**不许用旧修订的 tar 把它冲掉**。健康检查脚本若晚于 cron 安装到位，第二轮巡检看不到四条 finding，V7 会假绿。
 3. `mkdir -p .data`；建 `walarchive` 组与归档目录 2770，通过 postgres 写入探针 + **ubuntu 侧 `sg walarchive -c` 写探针**（失败先 `systemctl restart cron` 再探一次）。
-4. 建 `flowweb_backup`（**口令落 0600 文件用 `psql -f` 执行，执行完立刻删；`.pgpass` 用同一口令**）+ `.pgpass`(0600，库名 `*`)；`pg_basebackup` 探针与 `pg_stat_archiver` 探针；普通连接探针失败才补 `host flowweb flowweb_backup …` 一行并 reload；**确认 `flowweb` 角色权限未被扩**。
+4. 建 `flowweb_backup`（**口令只用 `[A-Za-z0-9]`，用 `read -rs` 读进变量，写进 0600 文件，由 ubuntu 侧 shell 重定向喂 `psql` 的 stdin 执行，执行完立刻删；`.pgpass` 用同一口令；口令不进命令行、不进证据、不进 shell 历史**——§3.6）+ `.pgpass`(0600，库名 `*`)；`pg_basebackup` 探针与 `pg_stat_archiver` 探针；普通连接探针失败才补 `host flowweb flowweb_backup …` 一行并 reload；**确认 `flowweb` 角色权限未被扩**。
 5. 备份现有配置；放 `99-y7-pitr.conf`；重启 PostgreSQL；`SHOW archive_mode/archive_timeout/checkpoint_timeout`（证据文件）+ `pg_settings.setting` 两秒数（算术口径）；`pg_switch_wal` 看到新段；做完 §3.3 不一致探针（**坏文件用 postgres 预放**）并清掉坏文件；确认 `/api/ready` 与 `CollabLease`。
 6. 手工跑一份非空 `daily-*.dump` 和一份 `base-*`，再装三条 cron。
 7. **PITR 演练（55432）**：先插探针 → 取提交后下一拍的 `clock_timestamp()` 做 target（`recovery_target_inclusive=on`）→ `pg_switch_wal` → 等段进归档 → 再起 55432 临时实例（**带 `recovery.signal` 和自己的 `pg_hba.conf`，`recovery_target_action=pause`**，不 promote）；再 **dump 演练（55433，`initdb` 空集群 + 自建 `flowweb` 角色 + 保留属主）**。生产 `data_directory` 不变。删临时目录，`DROP` 探针表。**不顺带在临时实例上把生产 `DATABASE_URL` 指过去起 API。**
 8. `flowai` 只跑 `mc version info`。三态在 `flowai-versioning-probe`，做完删桶。证据写两句（版本化覆盖同盘误删与覆盖；主机丢失未设防，与云盘快照同一条，快照开或未开都写明）。
-9. 更新四项 charter：evidence **整段换新**，引用 `gate-evidence/y7-*.txt` 与 `server-window-2026-11-11.txt`，正文不出现「证据作废」；`trafficTier` 仍 `dev-test`。
+9. 两份证据落盘（`gate-evidence/y7-pitr-server-window.txt`、`gate-evidence/y7-minio-versioning-probe.txt`）。**charter 四项的 `passed` 不在窗口内改**：窗口收尾后由 plan Task 12 把四项 evidence 整段换新（引用这两份与 `server-window-2026-11-11.txt`，正文不出现「证据作废」），测试、charter 与证据文件同一次提交；`trafficTier` 仍 `dev-test`。
 10. 最后改 unit 到 2200M 并重启 `flowweb-pm2`。再确认 ready。
-11. **事故工序实弹预演**，分三段记，因为取证面不同：
-    - **生产 unit 上只做停止段**：摘 cron（空表 `|| true`）→ `systemctl stop flowweb-pm2` → **立刻写 `restore.lock`** → `systemctl show -p ActiveState` 连续 30 秒 inactive 且 `ps` 行首锚无残留 → 删锁 → `systemctl start` → ready → 装回 cron。这证明的是 `Restart=on-failure` 不会把进程拉起来。
-    - **生产 unit 上的锁探针（不 bump）**：**先取证**——spool 里存在至少一个当前代段且段头 `lastWriteAtMs` 严格大于 `SystemHistory.epochStartedAt`；没有这样的段就记「**第二闸本次无对象**」，不记通过，也不许往 spool 造段。有对象才：写锁 → 启动 → 断言 `/api/ready` 非 ready 且日志有 `wal_recovery_blocked` → 停 → 删锁 → 再启动 → ready。**不 bump、不清生产队列、不换数据目录。**
-    - **`/tmp` 演练副本上做其余**：第 7 步 DO 块（**用 postgres**，`target_port` ≠ 5432，是临时实例端口）+ 第 8 步迁移集合比对（只读；`--bits-only` 只做文本锚/测试，不在生产产物上覆盖）+ 第 9 步 `clear-bull-prefix.mjs`（脚本测试先绿才允许这一步；作用于服务器 Redis 且只删已停止 unit 的 `bull:*`——这台机是 `dev-test`、无用户数据）+ 第 11 步 ready。
-    - **生产 API 的 `DATABASE_URL` 不指向 55432**；DO 块与清队列的证明在临时实例和脚本测试里做。
+11. **事故工序实弹预演**，分四段记，因为取证面不同。**演练只按下面这张表写，spec §14 与 plan Task 13 用同一张表：**
+
+    | 段 | 对象 | 做法 | 结束状态 |
+    |---|---|---|---|
+    | A 停止证明 | 生产 unit | 摘 cron（空表 `\|\| true`，有内容才 `crontab -r`）→ `systemctl stop flowweb-pm2` → 立刻写 `restore.lock` → 连续 30 秒 `ActiveState=inactive`，且下面那条进程检查为空 → 删锁 → `systemctl start` → ready → 装回 cron | unit 在跑，锁已删 |
+    | B 锁探针 | 生产 unit，不 bump | 先看 spool。没有当前代、且 `lastWriteAtMs` 严格大于 `epochStartedAt` 的段：记「第二闸本次无对象」，本段到此结束。有对象：先 `systemctl stop`，再写锁，再 `systemctl start`，断言 `/api/ready` 非 ready 且日志有 `wal_recovery_blocked`，再 `systemctl stop`、删锁、`systemctl start`、ready。不 bump、不清生产队列、不换数据目录 | unit 在跑，未改 historyId，未清队列 |
+    | C SQL | 55432 临时实例 | 只用 postgres 跑 DO 块（`target_port` ≠ 5432）：正常提交、零行回滚、`owner` 非空回滚、`expiresAt` 在未来则清成 `owner IS NULL`。第 8 步的迁移集合比对在这里只做只读（`--bits-only` 只做文本锚与测试，不在生产产物上覆盖） | 生产库未碰 |
+    | D 清队列 | 服务器 Redis | 先 `systemctl stop flowweb-pm2` 并确认 `inactive`。跑 `clear-bull-prefix.mjs`（脚本测试先绿才允许这一步；这台机是 `dev-test`、无用户数据）直到 `bull:*` 为 0。再 `systemctl start`，等 ready。不重投 job | unit 在跑，队列已空 |
+
+    段 A 的进程检查只有这一条命令（§3.7 第 1 步同一句）：
+
+    ```
+    ps -eo args= | grep -Eq '^(PM2|pm2) |^(node|/usr/bin/node|/usr/bin/pm2-runtime)( .*)?(pm2-runtime|dist/main\.js|dist/main-worker\.js)'
+    ```
+
+    55432 / 55433 的备份演练仍按 §3.8，不在这四段里起 API，不把生产 `DATABASE_URL` 指到 55432。DO 块与清队列分开证明：DO 块在临时实例，清队列在服务器 Redis 且 unit 必须是 `inactive`——对已 active 的 unit 再 start 是空操作，锁不会被重新读；unit 还在跑时 worker 会继续写入，循环也停不下来。
+
+    > **v9 发现，待裁**：段 C 的 55432 在 `pause` 态是只读 hot standby，DO 块的「正常提交」会报 `25006`。可写只有两条路：(a) 读完探针后对这个一次性实例 `pg_ctl promote`——V3 与 §3.8 的「不 promote」要改成「探针断言在 pause 态完成」；(b) 段 C 另起一份不带 `recovery.signal` 的 55432 实例（同一份 `base-*` 复制，备份一致性恢复结束即可写，不动 §3.8 与 V3）。建议 (b)。
 
 > **注意**：第 11 步的演练就是 V9 的取证面。它证明的是**工序能跑通、命令形态与代码锚对得上**，不是「生产恢复成功」。
 
@@ -950,7 +977,7 @@ decideGateEvidence(tier, violations) →
 | 观测 | 载体 | 判据 |
 |---|---|---|
 | `pg_stat_archiver.failed_count` 窗口增量 | `check-collab-health.mjs` | >0 ⇒ P1 |
-| `now() - last_archived_time` | 同上 | > `2 × max(pg_settings.setting 两秒数)` 且失败增量 0 ⇒ P1；首跑（`prev === undefined`）与 `last_archived_time` 空 ⇒ insuff |
+| `now() - last_archived_time` | 同上 | `last_archived_time` 空 ⇒ insuff（不记告警）；否则首跑（`prev === undefined`）⇒ insuff；两者都过、失败增量 0 且 > `2 × max(pg_settings.setting 两秒数)` ⇒ P1 |
 | 最新 `daily-*.dump` 年龄 | 同上 | >26h 或无 ⇒ P1 |
 | 最新 `base-*` 年龄 | 同上 | >26h 或无 ⇒ P1 |
 | psql/连接/权限不可用 | 同上 | `backup-observability-unavailable` P1（备份目录采集独立 try/catch，仍照常判 age） |
@@ -963,8 +990,8 @@ decideGateEvidence(tier, violations) →
 | `check-gate-evidence`（改造后） | `deploy.sh:86` 后新行 | production 阻塞；其他档 exit 0 | §6.4 夹具三档退出码 |
 | `doc-gate` | `pnpm verify` 链 | 阻塞 verify | 既有历史 |
 | `check-ecosystem` | `pnpm verify` 链 | 阻塞 verify | 删字段不删断言 ⇒ 必红；新增反向断言 |
-| `deploy.sh --bits-only` 文本锚 | `node --test scripts/deploy-sh-bits-only.test.mjs` | 阻塞 verify | 函数体内出现 `migrate deploy`/`pm2 startOrReload`/`cutover_api` 或 `mv X.prev X`（回滚搬回方向）即红 |
-| `clear-bull-prefix` 循环测试 | `node --test scripts/clear-bull-prefix.test.mjs` | 阻塞 verify | 改单遍 SCAN 即红 |
+| `deploy.sh --bits-only` 文本锚 | `node --test scripts/deploy-sh-bits-only.test.mjs` | 阻塞 verify | 函数体内出现 `migrate deploy`/`pm2 startOrReload`/`cutover_api`、`mv X.prev X`（回滚搬回方向）或 `scripts/` 的 `tar` 即红；体内缺 `pnpm install --frozen-lockfile` 即红；`--bits-only` 配 `--rollback`/`web`/`full`/`ffprobe` 不退出 1 即红 |
+| `clear-bull-prefix` 循环测试 | `node --test scripts/clear-bull-prefix.test.mjs` | 阻塞 verify | 改单遍 SCAN 即红；脚本整文件（含注释）出现 flush 两词即红 |
 | 三条 cron | 服务器 crontab | 不阻塞；由四条 finding 暴露 | 装 cron 后首轮 `backup-age` 必红（自证） |
 | `nginx -T` 两断言 | `deploy.sh:110/114` | 阻塞 full/api | 既有 |
 
@@ -1012,3 +1039,10 @@ decideGateEvidence(tier, violations) →
 | 2026-11-30 | **锁探针先取证**：spool 须有当前代段且 `lastWriteAtMs > SystemHistory.epochStartedAt`，否则 `shouldQuarantineSegment` 不置 `recoverySuspect`（`historyId` 只隔离不拒启动），写锁启动会直接 ready——记「第二闸本次无对象」，不记通过、不造段 | 用户（绑定，v8） |
 | 2026-11-30 | **`production-charter` 建角色须带 `PASSWORD`**（`pg_hba` 是 scram-sha-256），SQL 落 0600 文件 `psql -f` 执行后立刻删除；`.pgpass` 用同一口令；服务器无 `.git`，五个新文件靠 `scp` 到位（`--bits-only` 不覆盖 `scripts/`） | 用户（绑定，v8） |
 | 2026-11-30 | **plan 干跑期望按当前档位**：不注入 charter 时读 `production-charter.json`，`dev-test` 恒 exit 0（有违规印 `red-honest`、无违规印 `PASS（dev-test）`）；不把今天六份 manifest 是红的写进永久测试 | 用户（绑定，v8） |
+| 2026-12-01 | **v9 否决（五处，先改正文）**：`--bits-only` 只换四目录不接条件 install（坏迁移回退后旧 dist 配新依赖）；演练把清 `bull:*` 写进 55432 那一段、锁探针对已 active 的 unit 再 start 是空操作；`archive_command` 目录 `sync` 在 `else` 里（`mv` 成功而目录 `sync` 失败时重试走 `cmp`，目录项不再刷盘）；基础备份 `df` 失败当成 0 继续；Task 12 的红测在窗口前无法变绿会挡住 Task 13，清队列注释含 flush 两词让自己的测试红。plan 开头「两边已改成同一句」在停摆判定代码块（漏 `last_archived_time` 为空）等三处不成立——先改正文，再删掉这句保证 | 用户 |
+| 2026-12-01 | **`--bits-only` 带上条件 install**：四目录换完 → 五个清单文件先 `cp` 成 `.prev` 再覆盖 → 原样抄 `deploy.sh:267-276` 的 `.installed-lock-sha` 条件 install（两分支各带 `prisma generate`）→ `deploy_web`；不 migrate、不 pm2、不 `tar scripts/`；只配 `api`（配 `--rollback`/`web`/`full`/`ffprobe` 退出 1；校验在旗标解析后、`case` 前，`case` 只改 `api)` 一支）；换目录三步用分号配 `set -e`；远程脚本中途非 0 则 unit 保持停止，`X` 与 `X.prev` 并存才用回滚三步、只剩 `X.prev` 则 `mv X.prev X` | 用户（绑定，v9） |
+| 2026-12-01 | **演练四段 A–D**：停止证明 / 锁探针从 `stop` 开始（无对象即记第二闸本次无对象）/ 55432 只跑 postgres DO 块 / 清队列单独一段、只在 unit `inactive` 时打服务器 Redis；进程检查正则行首补 `^(PM2\|pm2) `（God 进程） | 用户（绑定，v9） |
+| 2026-12-01 | **`archive_command` 目录 `sync` 挪到 `fi` 之后用 `&&` 接上**（`cmp` 成功和复制成功都刷目录）；spec §3.2、drop-in、plan Task 9 同一行 | 用户（绑定，v9） |
+| 2026-12-01 | **基础备份磁盘探测失败即退出**：`used` 不是整数或 >85 就 `die`，不删 WAL、不删已完成 `base-*`；`pg_archivecleanup` 失败只警告 | 用户（绑定，v9） |
+| 2026-12-01 | **任务顺序 T1–T11 → T13（窗口）→ T12**：T12 的测试、四项 `passed` 与两份证据文件同一次提交；清队列脚本源码（含注释）不出现 flush 两词；`decideGateEvidence` 补 beta 用例、档位只用现有 `CHARTER_TIERS`；巡检补「两项采集各自独立」夹具；§4.2.1 代码块改成与正文同一句；建角色口令只用 `[A-Za-z0-9]`、不进命令行/证据/shell 历史（0600 文件 postgres 读不了——改为 ubuntu 侧重定向喂 `psql` stdin，等价于 `-f`） | 用户（绑定，v9；stdin 形态为实现勘正） |
+| 2026-12-01 | **待裁：段 C 的 55432 在 `pause` 态只读**（v9 发现）——(a) 读完探针后 `pg_ctl promote` 一次性实例（要改 V3/§3.8 的「不 promote」）；(b) 另起一份不带 `recovery.signal` 的 55432 实例（不动 V3/§3.8）。建议 (b) | 待用户 |
