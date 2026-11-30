@@ -10,13 +10,17 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 export function parseRedisUrl(raw) {
   const u = new URL(raw);
+  const db = u.pathname && u.pathname !== '/' ? Number(u.pathname.slice(1)) : 0;
   return {
     host: u.hostname || '127.0.0.1',
     port: Number(u.port || 6379),
-    db: u.pathname && u.pathname !== '/' ? Number(u.pathname.slice(1)) : 0,
+    db: Number.isInteger(db) ? db : 0,
     password: u.password ? decodeURIComponent(u.password) : null,
   };
 }
+
+/** 抹掉 URL 的 userinfo（口令）——报错路径也只打脱敏串，绝不输出原文。 */
+export const redact = (s) => String(s).replace(/\/\/[^@]*@/, '//***@');
 
 /** 环境已有用环境；没有则读 apps/api/.env 的 REDIS_URL= 行（只把值放进进程环境，不打印）。
  *  两处都没有返回 { error }——CLI 按此退出 2。deps 可注入（env/readEnvFile），测试不碰真文件。
@@ -30,16 +34,17 @@ function readRedisUrlFromApiEnv() {
 
 export function resolveRedisUrl({ env = process.env, readEnvFile } = {}) {
   const read = readEnvFile ?? readRedisUrlFromApiEnv;
-  const fromEnv = env.REDIS_URL;
-  const raw = fromEnv ?? read();
-  if (!raw) return { error: 'no-redis-url' };
   // 注入夹具给的是整行（REDIS_URL=...），默认读文件也是整行——规范化只在这一处做。
-  return { raw: String(raw).replace(/^REDIS_URL=/, '').trim().replace(/^"|"$/g, '') };
+  const normalize = (v) => (v == null ? '' : String(v).replace(/^REDIS_URL=/, '').trim().replace(/^"|"$/g, ''));
+  const fromEnv = normalize(env.REDIS_URL);
+  const raw = fromEnv || normalize(read()) || null;
+  if (!raw) return { error: 'no-redis-url' };
+  return { raw };
 }
 
 /** 循环到一整轮 SCAN 结果为空。scan(cursor)→{cursor,keys}；del(keys)→删除数。返回总删除数。
  *  末次复查也走「游标走回 0 的一整轮」——空页且 cursor 非 0 时后面还有键；复查只读，绝不删。 */
-export async function clearBullPrefix({ scan, del, prefix = 'bull:', log = () => {} }) {
+export async function clearBullPrefix({ scan, del, log = () => {} }) {
   let total = 0;
   for (;;) {
     let cursor = '0';
@@ -66,11 +71,14 @@ const isMain = process.argv[1] && import.meta.url === pathToFileURL(path.resolve
 if (isMain) {
   const resolved = resolveRedisUrl();
   if (resolved.error) { console.error('缺 REDIS_URL（环境与 apps/api/.env 都没有）'); process.exit(2); }
-  const { host, port, db, password } = parseRedisUrl(resolved.raw);
+  let parsed;
+  try { parsed = parseRedisUrl(resolved.raw); }
+  catch { console.error(`clear-bull-prefix: REDIS_URL 不可解析 —— ${redact(resolved.raw)}`); process.exit(2); }
+  const { host, port, db, password } = parsed;
   const require = createRequire(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../apps/api/package.json'));
   const { default: Redis } = require('ioredis');          // 锚 apps/api 依赖（root 无 ioredis）
   const redis = new Redis({ host, port, db, ...(password ? { password } : {}) });
-  redis.on('error', (e) => { console.error(`redis error: ${e.message}`); process.exitCode = 2; });
+  redis.on('error', (e) => { console.error(`redis error: ${redact(e.message)}`); process.exitCode = 2; });
   clearBullPrefix({
     scan: async (cursor) => {
       const [next, keys] = await redis.scan(cursor, 'MATCH', 'bull:*', 'COUNT', 500);

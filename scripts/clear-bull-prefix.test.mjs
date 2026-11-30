@@ -1,9 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseRedisUrl, resolveRedisUrl, clearBullPrefix } from './clear-bull-prefix.mjs';
+import { parseRedisUrl, resolveRedisUrl, clearBullPrefix, redact } from './clear-bull-prefix.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -12,6 +13,24 @@ test('parseRedisUrl：库号/口令/缺省', () => {
   assert.deepEqual(parseRedisUrl('redis://:s3cret@127.0.0.1:6380/3'), { host: '127.0.0.1', port: 6380, db: 3, password: 's3cret' });
   assert.equal(parseRedisUrl('redis://127.0.0.1:6379').db, 0, '无库号落 0');
   assert.equal(parseRedisUrl('redis://127.0.0.1:6379').password, null, '无口令=null（不设空串 auth）');
+  assert.equal(parseRedisUrl('redis://h:6379/abc').db, 0, '非数字库号落 0（不传 NaN 给 ioredis）');
+});
+
+test('parseRedisUrl：畸形 URL 抛错；redact 抹掉 userinfo 隐匿口令', () => {
+  assert.throws(() => parseRedisUrl('redis://:s3cret@127.0.0.1:notaport/0'));
+  const masked = redact('redis://:s3cret@h:1/0');
+  assert.ok(!masked.includes('s3cret'), `redact 后不得含口令，实得 ${masked}`);
+  assert.match(masked, /\/\/\*\*\*@/, 'userinfo 应被 *** 替换');
+});
+
+test('CLI：畸形 REDIS_URL 时 exit 2 且 stderr/stdout 均不含口令', () => {
+  const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts/clear-bull-prefix.mjs')], {
+    env: { ...process.env, REDIS_URL: 'redis://:s3cret@127.0.0.1:notaport/0' },
+    encoding: 'utf8',
+  });
+  assert.equal(r.status, 2, `exit 应为 2，实得 ${r.status}；stderr=${r.stderr}`);
+  assert.ok(!r.stderr.includes('s3cret'), `stderr 泄漏口令：${r.stderr}`);
+  assert.ok(!r.stdout.includes('s3cret'), `stdout 泄漏口令：${r.stdout}`);
 });
 
 test('clearBullPrefix：循环直到一整轮 SCAN 为空；末次复查也走完整轮，最后断言 0', async () => {
@@ -25,7 +44,6 @@ test('clearBullPrefix：循环直到一整轮 SCAN 为空；末次复查也走�
   const deleted = [];
   const calls = [];
   const n = await clearBullPrefix({
-    prefix: 'bull:',
     scan: async (cursor) => { calls.push(cursor); return pages[page++] ?? { cursor: '0', keys: [] }; },
     del: async (keys) => { deleted.push(...keys); return keys.length; },
   });
@@ -45,7 +63,6 @@ test('clearBullPrefix：末次复查时游标非 0 的空页要继续走完一�
   let page = 0;
   let delCalls = 0;
   await assert.rejects(() => clearBullPrefix({
-    prefix: 'bull:',
     scan: async () => pages[page++] ?? { cursor: '0', keys: [] },
     del: async (keys) => { delCalls += 1; return keys.length; },
   }), /bull:\* 仍有 1 键/);
@@ -66,4 +83,9 @@ test('resolveRedisUrl：环境已有用环境；环境没有读 apps/api/.env；
   const fileOnly = resolveRedisUrl({ env: {}, readEnvFile: () => line });
   assert.equal(fileOnly.raw, 'redis://:s3cret@127.0.0.1:6379/2', '环境缺则读 .env 的 REDIS_URL 行');
   assert.equal(resolveRedisUrl({ env: {}, readEnvFile: () => null }).error, 'no-redis-url', '两处都没有=报错（CLI 按此退出 2）');
+});
+
+test('resolveRedisUrl：规范化后为空视同没有（空白环境值回退文件；空值行=报错）', () => {
+  assert.equal(resolveRedisUrl({ env: { REDIS_URL: '  ' }, readEnvFile: () => 'REDIS_URL=' }).error, 'no-redis-url', '空白环境值与空值行都不算有 URL');
+  assert.equal(resolveRedisUrl({ env: { REDIS_URL: '  ' }, readEnvFile: () => 'REDIS_URL=redis://h:6379/1' }).raw, 'redis://h:6379/1', '空白环境值回退文件');
 });
