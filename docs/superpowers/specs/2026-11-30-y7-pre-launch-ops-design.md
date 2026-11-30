@@ -1,12 +1,12 @@
-<!-- doc-status: draft | created: 2026-11-30 | v4 按用户 2026-11-30 恢复链收口重写（v3 被否：恢复演练到不了目标时间〔缺 recovery.signal〕、真出事时协作层会把库写回去〔缺 historyId bump 顺序〕、不一致探针打错段、巡检测试方向反、4.6GB/天不是上限）。v1=b39f39c4/v2=b2e02996/v3=c27cedb5 均为作废记录 -->
+<!-- doc-status: draft | created: 2026-11-30 | v5 补事故工序后半段（v4 被否：只杀 node 会被 systemd `Restart=on-failure` 5s 拉起、`restore.lock` 第二闸未进工序、bump 未与租约清行同事务、BullMQ 残留会把事故写回、坏迁移未对齐发布物与 schema）。v1=b39f39c4/v2=b2e02996/v3=c27cedb5/v4=96cfb6cd 均为作废记录 -->
 
-# Y7 上线前运维批 设计 spec v4
+# Y7 上线前运维批 设计 spec v5
 
 > **一句话定义（总目录 Y7 行收口定义，逐字采用）：** 一台 4C / 3659MB 的单机，库 dump 约 225KB，协作拓扑已经钉死为单实例加 PG 租约。本批要让这台机器在误删、坏迁移、磁盘还在的前提下能恢复，并且门禁与运行口径和这台机器一致。
 >
 > **本批只解决一件事**：磁盘还在时，误删、坏迁移、误 DROP 能恢复；门禁和内存口径改成这台 4C / 3659MB 单机的事实。协作拓扑维持单实例 + `CollabLease`。**主机整盘丢失继续登记为未设防**，`trafficTier` 维持 `dev-test`。
 >
-> **v3 被否的四处**：①恢复演练配置**缺 `recovery.signal`**——PG 12 起没有它只做 backup 一致性恢复，`restore_command` 与 `recovery_target_time` 都不生效，备份后的探针行必然不在。②**真出事时协作层会把库写回去**——`collab-spool` 段头 `historyId` 与 `SystemHistory` 一致时，API 在 bump 之前拉起会把已回滚的帧写回恢复后的库；v3 没有这条顺序。③**不一致探针打错段**——改一个已归档成功的文件不会让它再归档一次；必须打在当前即将归档的段上。④**巡检测试方向反**——v3 让三处 `deepEqual(findings,[])` 改成「过滤新增三键」，那会把健康路径的回归藏起来；正解是夹具提供「增量 0 + 未过期备份」。另有一处数字口径错：**4.6GB/天 与 WAL ≤10GB 不是上限**。
+> **v4 被否的五处**：①**只「杀掉 node」挡不住写回**——`deploy/flowweb-pm2.service:31-32` 是 `Restart=on-failure`+`RestartSec=5`，杀掉 node 约 5 秒后 unit 会把 API 重新拉起，那时 bump 还没做、段头 `historyId` 与库里相同，`replayAll` 会把回滚的帧写回去。必须 `systemctl stop`，并**立刻**写 `restore.lock`（第二闸）。②**bump 与租约清行必须同一已提交事务**：换上去的数据目录带着目标时刻的 `CollabLease` 行，`attemptAcquire` 的 CAS 只在 `owner IS NULL`/自己是 owner/`expiresAt<now()` 三条路可拿；恢复出来的行 `expiresAt` 若还在墙钟未来，新进程会一直 `ready=lease-*`。③**起 unit 前必须清 BullMQ**：worker 的画布写入走 `CollabWritePort.withDoc` 进正在服务的 Hocuspocus 文档并记成新 `historyId` 下的新帧——队列里目标时刻之后的 job 一起来就会把事故重写一遍。④**坏迁移要先对齐「库 schema」与「即将拉起的发布物」**：只倒库、用新代码连旧 schema，进程起不来或写错表；服务器 `/home/ubuntu/flowweb` **没有 `.git`**，切发布物只能从本地重新部署，这条要写进工序。⑤**演练缺一条时序锚**：探针必须插在 base **之后**，并且 `pg_switch_wal` 切出的那段**已经出现在归档目录**，否则有 `recovery.signal` 也读不到那一行。
 
 ---
 
@@ -25,8 +25,8 @@
 | 7 | 门禁载体声明 | §15.3 |
 | 8 | 运行面三件套 | §5（改内存上限；**不改**进程定义与关停时长） |
 | 9 | 无预算同步工作 | §3.4（归档/base 均为 PG 后台或 cron 独立进程；**不给体积上限**，只给观测） |
-| 10 | 探针前置+失败分支推演 | §10 |
-| 11 | 修改类冲击面清点 | §11.2 |
+| 10 | 探针前置+失败分支推演 | §10（含事故工序六条机器判据的探针与失败分支） |
+| 11 | 修改类冲击面清点 | §11.2（含「只读引用、本批不改」清单） |
 
 ### 0.1 十项裁定（A–J，不再重开）
 
@@ -62,6 +62,11 @@
 7. **恢复演练不碰生产数据目录**；临时实例自带 `recovery.signal`。
 8. **不建复制槽**；**不做异地归档**（主机丢失面归云盘快照登记）。
 9. **`trafficTier` 本批不改**。
+10. **事故工序只停 `flowweb-pm2` 的 systemd unit，不 `pm2 stop`。** 前者是 `Restart=on-failure` 的失控面，只有 `systemctl stop` 能保证不被 5 秒后自动拉起。
+11. **`restore.lock` 由运维写、运维删；代码只读。** 本批不改 `collab-spool.service.ts` 的读面，也不加自动清理。
+12. **bump `historyId` 与清 `CollabLease` 的 `scope='primary'` 行必须同一事务**，`RETURNING` 恰一行；零行 ⇒ 不提交 + 保持 `restore.lock` + unit 保持停态。
+13. **起 unit 前必须清 `bull:*` 键**；**禁手工重投被打断的 job**。
+14. **发布物必须与恢复出来的 `_prisma_migrations` 头对齐**；服务器无 `.git`，只能用同一修订在本地重新 `./deploy.sh full` 覆盖。**禁把迁移笔数写成常量判据。**
 
 ### 0.4 本批交付七块
 
@@ -69,11 +74,12 @@
 |---|---|
 | **Y7-1** | 三条 cron（health / dump / base）+ 先 `mkdir -p .data` |
 | **Y7-2** | PITR：归档目录 + drop-in + 基础备份 + 保留 + `flowweb_backup` |
-| **Y7-3** | charter 四项新机证据重取 + `full-stack-backup.md` 权威替换 |
+| **Y7-3** | charter 四项新机证据重取 + `full-stack-backup.md` 权威替换（**含 §3.7 十二步事故工序**） |
 | **Y7-4** | `MemoryMax=2200M`；`nice` 五处删除 + **新增「两 app 无 nice」反向断言** |
 | **Y7-5** | `decideGateEvidence` 挂 preflight 分档 |
 | **Y7-6** | 总目录 Y7 行销账 |
-| **Y7-7** | runbook 面 + 事故恢复顺序 + 客户端 4406/hold 一句 |
+| **Y7-7** | runbook 面（含十二步事故工序 + `restore.lock` + BullMQ 清场）+ 客户端 4406/hold 一句 |
+| **Y7-8** | **事故工序实弹预演（§14 第 10 步，V9 取证面）——只证明工序形态，不改协议** |
 
 ---
 
@@ -94,10 +100,18 @@
 | 同上 `:46` | `nice: 10`（worker） |
 | `scripts/check-ecosystem.mjs:4/135/144/240` | nice 头注 / `app.nice===10` 断言 / **`rss <= 1900*MiB` 物理粗线** / OK 串 |
 | `scripts/check-ecosystem.test.mjs:3/17/109-113` | nice 头注 / fixture / 专测整块 |
-| `deploy/flowweb-pm2.service:13-14/35-36` | 1150M 算式注 / `MemoryMax=1150M`、`MemorySwapMax=128M` |
-| `apps/api/prisma/schema.prisma:919-928` | `SystemHistory`：`id Int @id @default(1)` / `historyId String` / `epochStartedAt Timestamptz(3)` / `updatedAt @updatedAt` |
-| `apps/api/src/modules/collab/collab-spool.service.ts:9/17/205` | 段头 164B 含 `historyId`；**段级双栅栏（historyId 每次必查）**；解码字段 |
+| `deploy/flowweb-pm2.service:13-14/19/31-32/35-36` | 1150M 算式注 / 方案 B 登记 / **`Restart=on-failure`+`RestartSec=5`（杀 node 5s 后拉起——事故工序必须走 `systemctl stop`）** / `MemoryMax=1150M`、`MemorySwapMax=128M` |
+| `apps/api/prisma/schema.prisma:923-930` | `SystemHistory`：`id Int @id @default(1)` / `historyId String` / `epochStartedAt Timestamptz(3)` / `updatedAt @updatedAt`；行注释写明「bump 单事务提交后才允许启动；启动任一不匹配/缺失/为零=fail-closed」 |
+| `apps/api/src/modules/collab/collab-spool.service.ts:9/17/543-546/1667/1948` | 段头 164B 含 `historyId`；**段级双栅栏（historyId 每次必查）**；`restoreLockPresent()` 只读面（写入=运维工具，本服务只读不写不删）；`recoverScan`；`replayAll` |
 | 同上 `:350-356/379-380` | 整段隔离原因档（`history-mismatch` 在内，零帧回放） |
+| `apps/api/src/modules/collab/collab.gateway.ts:945-949/966-970/978-987/1016-1022` | `startCollabAfterLease`（租约持有后才跑 init 四步）；`requireSystemHistory` 快照 + `restoreLockPresent()` 求值门；violation/suspect → `wal_recovery_blocked` fail-closed 拒服务；`replayAll` 在 init 尾 |
+| `apps/api/src/modules/collab/collab-lease.service.ts:69/162/193-194/225-226` | TTL 默认 **10s**（`COLLAB_LEASE_TTL_MS` 未设）；`attemptAcquire` CAS 仅 `owner IS NULL ∨ owner=self ∨ expiresAt<now()`；release/renew 写形 |
+| `apps/api/src/modules/collab/collab-write.port.ts:40/5` | `withDoc(projectId, fn)`=worker 写画布唯一端口（5 方法面），走 api 进程内的活文档 |
+| `apps/api/src/config/queue.constants.ts:5-18` | 九条队列名（`execution`/`video-trim`/`video-separate`/`ai-image-edit`/`thumbnail-generator`/`temp-file-cleanup`/`banner-cleanup`/三条 subscription）；Redis 键前缀 `bull:`（今天服务器 db0 53 键，db1-3 空） |
+| `apps/api/src/modules/collab/collab-server.factory.ts:14-22/38-39` | `resolveCollabDebounce`：prod 2000ms，`maxDebounce=ceil(debounce×1.5)`=3000ms——**SIGKILL 丢数据窗契约值**（runbook `:334`） |
+| `apps/api/src/modules/subscription/task/subscription-scheduler.service.ts:12-29` / `apps/api/src/modules/temp-cleanup/temp-cleanup.scheduler.service.ts:13-22` | repeatable job 在 `onModuleInit` 重建（jobId 固定）——**清队列不会永久丢掉周期任务**，但会丢被打断的一次窗口 |
+| `apps/api/src/modules/collab/canvas-doc-update.repository.ts:1435-1446` | `assertSchemaGenerationDiscipline`：`schemaVersion` 与代码常量不符且 `generation=0`，或高于代码 ⇒ 拒启——**发布物与库 schema 必须对齐的机器依据** |
+| `apps/api/src/modules/execution/intent-reconcile.service.ts:106` | `verifyActive` 启动全量扫（`IntentReconcile` 权威=恢复后的 PG 行） |
 | `scripts/pg-dump-daily.sh:32-42` | `DSN` 拼进 `pg_dump -Fc "$DSN"` **命令行**（本批改掉） |
 | `docs/superpowers/full-stack-backup.md:37/39-42/49-50/63/68-69` | §3.3 vacuum bump（**错**）、§3.4 `pg_restore -c --if-exists` 对在线库（**错**）、§5.1/§5.2 旧 `/home/ubuntu/wal-archive` + 手改 conf（**错**） |
 | `deploy/nginx/collab-location.replace.conf:15` | `proxy_read_timeout 300s` |
@@ -216,9 +230,9 @@ sudo -u postgres psql -tAc "SHOW archive_mode; SHOW archive_timeout;"
 正确五步：
 
 1. `SELECT pg_walfile_name(pg_current_wal_lsn());` 得到**当前段名**；
-2. 在归档目录预先放一个**同名但内容不同**的文件；
+2. 用 **postgres 用户**在归档目录预先放一个**同名但内容不同**的文件（属主必须是 postgres，`cmp` 才读得到字节）；内容写点随机串即可，长度不必等于 16MB——`cmp -s` 在第一处差异就返回非 0；
 3. `SELECT pg_switch_wal();`，确认 `pg_stat_archiver.failed_count` 增加；
-4. **移走这个坏文件**，等归档器自己重试，确认文件被**正确的段**替换，且 `failed_count` 不再增加；
+4. **移走这个坏文件**（用 ubuntu，目录组 `walarchive` 有写权限），等归档器自己重试，确认文件被**正确的段**替换，且 `failed_count` 不再增加；
 5. 坏文件留下去的话，这一段会永远重试，`pg_wal` 无法回收。
 
 五步与清场结论落证据文件。
@@ -229,7 +243,7 @@ sudo -u postgres psql -tAc "SHOW archive_mode; SHOW archive_timeout;"
 pg_basebackup -D "$PARTIAL" -Fp -X stream --dbname="$DSN"
 ```
 
-- `-X stream` 保留；不用 `-z`；不建复制槽。
+- `-X stream` 保留；不用 `-z`；**不建永久复制槽，也不加 `--no-slot`**。PG 16 在 `-X stream` 下会自建一个备份结束即删除的**临时槽**；加 `--no-slot` 后 `wal_keep_size=0`（2026-11-30 实测）会让一次稍长的备份因 WAL 被回收而失败。
 - **发布序**：先写 `~/backups/.base-<ts>.partial` → `backup_label` 解析出 **24 位段名** → `mv` 成 `~/backups/base-<ts>`。
 - 解析规则只有一行：`START WAL LOCATION: … (file <24 hex>)`；对不上就 `die`，**不删任何 WAL、不猜段名**。
 - **脚本开头删掉上次留下的 `.base-*.partial`**——失败的 plain 目录有一整份数据目录那么大，留着会每晚叠一份。
@@ -256,6 +270,8 @@ pg_basebackup -D "$PARTIAL" -Fp -X stream --dbname="$DSN"
 
 **连接参数放在环境变量里，不放进进程命令行**——`ps` 对所有用户可见命令行，环境变量只有本用户和 root 能读。**现有 `pg-dump-daily.sh:32-42` 把整段 URL 放进 `pg_dump` 参数，同批改掉。**
 
+**不再从 `apps/api/.env` 的 `DATABASE_URL` 里取 `flowweb` 的连接串。** `pg-dump-daily.sh`、新的 base 脚本、巡检里的 psql 一律用 `PGHOST`/`PGPORT`/`PGDATABASE`/`PGUSER=flowweb_backup`，口令只走 `.pgpass`。这也是为什么备份面不需要动应用角色的权限：`flowweb` 仍然 `rolreplication=false`、无 `pg_monitor`。
+
 `pg_hba` 已有 `host replication all 127.0.0.1/32 scram-sha-256`。探针若通过，**不加行、不 reload**。
 
 ```bash
@@ -279,24 +295,82 @@ PGHOST=127.0.0.1 PGPORT=5432 PGDATABASE=flowweb PGUSER=flowweb_backup \
 
 演练证明备份能在临时实例里读出来；**下面这条才是把数据放回生产**。
 
-**先决：协作 spool 不在 PG 数据目录里。** 它在 `/home/ubuntu/flowweb-data/collab-spool`；段头 `historyId` 与 `SystemHistory` 不一致时启动**整段隔离、零帧回放**（`collab-spool.service.ts:17/350-356`）。PITR 不会碰这个目录。**API 若在 bump 之前拉起，段头与库里的 `historyId` 仍然相同，启动会把已回滚的帧写回刚恢复的库。**
+**先决：协作 spool 不在 PG 数据目录里，也不随 PITR 回滚。** 它的绝对路径由 `ecosystem.config.cjs:34` 写死（`COLLAB_SPOOL_DIR=/home/ubuntu/flowweb-data/collab-spool`）——`restore.lock` 就在这个目录下。段头 `historyId` 与 `SystemHistory` 不一致时启动**整段隔离、零帧回放**（`collab-spool.service.ts:17/350-356`）。
 
-1. **停 `flowweb-pm2`，确认没有残留的 node。** 租约 TTL 默认 10 秒（`COLLAB_LEASE_TTL_MS` 未设置时就是这个值）。停稳后**等 15 秒**，让 `CollabLease` 过期。
+**两道闸都必须接上，缺一不可：**
+
+- **闸一（historyId）**：`startCollabAfterLease`（`collab.gateway.ts:945`）在拿到 `scope='primary'` 租约之后才跑 `recoverScan`，init 尾 `replayAll` 把 `walSeq > pgSeq` 的帧写回 PG。**段头与库里的 `historyId` 相同时，这些帧会被接受**——所以 bump 必须发生在 API 进程启动之前。
+- **闸二（`restore.lock`）**：`collab.gateway.ts:968-970` 只在 `restoreLockPresent()` 为真时才求值时间戳栅栏；为真且段比 `epochStartedAt` 新 → `recoverySuspect` → `wal_recovery_blocked` **启动失败、零回放**。**忘了 bump 时，这一闸就是唯一的拦截面。** 文件由运维写入，代码只读不写不删（`collab-spool.service.ts:539-546`）。
+
+**工序：**
+
+1. **用 systemd 停服务，不要只杀 node。**
+   `deploy/flowweb-pm2.service:31-32` 是 `Restart=on-failure`+`RestartSec=5`：杀掉 node 约 5 秒后 unit 会自己把 API 拉起来，那时 bump 还没做、段头与库里的 `historyId` 相同，`replayAll` 会把回滚的帧写回去。**「确认没有残留 node」挡不住这条路径。**
+
+   ```bash
+   sudo systemctl stop flowweb-pm2
+   pgrep -af 'dist/main.js|dist/main-worker.js' || echo 'no-node'
+   # 立刻（不等 15 秒）落第二闸：
+   printf 'y7 restore %s\n' "$(date -Is)" > /home/ubuntu/flowweb-data/collab-spool/restore.lock
+   ```
+
+   租约 TTL 默认 **10 秒**（`collab-lease.service.ts:69`，`COLLAB_LEASE_TTL_MS` 未设）。停稳后**等 15 秒**让 `CollabLease` 行过期——但那 15 秒作用在**被换掉的那份库**上，恢复出来的行不继承这个事实（见第 7 步）。
 2. **PG 仍能起来时**：用 postgres 用户 `SELECT pg_switch_wal();`，**等到新段出现在归档目录里**再继续。当前段还在 `pg_wal` 里、尚未归档时，只靠归档回放不到这段里的提交。
-   **PG 已经起不来时**：把生产 `pg_wal` 里**尚未出现在归档目录**的段文件补进归档目录，再恢复。**不要为了这一步去建复制槽。**
+   **PG 已经起不来时**：把生产 `pg_wal` 里**尚未出现在归档目录**的段文件补进归档目录，再恢复。**不要为了这一步去建复制槽**（`wal_keep_size=0` 实测）。
 3. 恢复目标时间用**探针行或事故前的 `timestamptz`**，带时区偏移（不用无时区本地时间字符串）。
 4. **在临时目录完成 PITR 或逻辑恢复并核对之后，再停生产 PostgreSQL。** 把 `/var/lib/postgresql/16/main` 改名为 `main.pre-restore-<ts>`——这是本次事故的回退副本，**先留着**。
 5. 核对过的数据目录换成新的 `main`，`chown postgres:postgres`。**换上去之前删掉 `recovery.signal`，并去掉 `postgresql.auto.conf` 里的 `restore_command` 和 `recovery_target_*`。** Debian 的正式配置在 `/etc/postgresql`，但 `postgresql.auto.conf` 和 `recovery.signal` **跟着数据目录走**，留下来的话生产库会再次进入恢复。
-6. 启动 PostgreSQL，确认 `SHOW data_directory` 仍是 `/var/lib/postgresql/16/main`。**然后、并且只在启动 API 之前**执行：
+6. 启动 PostgreSQL，确认 `SHOW data_directory` 仍是 `/var/lib/postgresql/16/main`。
+7. **bump `historyId` 与清租约行在同一个已提交事务里，`RETURNING` 必须恰好一行。**
 
 ```sql
+BEGIN;
 UPDATE "SystemHistory"
-SET "historyId" = gen_random_uuid(), "epochStartedAt" = now(), "updatedAt" = now()
-WHERE id = 1;
+SET "historyId" = gen_random_uuid(),
+    "epochStartedAt" = now(),
+    "updatedAt" = now()
+WHERE id = 1
+RETURNING "historyId";
+UPDATE "CollabLease"
+SET owner = NULL, "expiresAt" = NULL, "renewedAt" = NULL
+WHERE scope = 'primary';
+COMMIT;
 ```
 
-7. **再启动 `flowweb-pm2`。** 等 `/api/ready` 为 ready，并确认 `scope=primary` 的租约已被新进程持有。**Redis 队列走现有的 `verifyActive` 收敛，不要手工重投。**
-8. **MinIO 不随 PG 回滚。** 同盘上的误删和覆盖用版本化找回；整盘丢失与 PG 同一条，本批登记为未设防。
+   **零行 ⇒ 不提交、保持 `restore.lock` 在位、unit 继续停着。** 行缺失是 `fail-closed` 面（`schema.prisma:923-930` 行注释：启动任一不匹配/缺失/为零=拒服务），不要自动建行。
+
+   **为什么租约行必须一起清**：换上去的数据目录带着**目标时刻**的 `CollabLease` 行。`attemptAcquire`（`collab-lease.service.ts:162`）只在 `owner IS NULL`、`owner` 是自己、或 `expiresAt < now()` 时才能拿走 primary。第 1 步等的 15 秒作用在被换掉的那份库上；恢复出来的行若 `expiresAt` 还在墙钟未来，新进程会一直 `ready=lease-*`。旧进程已被确认不在，把 `owner` 置空就是这个事实在库里的写法。
+
+   **这一 bump 会隔离哪一小段帧**：目标时刻之前**已经 fsync、但还没刷进 PG** 的 spool 帧。产品上这段的上限就是 spool 刷盘延迟——`collab-server.factory.ts:14-22/38-39` 的 `maxDebounce=ceil(2000×1.5)=3000ms`（runbook `:334` 的 SIGKILL 丢数据窗契约值）。**实现时按整段隔离做，不做按时间挑帧回放。**
+
+8. **bump 提交成功之后删 `restore.lock`。** 此时 `historyId` 已换代，旧段走隔离，服务可以起来；锁还留着又忘了 bump，启动会失败——这是想要的结果。
+
+   ```bash
+   rm /home/ubuntu/flowweb-data/collab-spool/restore.lock
+   ```
+
+9. **对齐「库 schema」与「即将拉起的发布物」。** 核对恢复出来的 `_prisma_migrations` 最新一行（`migration_name`/`finished_at`）与发布物 `apps/api/prisma/migrations` 的头部：
+   - 目标时间**晚于**当前发布物所依赖的最后一次迁移 ⇒ 拉起当前发布物；
+   - 目标时间**早于**那次迁移 ⇒ **先把 `/home/ubuntu/flowweb` 切到该迁移对应的修订，再启动**。
+
+   只倒库、用新代码连旧 schema：`assertSchemaGenerationDiscipline`（`canvas-doc-update.repository.ts:1435-1446`）会在 `schemaVersion` 与代码常量不符时拒启，或起来之后写错表。**服务器 `/home/ubuntu/flowweb` 没有 `.git`**（2026-11-30 实测），切发布物只能从本地用该修订重新 `./deploy.sh full` 覆盖——**不能 `git checkout`**。**不要把迁移笔数写死**，只比最新一行。
+
+10. **清掉本机 Redis 上的 BullMQ 队列，再启动 unit。** PITR 只倒 PG；worker 的画布写入不走 spool 回放，走 `CollabWritePort.withDoc`（`collab-write.port.ts:40`）进 API 上正在服务的 Hocuspocus 文档，并记成新 `historyId` 下的新帧。队列里若还留着目标时刻之后的 job，worker 一起来就会把那次事故重新写进刚恢复的库。`intent-reconcile` 的权威是**恢复后的 PG 行**，不是 Redis 里的 job 状态。
+
+    ```bash
+    # 九条队列名见 apps/api/src/config/queue.constants.ts:5-18；键前缀 bull:（2026-11-30 实测 db0 53 键，db1-3 空）
+    redis-cli -n 0 --scan --pattern 'bull:*' | xargs -r -n 200 redis-cli -n 0 del
+    redis-cli -n 0 dbsize        # 断言 0（或仅剩非 bull 键——今天没有）
+    ```
+
+    **不要把这些 job 再投回去。** repeatable 任务（订阅两条、temp-cleanup）在 `onModuleInit` 重建（`subscription-scheduler.service.ts:12-29`、`temp-cleanup.scheduler.service.ts:13-22`），清掉只会丢被打断的一次窗口，不会永久丢周期任务。unit 起来之后由 `verifyActive`（`intent-reconcile.service.ts:106`）按恢复后的行收敛。**画布的权威仍是 PG 加已经被隔离的 spool。**
+
+    ```bash
+    sudo systemctl start flowweb-pm2
+    ```
+
+11. 等 `/api/ready` 为 ready，并确认 `scope=primary` 的租约已被新进程持有。**不要手工重投任何 job。**
+12. **MinIO 不随 PG 回滚。** 同盘上的误删和覆盖用版本化找回；整盘丢失与 PG 同一条，本批登记为未设防。
 
 **两条路径的选择**：**优先走 PITR**。`pg_restore -c --if-exists` 只用于**目标时间已经早于两份 base 所覆盖的 WAL**。**逻辑恢复要保留 dump 里的属主**（这样表仍归 `flowweb`）；`--no-owner --no-acl` **只用于丢弃的演练库**。
 
@@ -306,10 +380,21 @@ WHERE id = 1;
 
 **PITR 轨（55432）**：
 
-- 目录结构：`/tmp/y7-pitr-drill-<ts>/conf/postgresql.conf` + 同级的 `data/`；`pg_ctl` 用 `-c config_file=...` 指向它。
-- 数据目录从某份 `base-*` 复制；**删 `postmaster.pid`，保留 `backup_label`**（实例自己消费掉它）。
-- **数据目录里必须有 `recovery.signal`。** PG 12 起没有这个文件就只做 backup 一致性恢复：用 base 里自带的 WAL 走到备份结束点就对外服务，`restore_command` 和目标时间都不会生效，**备份之后插入的探针行会不在**。
-- 配置项（逐条）：
+**时序是判据的一部分**：探针必须插在 **base 之后**，并且 `pg_switch_wal()` 切出的那段**已经出现在归档目录**——探针插在 base 之前，或那段 WAL 还没进归档目录，**有 `recovery.signal` 也读不到那一行**。
+
+1. 确认 `base-*` 已转正（`.partial` 不算）。
+2. 在生产库插入探针行，记下**带时区**的 `clock_timestamp()`：
+
+```sql
+CREATE TABLE IF NOT EXISTS y7_pitr_probe (id int primary key, at timestamptz not null);
+INSERT INTO y7_pitr_probe VALUES (1, clock_timestamp()) ON CONFLICT (id) DO UPDATE SET at = excluded.at;
+SELECT at FROM y7_pitr_probe WHERE id = 1;
+```
+
+3. `SELECT pg_switch_wal();`，**等切换前那一段的文件出现在归档目录里**（轮询目录，不是轮询 `pg_stat_archiver` 的 last_archived_wal 就够——以文件在盘为准）。
+4. 临时实例：目录结构 `/tmp/y7-pitr-drill-<ts>/conf/postgresql.conf` + 同级 `data/`；`pg_ctl` 用 `-c config_file=...` 指向它。数据目录从某份 `base-*` 复制；**删 `postmaster.pid`，保留 `backup_label`**（实例自己消费掉它）。
+5. **数据目录里必须有 `recovery.signal`。** PG 12 起没有这个文件就只做 backup 一致性恢复：用 base 里自带的 WAL 走到备份结束点就对外服务，`restore_command` 和目标时间都不会生效，**备份之后插入的探针行会不在**。
+6. 配置项（逐条）：
 
 ```
 data_directory = '/tmp/y7-pitr-drill-<ts>/data'
@@ -323,11 +408,11 @@ recovery_target_time = '<探针的 timestamptz>'
 recovery_target_action = 'pause'
 ```
 
-- **不 include `/etc/postgresql`**——Debian 上「配置不随数据目录走、`data_directory` 指回生产」这三个坑。
-- `chown -R postgres:postgres` 后 `pg_ctl` 启动。
-- 断言两件事：**探针行在**；**生产 `SHOW data_directory` 仍是 `/var/lib/postgresql/16/main`**。
-- 演练**不断开生产、不 bump 生产库的 `historyId`、不把临时目录换回生产**。
-- `pg_ctl stop` → `rm -rf` 临时目录 → `DROP` 生产库上的探针表。
+7. **不 include `/etc/postgresql`**——Debian 上「配置不随数据目录走、`data_directory` 指回生产」这三个坑。
+8. `chown -R postgres:postgres` 后 `pg_ctl` 启动。
+9. 断言两件事：**在 55432 上能读到探针行**；**生产 `SHOW data_directory` 仍是 `/var/lib/postgresql/16/main`**。
+10. 演练**不断开生产、不 bump 生产库的 `historyId`、不把临时目录换回生产**。
+11. `pg_ctl stop` → `rm -rf` 临时目录 → `DROP` 生产库上的探针表。
 
 **dump 轨（55433，在 PITR 实例停掉之后另起一份库）**：
 
@@ -476,6 +561,7 @@ decideGateEvidence(tier, violations) →
 | 回滚 | 补 PITR drop-in、三条 cron、unit 数字。演练失败不回滚，对应 charter 项保持 `pending`（§8） |
 | 容量 | **§5.1 三句**，不把 2200M 写成稳态预算 |
 | 表膨胀 | 留在 Y6 行 |
+| 「起服务就让协作层写回」 | **本批接入两道闸的工序**（§3.7：systemd stop+`restore.lock`、单事务 bump+清租约、清 `bull:*`、发布物对齐）。**不在本批改 collab 代码** |
 | 权限中途变更 | **已完成**。`wirePermChangedEvents`（`collab.gateway.ts:926`）+ 三 emit 点（`team.service.ts:233/308`、`project-member.service.ts:159`）+ `applyWriteFreeze('viewer')`（`collab-session-guard.service.ts:1108-1115`）+ `removed:true` 直关 4401（`:1064`）+ `collab-perm-events.spec.ts` 37 用例。单人与多人团队同一条权限链 |
 
 ---
@@ -488,8 +574,23 @@ decideGateEvidence(tier, violations) →
 | 三条 cron | 安装前 `crontab -l > ~/backups/crontab.bak-<ts>`；回滚=`crontab ~/backups/crontab.bak-<ts>` |
 | unit `MemoryMax` | `scp` 回旧 unit + `daemon-reload` + `restart`；旧值 1150M 在 git 历史 |
 | charter JSON | `git revert` |
-| **数据目录（事故）** | `main.pre-restore-<ts>` 改名回 `main`（§3.7 第 4 步刻意保留） |
+| **数据目录（事故）** | `main.pre-restore-<ts>` 改名回 `main`，见 §8.1 第 4 步行 |
+| **事故工序做到一半** | 见 §8.1——**分五个可辨识落定点**，每点有独立的可逆动作 |
 | **演练失败** | **不构成回滚**：对应 charter 项保持 `pending` |
+
+### 8.1 事故工序的中途回滚点（写在权威文档里，不只写在这里）
+
+事故工序是**单向的**，但每个落定点之后都有明确的可逆动作。写进 `full-stack-backup.md` 的目的是：真出事时操作者不需要回来翻 spec。
+
+| 已执行到 | 已发生的副作用 | 回滚动作 |
+|---|---|---|
+| 工序第 1 步的 `systemctl stop` + 写 `restore.lock` 已完成，**库未动** | 服务停；spool 有锁文件 | `rm restore.lock` + `systemctl start flowweb-pm2`。库没动，段头与库仍一致，安全 |
+| 工序第 2 步的 `pg_switch_wal`（或补 WAL）已完成，**未换数据目录** | 多了一段归档 | 无需回滚（多一段归档无害）。按需 `systemctl start flowweb-pm2` |
+| 工序第 4 步的 `main` 改名已完成，**新目录未就位或 PG 未起** | 生产数据目录名变了 | `mv main.pre-restore-<ts> main` + `chown postgres:postgres` + `systemctl start postgresql`；**删 `restore.lock` 前先确认库是原库**（原库意味着 `historyId` 未换，锁必须清掉，否则启动会 fail-closed） |
+| 工序第 7 步的 bump 已提交，**unit 未起** | `historyId` 已换代；租约行已清 | **不可逆**。旧 spool 段已判定为旧代，只能向前。此时照样删锁 + `systemctl start flowweb-pm2`；**不要试图改回 `historyId`**（那会让旧段重新可被收养） |
+| 工序第 10 步的 `redis-cli … del` 已执行，**`systemctl start` 未执行** | 队列为空 | 不可逆但无害：repeatable 在 `onModuleInit` 重建；被清掉的一次性 job 由 `verifyActive` 按 PG 行收敛 |
+
+**红线**：bump 提交之后不要「回滚到旧 `historyId`」、不要「把旧 spool 段放回去」。这两件都会把已回滚的帧重新变成可回放。
 
 ---
 
@@ -498,13 +599,14 @@ decideGateEvidence(tier, violations) →
 | # | 判据 | 红相（今天） |
 |---|---|---|
 | V1 | `crontab -l` 是**三行**，且 `.data` 已存在 | `no crontab`；`.data` 不存在 |
-| V2 | `archive_mode=on`、`archive_timeout=5min`、归档目录有段、一份**普通格式** `base-*`、`backup_label` 能解析、`pg_archivecleanup` 按最老 base 跑过、`flowweb_backup` 四项权限齐（LOGIN/REPLICATION/pg_read_all_data/pg_monitor）、`pg_basebackup` 与 `pg_stat_archiver` 两个探针都成功过 | `archive_mode=off`、`archive_timeout=0`、无 base、无角色、无 `.pgpass` |
-| V3 | 临时实例 `data_directory` 在 `/tmp/y7-pitr-drill-<ts>/data`、**有 `recovery.signal`**、生产 `SHOW data_directory` 不变、目标时间带时区、演练前做过 `pg_switch_wal`、**dump 轨用 `initdb` 空集群 + 断言六对象（含 `SystemHistory` 且 `historyId` 非空）** | 无装置 |
+| V2 | `archive_mode=on`、`archive_timeout=5min`、归档目录有段、一份**普通格式** `base-*`、`backup_label` 能解析、`pg_archivecleanup` 按最老 base 跑过、`flowweb_backup` 四项权限齐（LOGIN/REPLICATION/pg_read_all_data/pg_monitor）、`pg_basebackup` 与 `pg_stat_archiver` 两个探针都成功过、**`flowweb` 角色仍是 `rolreplication=false` 且无 `pg_monitor`** | `archive_mode=off`、`archive_timeout=0`、无 base、无角色、无 `.pgpass` |
+| V3 | 临时实例 `data_directory` 在 `/tmp/y7-pitr-drill-<ts>/data`、**有 `recovery.signal`**、生产 `SHOW data_directory` 不变、目标时间带时区、**探针插在 base 之后**且演练前 `pg_switch_wal` 切出的段**已在归档目录**、**dump 轨用 `initdb` 空集群 + 断言六对象（含 `SystemHistory` 且 `historyId` 非空）** | 无装置 |
 | V4 | 四项 `pending`→`passed`；evidence **不含「证据作废」四字**；`restore-drill` 写两层；日期晚于 2026-11-14；引用 `gate-evidence/` 路径 | 四项 pending + 作废前缀 |
 | V5 | `systemctl show flowweb-pm2 -p MemoryMax` = `2306867200`；`ecosystem.config.cjs` 无 `nice`；`check-ecosystem` 有「两 app 无 nice」反向断言；runbook 不再写禁删；`pnpm verify` 绿 | 1205862400 + `nice` 五处 + runbook 禁删句 |
 | V6 | `trafficTier` 仍 `dev-test`；production 干跑 `decideCharter` 四项判 `pass`；production 干跑 `check-gate-evidence` 仍红（**预期**） | — |
 | V7 | **首份 dump 和 base 都在盘之后，跑第二轮巡检，不得再出现 `backup-age`、`base-backup-age`、`pg-archiver-failed`**（第一轮是 `insufficient-samples` 基线；其他计数器的 insuff 仍可出现） | 三条 finding 存在但无数据 |
 | V8 | `pnpm verify` 全绿，工作树干净 | — |
+| **V9** | **事故工序的六条机器判据在权威文档与 runbook 里都能逐条对上代码**：①`systemctl stop` 而非杀 node（`flowweb-pm2.service:31-32`）②`restore.lock` 与 `restoreLockPresent()` 读点（`collab-spool.service.ts:543`；`collab.gateway.ts:970`）③bump+清租约同事务、`RETURNING` 一行 ④清 `bull:*` 才 `systemctl start` ⑤发布物与 `_prisma_migrations` 头对齐 ⑥客户端 4406/hold 一句 | 文档仍只写「停 pm2 等 15 秒 → 起 pm2」 |
 
 ---
 
@@ -512,10 +614,17 @@ decideGateEvidence(tier, violations) →
 
 | 守卫 | 探针 | 失败分支 |
 |---|---|---|
-| `archive_command` 不一致 | §3.3 五步（当前段名 → 预放坏文件 → switch → failed_count+1 → 移走 → 正确段替换且不再增） | ①目录不存在→PG 重试并记失败；②磁盘满→`cp` 失败→同；③可达（`failed_count`） |
+| `archive_command` 不一致 | §3.3 五步（当前段名 → postgres 预放坏文件 → switch → failed_count+1 → 移走 → 正确段替换且不再增） | ①目录不存在→PG 重试并记失败；②磁盘满→`cp` 失败→同；③可达（`failed_count`） |
 | `recovery.signal` | 删掉它再起临时实例，观察探针行不在（证伪） | ①缺失→只做 backup 一致性恢复；②存在→按 target 恢复；③可达（探针行有无） |
+| **备份时序（探针在 base 之后）** | 演练前先查 `pg_walfile_name`/归档目录有那段再做；反向：用插在 base 之前的行做 target → 断言读不到 | ①时序不对→演练恒假绿；②按 §3.8 第 3 步轮询文件在盘；③可达 |
 | `backup_label` 解析 | 对 `base-*` 取 `START WAL LOCATION`，打印 24 hex | ①缺失→`die`（不猜段名、不删 WAL）；②解析失败→`die`；③可达 |
 | `pg_archivecleanup` | 对最老 base 起始段跑一次 | ①段不存在→只留多余 WAL，不 die；②权限不足→同；③可达 |
+| **systemd 拉起** | `systemctl stop flowweb-pm2` 后 `pgrep` 为空并**持续 30 秒**为空（`Restart=on-failure` 面已证伪） | ①只 `kill`→5s 后 unit 拉起→写回；②`stop` 后仍拉起→unit 未接管（去查 `pm2 list` 残留）；③可达 |
+| **`restore.lock` 第二闸** | 在生产 spool 目录写 marker、不 bump、起 unit → 断言 `wal_recovery_blocked` 且 `/api/ready` 非 ready；删 marker+bump 后恢复 | ①marker 不在→时间戳栅栏零求值（忘 bump 无拦截）；②代码只读→本批不改读面；③可达（`recoverySuspect` 计数） |
+| **bump 单事务一行** | 用 `psql` 在演练库副本上跑 `BEGIN…RETURNING…COMMIT`；另跑零行夹具断言不提交 | ①零行→保持锁+停态；②部分提交→事务保证原子（无中间态）；③可达（`RETURNING` 行数） |
+| **租约清行** | PITR 演练副本上把 `expiresAt` 置未来、`owner` 置非空后起进程 → 断言 `ready=lease-*`；再置空 → ready | ①不清→新进程永远拿不到 primary；②不清但等 TTL→白等且依赖墙钟；③可达（`/api/ready` 的 `lease` 字段） |
+| **BullMQ 残留** | 在演练环境塞一条指向已回滚帧的 job，清 `bull:*` 后起 worker → 断言无重写（`CanvasDocUpdate` 行数不变） | ①不清→事故重写；②清后 repeatable 重建（订阅/temp-cleanup）；③可达（`dbsize`） |
+| **发布物对齐** | 用目标时刻 `_prisma_migrations` 头与发布物 `migrations` 头比较；反向：故意用旧 schema 起新代码 → `assertSchemaGenerationDiscipline` 拒启 | ①不对齐→拒启或写错表；②服务器无 `.git`→只能本地重部署；③可达（启动日志） |
 | `decideGateEvidence` | 纯函数四输入 + `main()` 夹具三档退出码 | ①manifest 不可读→violations 非空；②非法 tier→fail-closed；③可达 |
 | `backup-age`/`base-backup-age` | 改 mtime 超 26h → P1；夹具给未过期 mtime → 无 finding | ①`psql` 缺失→observability P1；②目录缺→P1；③可达 |
 | `pg-archiver-failed` | 注入 1→2 → P1；注入 2→1 → 只重基线 | ①DSN 失败→observability P1；②权限失败→同；③可达 |
@@ -550,9 +659,11 @@ decideGateEvidence(tier, violations) →
 | `scripts/check-gate-evidence.mjs` | `main()` 按档退出码 | `deploy.sh:86` 后新行 |
 | `deploy.sh` | 插一行 | 自身 |
 | `scripts/production-charter.json` | 四项 status + evidence 整段换新 | `decideCharter`、`deploy-guard.test.mjs:136` |
-| **`docs/superpowers/full-stack-backup.md`** | **§3.3/§3.4/§5.1/§5.2 按 §3.7 全文替换**；§4 按 §7/H 收口 | doc-gate canonical |
+| **`docs/superpowers/full-stack-backup.md`** | **§3.3/§3.4/§5.1/§5.2 按 §3.7 全文替换**（含 12 步事故工序、`restore.lock`、单事务 bump、清 BullMQ、发布物对齐）；§4 按 §7/H 收口 | doc-gate canonical |
 | 总目录 `:158` | Y7 行整行改写 | doc-gate canonical |
-| `docs/superpowers/collab-ops-runbook.md` | §1.1/§5/§6/§9.2/§12/§13/§15 + 事故恢复顺序 + 客户端 4406/hold 一句 | doc-gate canonical |
+| `docs/superpowers/collab-ops-runbook.md` | §1.1/§5/§6/§9.2/§12/§13/§15 + **§事故恢复顺序（12 步全文）** + 客户端 4406/hold 一句 + `restore.lock` 处置口径 | doc-gate canonical |
+
+**只读引用、本批不改**：`apps/api/src/modules/collab/*`（`restore.lock` 只读面、`recoverScan`/`replayAll`、租约 CAS）、`deploy/flowweb-pm2.service:31-32` 的 `Restart=on-failure`、`queue.constants.ts` 队列名、`ecosystem.config.cjs:34` 的 `COLLAB_SPOOL_DIR`。**事故工序只消费它们，不改协议、不加垫片。**
 
 ### 11.3 新增文件
 
@@ -573,7 +684,7 @@ decideGateEvidence(tier, violations) →
 
 `trafficTier` **本批维持 `dev-test`**。改回 `production` 的四项前置，齐了再单独改档：
 
-1. 本批出口（§9 V1-V8 全绿）；
+1. 本批出口（§9 V1-V9 全绿）；
 2. T34 六份 manifest 重认证（G）；
 3. A3 SETTLED 槽位那份资金 spec 落地（D）；
 4. 云盘快照策略有明确「开」或「未开」的记录（§3.10）。
@@ -588,15 +699,18 @@ decideGateEvidence(tier, violations) →
 
 ## §14 服务器窗口顺序
 
-1. **仓库先落地**：失败测试、脚本、drop-in 模板、巡检、`decideGateEvidence`、`deploy.sh` 一行、`nice` 删除、`pg-dump-daily.sh` 改环境变量。charter 仍 `pending`。
+1. **仓库先落地**：失败测试、脚本、drop-in 模板、巡检、`decideGateEvidence`、`deploy.sh` 一行、`nice` 删除、`pg-dump-daily.sh` 改环境变量、**`full-stack-backup.md` 十二步事故工序与 runbook 同段改写**。charter 仍 `pending`。
 2. `mkdir -p .data`；建 `walarchive` 组与归档目录，通过 postgres 写入探针。
-3. 建 `flowweb_backup` + `.pgpass`(0600)；`pg_basebackup` 探针与 `pg_stat_archiver` 探针；`pg_hba` 探针若过则不加行。
-4. 备份现有配置；放 `99-y7-pitr.conf`；重启 PostgreSQL；`SHOW`；`pg_switch_wal` 看到新段；做完 §3.3 不一致探针并清掉坏文件；确认 `/api/ready` 与 `CollabLease`。
+3. 建 `flowweb_backup` + `.pgpass`(0600)；`pg_basebackup` 探针与 `pg_stat_archiver` 探针；`pg_hba` 探针若过则不加行；**确认 `flowweb` 角色权限未被扩**。
+4. 备份现有配置；放 `99-y7-pitr.conf`；重启 PostgreSQL；`SHOW`；`pg_switch_wal` 看到新段；做完 §3.3 不一致探针（**坏文件用 postgres 预放**）并清掉坏文件；确认 `/api/ready` 与 `CollabLease`。
 5. 手工跑一份非空 `daily-*.dump` 和一份 `base-*`，再装三条 cron。
-6. PITR 演练（55432，带 `recovery.signal`）→ dump 演练（55433，`initdb` 空集群）。生产 `data_directory` 不变。删临时目录，`DROP` 探针表。
+6. PITR 演练：**先插探针 → `pg_switch_wal` → 等段进归档 → 再起 55432 临时实例（带 `recovery.signal`）**；再 dump 演练（55433，`initdb` 空集群）。生产 `data_directory` 不变。删临时目录，`DROP` 探针表。
 7. `flowai` 只跑 `mc version info`。三态在 `flowai-versioning-probe`，做完删桶。证据写两句（版本化覆盖同盘误删与覆盖；主机丢失未设防，与云盘快照同一条，快照开或未开都写明）。
 8. 更新四项 charter：evidence **整段换新**，引用 `gate-evidence/y7-*.txt` 与 `server-window-2026-11-11.txt`，正文不出现「证据作废」；`trafficTier` 仍 `dev-test`。
 9. 最后改 unit 到 2200M 并重启 `flowweb-pm2`。再确认 ready。
+10. **事故工序实弹预演（不碰生产数据目录）**：在 `/tmp` 的演练副本上按 §3.7 走 第 1 步（`systemctl stop` 后 `pgrep` 30 秒为空 + 写 `restore.lock`）→ 第 7 步（`BEGIN…RETURNING` 恰一行 + 清租约）→ 第 8 步（删锁）→ 第 10 步（`redis-cli … del` 后 `dbsize=0`）→ 第 11 步（`/api/ready`）；**演练副本不 bump 生产、不换生产目录**。这一步与第 6 步的 PITR/dump 双轨分开记，因为第 6 步证明不了工序。
+
+> **注意**：第 10 步的演练就是 V9 的取证面。它证明的是**工序能跑通、命令形态与代码锚对得上**，不是「生产恢复成功」。真正事故时仍以 §3.7 为准。
 
 ---
 
@@ -642,9 +756,15 @@ decideGateEvidence(tier, violations) →
 | 2026-11-30 | v2 否决（WAL 目录不可写 / base 格式不对 / 稳态口径错） | 用户 |
 | 2026-11-30 | v3 否决（缺 `recovery.signal` / 缺 historyId bump 顺序 / 探针打错段 / 巡检测试方向反 / 体积上限不成立） | 用户 |
 | 2026-11-30 | 归档目录 `postgres:walarchive` 2770；drop-in；不建复制槽；`-Fp -X stream`；`.partial` 发布；24hex 解析 | 用户（绑定） |
-| 2026-11-30 | 事故恢复八步（停 pm2 等 15s → switch_wal → 临时实例核对 → main 改名保留 → 换目录删 recovery.signal/auto.conf → 起 PG → **bump historyId** → 起 pm2）；不用 vacuum bump | 用户（绑定） |
+| 2026-11-30 | 事故恢复八步（停 pm2 等 15s → switch_wal → 临时实例核对 → main 改名保留 → 换目录删 recovery.signal/auto.conf → 起 PG → **bump historyId** → 起 pm2）；不用 vacuum bump。**（v4 形态，已被下方 12 步取代；八步缺 systemd stop / restore.lock / 租约清行 / BullMQ / 发布物对齐）** | 用户（绑定） |
 | 2026-11-30 | 临时实例配置在数据目录外 + `recovery.signal` + `hot_standby=on`；dump 轨 `initdb` + 六对象断言 | 用户（绑定） |
 | 2026-11-30 | `flowweb_backup` 四权 + `.pgpass` 0600 + 连接参数走环境变量不进命令行；应用角色不扩权 | 用户（绑定） |
 | 2026-11-30 | 巡检三 finding 复用 counters；**三处空断言保持为空，夹具补数据** | 用户（绑定） |
 | 2026-11-30 | `MemoryMax=2200M` 按 T32 稳态口径；`check-ecosystem` **新增「两 app 无 nice」**；`main()` 测试用夹具不写死今天红 | 用户（绑定） |
 | 2026-11-30 | `full-stack-backup.md` 列入本批修改面（§3.3/§3.4/§5.1/§5.2 全文替换） | 用户（绑定） |
+| 2026-11-30 | **v4 否决**（systemd `Restart=on-failure` 5s 拉起不受「确认无 node」约束 / `restore.lock` 第二闸未进工序 / bump 未与租约清行同事务 / BullMQ 残留会重写 / 坏迁移未对齐发布物） | 用户 |
+| 2026-11-30 | **事故工序改 12 步**：`systemctl stop`+`pgrep` → **立刻**写 `restore.lock` → 等 15s → `switch_wal`/补 WAL → 目标时刻带 tz → 临时目录核对 → 起 PG → **单事务 bump+清租约（`RETURNING` 恰一行）** → 删锁 → **对齐发布物与 `_prisma_migrations` 头（服务器无 `.git`）** → **清 `bull:*`** → `systemctl start` → ready+租约 | 用户（绑定） |
+| 2026-11-30 | bump 隔离的帧段=整段，**不做按时间挑帧回放**；上限=spool `maxDebounce` 3000ms（`collab-server.factory.ts:38-39`） | 用户（绑定） |
+| 2026-11-30 | 演练时序：**探针插在 base 之后**，且 `pg_switch_wal` 切出的段**已在归档目录**才能起临时实例；坏文件用 **postgres** 预放 | 用户（绑定） |
+| 2026-11-30 | `-Fp -X stream` 下 PG 16 自建临时槽；**不加 `--no-slot`**（`wal_keep_size=0` 实测） | 用户（绑定） |
+| 2026-11-30 | 备份三处（dump/base/巡检 psql）一律 `PGHOST/PGPORT/PGDATABASE/PGUSER=flowweb_backup`+`.pgpass`，**不再从 `DATABASE_URL` 取连接串** | 用户（绑定） |
