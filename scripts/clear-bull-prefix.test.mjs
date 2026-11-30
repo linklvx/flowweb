@@ -33,6 +33,37 @@ test('CLI：畸形 REDIS_URL 时 exit 2 且 stderr/stdout 均不含口令', () =
   assert.ok(!r.stdout.includes('s3cret'), `stdout 泄漏口令：${r.stdout}`);
 });
 
+test('redact：无 @ 的畸形 URL（//之后全遮蔽）仍不含口令', () => {
+  const masked = redact('redis://:s3cret');
+  assert.ok(!masked.includes('s3cret'), `redact 后不得含口令，实得 ${masked}`);
+});
+
+test('redact：口令含裸 @ 时按最后一个 @ 切分，前半段（含 myP）与 ssw0rd 都不外露', () => {
+  const masked = redact('redis://:myP@ssw0rd!@127.0.0.1:notaport/0');
+  assert.ok(!masked.includes('ssw0rd'), `不得含 ssw0rd，实得 ${masked}`);
+  assert.ok(!masked.includes('myP'), `不得含 myP，实得 ${masked}`);
+});
+
+test('CLI：无 @ 畸形 URL（redis://:s3cret）exit 2 且不泄漏口令', () => {
+  const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts/clear-bull-prefix.mjs')], {
+    env: { ...process.env, REDIS_URL: 'redis://:s3cret' },
+    encoding: 'utf8',
+  });
+  assert.equal(r.status, 2, `exit 应为 2，实得 ${r.status}；stderr=${r.stderr}`);
+  assert.ok(!r.stderr.includes('s3cret'), `stderr 泄漏口令：${r.stderr}`);
+  assert.ok(!r.stdout.includes('s3cret'), `stdout 泄漏口令：${r.stdout}`);
+});
+
+test('CLI：口令含裸 @ 的畸形 URL exit 2 且不泄漏 ssw0rd', () => {
+  const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts/clear-bull-prefix.mjs')], {
+    env: { ...process.env, REDIS_URL: 'redis://:myP@ssw0rd!@127.0.0.1:notaport/0' },
+    encoding: 'utf8',
+  });
+  assert.equal(r.status, 2, `exit 应为 2，实得 ${r.status}；stderr=${r.stderr}`);
+  assert.ok(!r.stderr.includes('ssw0rd'), `stderr 泄漏口令：${r.stderr}`);
+  assert.ok(!r.stdout.includes('ssw0rd'), `stdout 泄漏口令：${r.stdout}`);
+});
+
 test('clearBullPrefix：循环直到一整轮 SCAN 为空；末次复查也走完整轮，最后断言 0', async () => {
   const pages = [
     { cursor: '7', keys: ['bull:a', 'bull:b'] },

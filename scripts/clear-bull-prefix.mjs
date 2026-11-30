@@ -19,8 +19,9 @@ export function parseRedisUrl(raw) {
   };
 }
 
-/** 抹掉 URL 的 userinfo（口令）——报错路径也只打脱敏串，绝不输出原文。 */
-export const redact = (s) => String(s).replace(/\/\/[^@]*@/, '//***@');
+/** 抹掉 URL 的 userinfo（口令）——报错路径只打脱敏串，绝不输出原文。
+ *  有 @ 时贪婪匹配到最后一个 @（口令可能含裸 @）；无 @ 时遮蔽 // 之后全部（畸形串也可能含口令）。 */
+export const redact = (s) => String(s).replace(/\/\/.*@/, '//***@').replace(/^((?:[a-z+]+:)?\/\/)[^@]*$/, '$1***');
 
 /** 环境已有用环境；没有则读 apps/api/.env 的 REDIS_URL= 行（只把值放进进程环境，不打印）。
  *  两处都没有返回 { error }——CLI 按此退出 2。deps 可注入（env/readEnvFile），测试不碰真文件。
@@ -73,7 +74,7 @@ if (isMain) {
   if (resolved.error) { console.error('缺 REDIS_URL（环境与 apps/api/.env 都没有）'); process.exit(2); }
   let parsed;
   try { parsed = parseRedisUrl(resolved.raw); }
-  catch { console.error(`clear-bull-prefix: REDIS_URL 不可解析 —— ${redact(resolved.raw)}`); process.exit(2); }
+  catch { console.error('clear-bull-prefix: REDIS_URL 不可解析（不回显原文——可能含口令）'); process.exit(2); }
   const { host, port, db, password } = parsed;
   const require = createRequire(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../apps/api/package.json'));
   const { default: Redis } = require('ioredis');          // 锚 apps/api 依赖（root 无 ioredis）
@@ -87,5 +88,5 @@ if (isMain) {
     del: async (keys) => redis.del(...keys),
     log: (m) => console.log(m),
   }).then((n) => { console.log(`clear-bull-prefix: 删除 ${n} 键，bull:* = 0`); redis.quit(); })
-    .catch((e) => { console.error(`clear-bull-prefix FAIL: ${e.message}`); process.exitCode = 1; redis.quit(); });
+    .catch((e) => { console.error(`clear-bull-prefix FAIL: ${redact(e.message)}`); process.exitCode = 1; redis.quit(); });
 }
