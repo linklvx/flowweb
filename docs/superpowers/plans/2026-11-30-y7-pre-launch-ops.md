@@ -970,7 +970,7 @@ Expected: FAIL——四条用例找不到 finding；同时确认三处空断言�
   const archiverQuery = opts.archiver ?? (() => {
     // 阈值读 pg_settings.setting（纯秒整数）；SHOW 返回 '5min' 形态不能直接参与算术。
     const out = execFileSync('/usr/bin/psql', ['-tA', '-F', '|', '-c',
-      "SELECT (SELECT setting FROM pg_settings WHERE name='archive_timeout'), (SELECT setting FROM pg_settings WHERE name='checkpoint_timeout'), failed_count, COALESCE(extract(epoch from last_archived_time)*1000, '') FROM pg_stat_archiver"],
+      "SELECT (SELECT setting FROM pg_settings WHERE name='archive_timeout'), (SELECT setting FROM pg_settings WHERE name='checkpoint_timeout'), failed_count, extract(epoch from last_archived_time)*1000 FROM pg_stat_archiver"],
       { encoding: 'utf8', env: { ...process.env, PGHOST: process.env.PGHOST ?? '127.0.0.1', PGPORT: process.env.PGPORT ?? '5432', PGDATABASE: process.env.PGDATABASE ?? 'flowweb', PGUSER: process.env.PGUSER ?? 'flowweb_backup' }, timeout: 10_000 }).trim();
     const [aT, cT, failed, lastMs] = out.split('|');
     return { failedCount: Number(failed), lastArchivedAtMs: lastMs ? Number(lastMs) : null, archiveTimeoutS: Number(aT), checkpointTimeoutS: Number(cT) };
