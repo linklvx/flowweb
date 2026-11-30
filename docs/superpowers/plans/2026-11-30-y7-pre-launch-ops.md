@@ -1,0 +1,1145 @@
+# Y7 上线前运维批 Implementation Plan（v1）
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** 让这台 4C / 3659MB 单机在「误删、坏迁移、误 DROP、磁盘还在」的前提下可按 PITR 恢复，并把门禁、内存口径、备份观测改成这台机器的事实。
+
+**Architecture:** 仓库侧先落地可测的机器判据（`nice` 反向断言、`decideGateEvidence` 分档、`deploy.sh --bits-only`、`clear-bull-prefix.mjs`、四条巡检 finding、两个备份脚本、PITR drop-in），再跑服务器窗口。事故工序是**十二步单向流程**，两道闸（`historyId` 段头 + `restore.lock` 时间戳）在工序里接死；演练（55432/55433）与生产 unit 的停止段分开取证。
+
+**Tech Stack:** Bash 5 / Node 22（`node:test`、`node:url`、`ioredis` 经 `createRequire` 锚 `apps/api`）/ PostgreSQL 16.15 / pg_basebackup / redis-cli 语义由脚本自实现 / systemd。
+
+**Spec:** `docs/superpowers/specs/2026-11-30-y7-pre-launch-ops-design.md`（**v7**，spec 为唯一有效规则源；本 plan 与 spec 冲突以 spec 为准）。
+
+**基线:** master `173aa1c0`（v7 文档提交）；生产码与 `daacbb9e` 相同。file:line 为 `173aa1c0` 实测。
+
+## Global Constraints
+
+- **TDD**：每个任务先写红测、跑红、再实现、跑绿、提交。**红相必须由实现前真实运行产出**，不许先写实现再补测试。
+- **`pnpm verify` 不连真实数据库**：新增测试只用纯函数注入 / 临时目录 / 文本锚 / `bash -n`。
+- **不动协作协议**：`apps/api/src/modules/collab/*` 零改动；`instances: 1` 不动；`deploy.sh` 现有 pm2 调用行不动。
+- **不新增 `--tier` 参数**；门禁分档只读 `scripts/production-charter.json` 的 `trafficTier`。
+- **新测试文件必须同时登记进 `scripts/verify-manifest.mjs` 的 `scripts-node-test` 列举**（`verify-chain.test.mjs` ⑥ 会对比磁盘集合）。
+- **默认值落使用点**：Dump/base 脚本的 `PGHOST`/`PGPORT`/`PGDATABASE`/`PGUSER` 用 `${VAR:-默认}`，不引入新 env 键到 `env.ts`。
+- **脚本里禁出现 `flushdb`/`flushall`**；禁把口令写进命令行或日志。
+- **所有新增 shell 脚本以 `set -euo pipefail` 开头**，并通过 `bash -n`。
+- **文档面不出现「证据作废」四字**（`decideCharter` 整段 `includes` 检查）；charter evidence 整段换新。
+- **TypeScript strict**；本批不新增 TS 生产代码。
+
+## Review Focus
+
+1. **`--bits-only` 的返回位置**——必须在 `case api` 里、`preflight` 之前返回；一旦落进 `deploy_api`，`:254`/`:263` 会先改线上 `src` 与 `prisma/migrations`，状态是「新源码 + 旧 dist」。
+2. **`deploy_api_bits_only` 的函数体清洁度**——体内不许出现 `migrate deploy`、`pm2 startOrReload`、`cutover_api`；文本锚测试就是这条的机器化。
+3. **`clear-bull-prefix.mjs` 的终止条件**——「一整轮 SCAN 结果为空」才算清完；单遍 `SCAN|DEL` 或 `head` 管道都会漏键/提前退出。
+4. **巡检四条 finding 的健康路径**——`check-collab-health.test.mjs` 三处 `deepEqual(findings, [])` 必须继续为真；夹具要供「增量 0 + 未过期 `last_archived_time` + 未过期 mtime」，不许把键过滤掉再比。
+5. **`decideGateEvidence` 的非法档**——`trafficTier` 拼错必须 fail-closed（blocking），不能落 `red-honest`。
+6. **`--migration-head` 的比对对象**——本地 `apps/api/prisma/migrations` 排序**末项**；写成「包含」或「笔数」都错。
+7. **PITR drop-in 的 `archive_command`**——`sync "$F.tmp"` 必须在 `mv` 之前；写在 `mv` 之后等于没写。
+8. **停机证明的进程匹配**——`ps` 行首锚（`^node|^/usr/bin/node|^/usr/bin/pm2-runtime|^PM2`）；用 `pgrep -af` 会匹配检查命令自身。
+
+---
+
+## 文件结构
+
+```
+scripts/check-ecosystem.mjs                  ← T1 删 nice=10 断言，加「两 app 无 nice」反向断言
+scripts/check-ecosystem.test.mjs             ← T1 反向断言用例
+ecosystem.config.cjs                         ← T1 删 :46
+scripts/lib/gate-decision.mjs                ← T2 新增 decideGateEvidence（零 IO）
+scripts/check-gate-evidence.mjs              ← T2 main() 接档 + 可注入依赖
+scripts/check-gate-evidence.test.mjs         ← T2 纯函数四态 + main() 三档退出码
+deploy.sh                                    ← T3 gate-evidence 一行；T4 --bits-only；T7 :145 备份改环境变量
+scripts/deploy-sh-bits-only.test.mjs         ← T4 文本锚 + bash -n（新增）
+scripts/clear-bull-prefix.mjs                ← T5 新增（URL 解析 + 循环 SCAN/DEL）
+scripts/clear-bull-prefix.test.mjs           ← T5 循环到 0 + URL 解析（新增）
+scripts/check-collab-health.mjs              ← T6 四条 finding + psql 采集
+scripts/check-collab-health.test.mjs         ← T6 夹具补数据 + 四条用例（三处空断言保持）
+scripts/pg-dump-daily.sh                     ← T7 环境变量 + .pgpass
+scripts/pg-basebackup-daily.sh               ← T8 新增
+scripts/deploy-sh-pgrestore.test.mjs         ← T7/T8 文本锚（复用现有 bash -n 用例文件）
+deploy/postgres/99-y7-pitr.conf              ← T9 新增 drop-in 模板
+deploy/postgres/pitr-template.conf           ← T9 删除
+deploy/flowweb-pm2.service                   ← T10 MemoryMax 2200M
+scripts/production-charter.json              ← T12 四项 evidence
+docs/superpowers/full-stack-backup.md        ← T11 权威替换
+docs/superpowers/collab-ops-runbook.md       ← T11 事故工序十二步 + 客户端一句
+docs/superpowers/specs/2026-10-06-canvas-yjs-arch-upgrade-review.md ← T11 总目录 Y7 行
+scripts/verify-manifest.mjs                  ← T2/T4/T5 登记新测试文件
+```
+
+---
+
+## Task 1: `nice` 删除 + 「两 app 无 nice」反向断言
+
+**Files:**
+- Modify: `ecosystem.config.cjs:46`
+- Modify: `scripts/check-ecosystem.mjs:4/135/240`
+- Test: `scripts/check-ecosystem.test.mjs:3/17/109-113`
+
+**Interfaces:**
+- Produces: `checkEcosystem(apps, deploySrc)` 对 `app.nice !== undefined` 产生一条含 `nice` 的错误串（任何 role）。
+
+- [ ] **Step 1: 写红测**
+
+把 `check-ecosystem.test.mjs` 的 `worker nice=10 断言` 整块换成：
+
+```js
+test('两 app 均无 nice（pm2 7.0.3 不应用该字段——字段回潮即红）', () => {
+  const ok = checkEcosystem([okApiApp, okWorkerApp], okDeploy);
+  assert.deepEqual(ok, [], `两 app 无 nice 应零错（实得 ${JSON.stringify(ok)}）`);
+  assert.ok(checkEcosystem([okApiApp, { ...okWorkerApp, nice: 10 }], okDeploy).some((e) => e.includes('nice')), 'worker 回潮必红');
+  assert.ok(checkEcosystem([{ ...okApiApp, nice: 0 }, okWorkerApp], okDeploy).some((e) => e.includes('nice')), 'api 出现 nice 亦红');
+});
+```
+
+同时从 `okWorkerApp` 夹具删掉 `nice: 10`。
+
+- [ ] **Step 2: 跑红**
+
+Run: `node --test scripts/check-ecosystem.test.mjs`
+Expected: FAIL——`两 app 无 nice 应零错` 实得包含 `flowweb-worker nice=10`。
+
+- [ ] **Step 3: 实现**
+
+`check-ecosystem.mjs`：删 `:135` 的 `if (role === 'worker') app.nice === 10 …`，同位置换成
+
+```js
+    app.nice === undefined || fail(`${app.name} 出现 nice=${app.nice}（pm2 7.0.3 不应用该字段——改为 systemd CPUWeight 前不得回潮）`);
+```
+
+头注 `:4` 与 OK 串 `:240` 的 `worker nice=10` 改为 `两app无nice`。`ecosystem.config.cjs:46` 整行删除。
+
+- [ ] **Step 4: 跑绿 + 全量门禁**
+
+Run: `node --test scripts/check-ecosystem.test.mjs && node scripts/check-ecosystem.mjs`
+Expected: 全绿；OK 串含 `两app无nice`。
+
+- [ ] **Step 5: 提交**
+
+```bash
+git add ecosystem.config.cjs scripts/check-ecosystem.mjs scripts/check-ecosystem.test.mjs
+git commit -m "chore(ops): 删 ecosystem nice:10 与对应断言，改「两 app 无 nice」反向断言（pm2 7.0.3 不应用）"
+```
+
+---
+
+## Task 2: `decideGateEvidence` 纯函数 + `main()` 分档退出码
+
+**Files:**
+- Modify: `scripts/lib/gate-decision.mjs`（新增导出）
+- Modify: `scripts/check-gate-evidence.mjs`（`main()` 导出并可注入依赖）
+- Test: `scripts/check-gate-evidence.test.mjs`
+
+**Interfaces:**
+- Produces: `decideGateEvidence(tier, violations) → { verdict: 'pass'|'fail'|'red-honest', blocking: boolean, why: string }`
+- Produces: `main(deps?) → number`（返回退出码；`deps` 可注入 `charter`/`violations`，缺省走真实读取）
+
+- [ ] **Step 1: 写红测**
+
+```js
+import { decideGateEvidence } from './lib/gate-decision.mjs';
+import { main as gateMain } from './check-gate-evidence.mjs';
+
+test('decideGateEvidence：空违规 pass；production 违规 fail 阻塞；dev-test 违规 red-honest 放行；非法档 fail 阻塞', () => {
+  const empty = decideGateEvidence('production', []);
+  assert.equal(empty.verdict, 'pass');
+  assert.equal(empty.blocking, false);
+  assert.equal(decideGateEvidence('dev-test', []).verdict, 'pass');
+  const honest = decideGateEvidence('dev-test', ['x']);
+  assert.equal(honest.verdict, 'red-honest');
+  assert.equal(honest.blocking, false);
+  const fail = decideGateEvidence('production', ['x']);
+  assert.equal(fail.verdict, 'fail');
+  assert.equal(fail.blocking, true);
+  const bogus = decideGateEvidence('bogus-tier', []);
+  assert.equal(bogus.verdict, 'fail');
+  assert.equal(bogus.blocking, true);
+});
+
+test('main() 夹具三档退出码：violations 非空 dev-test→0；production→1；production 无违规→0', () => {
+  assert.equal(gateMain({ charter: { trafficTier: 'dev-test' }, violations: ['v'] }), 0);
+  assert.equal(gateMain({ charter: { trafficTier: 'production' }, violations: ['v'] }), 1);
+  assert.equal(gateMain({ charter: { trafficTier: 'production' }, violations: [] }), 0);
+  assert.equal(gateMain({ charter: { trafficTier: 'nope' }, violations: [] }), 1);
+});
+
+test('main() 不传 charter 依赖时读 charter 文件（不静默当 production）', () => {
+  // 注入 violations 空 + 不传 charter ⇒ 必须从 scripts/production-charter.json 读 trafficTier，
+  // 今天值为 dev-test ⇒ 0。若实现把缺省档当 production，这条会红。
+  assert.equal(gateMain({ violations: [] }), 0);
+});
+```
+
+- [ ] **Step 2: 跑红**
+
+Run: `node --test scripts/check-gate-evidence.test.mjs`
+Expected: FAIL——`decideGateEvidence` 未导出 / `main` 未导出。
+
+- [ ] **Step 3: 实现纯函数**
+
+`gate-decision.mjs` 末尾追加：
+
+```js
+const GATE_TIERS = ['dev-test', 'beta', 'production'];   // 与 CHARTER_TIERS 同值，源在本文件内单点
+
+/** Y7：gate-evidence 分档（T34 六份 manifest 门）——production 违规阻塞，其余合法档诚实放行。 */
+export function decideGateEvidence(tier, violations) {
+  if (!GATE_TIERS.includes(tier)) return { verdict: 'fail', blocking: true, why: `trafficTier=${JSON.stringify(tier)} 未知（合法=${GATE_TIERS.join('/')}）——fail-closed` };
+  if (!violations.length) return { verdict: 'pass', blocking: false, why: '零违规' };
+  if (tier === 'production') return { verdict: 'fail', blocking: true, why: `production 档 ${violations.length} 条违规——不发布` };
+  return { verdict: 'red-honest', blocking: false, why: `${tier} 档 ${violations.length} 条违规——诚实登记放行（未开放生产流量）` };
+}
+```
+
+- [ ] **Step 4: 实现 `main()` 注入口**
+
+`check-gate-evidence.mjs`：把 `function main()` 改为 `export function main(deps = {})`，体内：
+
+```js
+export function main(deps = {}) {
+  const tier = deps.charter?.trafficTier
+    ?? JSON.parse(readFileSync(path.join(ROOT, 'scripts/production-charter.json'), 'utf8')).trafficTier;
+  const violations = deps.violations ?? (() => { /* 现有 checkGateEvidence + EVIDENCE_FILES 检查 */ })();
+  const verdict = decideGateEvidence(tier, violations);
+  if (verdict.blocking) { /* 逐条打印 violations */ return 1; }
+  if (violations.length) console.error(`check-gate-evidence: ${verdict.verdict}——${verdict.why}`);
+  else console.log(`check-gate-evidence: PASS（${tier}）`);
+  return 0;
+}
+```
+
+CLI 尾部改 `process.exitCode = main();`。`import { decideGateEvidence } from './lib/gate-decision.mjs'` 置于文件头。
+
+- [ ] **Step 5: 跑绿**
+
+Run: `node --test scripts/check-gate-evidence.test.mjs && node scripts/check-gate-evidence.mjs; echo "exit=$?"`
+Expected: 测试全绿；CLI 以 `dev-test` 档跑今天六份 manifest 返回 `exit=0` 且打印 `red-honest`。
+
+- [ ] **Step 6: 提交**
+
+```bash
+git add scripts/lib/gate-decision.mjs scripts/check-gate-evidence.mjs scripts/check-gate-evidence.test.mjs
+git commit -m "feat(gate): decideGateEvidence 按 trafficTier 分档 + main() 可注入退出码（production 阻塞，其他档 red-honest）"
+```
+
+---
+
+## Task 3: `deploy.sh` 挂 gate-evidence 门
+
+**Files:**
+- Modify: `deploy.sh:86-87`
+
+**Interfaces:**
+- Consumes: Task 2 的 `scripts/check-gate-evidence.mjs` CLI 退出码。
+
+- [ ] **Step 1: 写红测**
+
+在 `scripts/deploy-sh-pgrestore.test.mjs` 追加文本锚：
+
+```js
+test('gate-evidence 挂在 charter 门之后、gate-collab 之前，受 --skip-preflight 约束', () => {
+  const charter = SH.indexOf('check-production-charter.mjs');
+  const evid = SH.indexOf('check-gate-evidence.mjs');
+  const collab = SH.indexOf('gate-collab.mjs');
+  assert.ok(charter >= 0 && evid > charter && collab > evid, `顺序 charter<evidence<gate-collab（实得 ${charter}/${evid}/${collab}）`);
+  const line = SH.slice(SH.lastIndexOf('\n', evid) + 1, SH.indexOf('\n', evid));
+  assert.match(line, /SKIP_PREFLIGHT.*==.*1.*\|\|.*check-gate-evidence/);
+});
+```
+
+- [ ] **Step 2: 跑红**
+
+Run: `node --test scripts/deploy-sh-pgrestore.test.mjs`
+Expected: FAIL——`check-gate-evidence.mjs` 未出现。
+
+- [ ] **Step 3: 实现**
+
+`deploy.sh` 在 `:86` 与 `:87` 之间插入一行：
+
+```bash
+  [[ "$SKIP_PREFLIGHT" == "1" ]] || node scripts/check-gate-evidence.mjs   # Y7：T34 release 门按 trafficTier 分档（production 阻塞；其他档 red-honest 放行）
+```
+
+- [ ] **Step 4: 跑绿**
+
+Run: `node --test scripts/deploy-sh-pgrestore.test.mjs && bash -n deploy.sh`
+Expected: PASS。
+
+- [ ] **Step 5: 提交**
+
+```bash
+git add deploy.sh scripts/deploy-sh-pgrestore.test.mjs
+git commit -m "feat(deploy): preflight 挂 check-gate-evidence（charter 后、gate-collab 前，受 --skip-preflight）"
+```
+
+---
+
+## Task 4: `deploy.sh api --bits-only --migration-head <name>`
+
+**Files:**
+- Create: `scripts/deploy-sh-bits-only.test.mjs`
+- Modify: `deploy.sh`（旗标解析、`deploy_api_bits_only()`、`case api` 分派）
+- Modify: `scripts/verify-manifest.mjs:83`（登记新测试）
+
+**Interfaces:**
+- Produces: 函数 `deploy_api_bits_only()`；旗标 `--bits-only` 与 `--migration-head <name>`（`MIGRATION_HEAD` 变量）。
+- Consumes: `deploy_web()`（同 SHA 的 web dist 目录换法，不重启 API）；`$GIT_SHA`/`$KEY`/`$SERVER`/`$REMOTE_DIR`。
+
+- [ ] **Step 1: 写红测**
+
+新建 `scripts/deploy-sh-bits-only.test.mjs`：
+
+```js
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const SH = readFileSync(path.join(ROOT, 'deploy.sh'), 'utf8');
+
+function fnBody(name) {
+  const start = SH.indexOf(`${name}()`);
+  assert.ok(start >= 0, `${name} 必须存在`);
+  const brace = SH.indexOf('{', start);
+  let depth = 0;
+  for (let i = brace; i < SH.length; i++) {
+    if (SH[i] === '{') depth++;
+    else if (SH[i] === '}' && --depth === 0) return SH.slice(brace, i + 1);
+  }
+  throw new Error(`${name} 函数体未闭合`);
+}
+
+test('bits-only 函数体不含 migrate/pm2/cutover', () => {
+  const body = fnBody('deploy_api_bits_only');
+  assert.ok(!body.includes('migrate deploy'), '体内不得出现 migrate deploy');
+  assert.ok(!body.includes('startOrReload'), '体内不得出现 pm2 startOrReload');
+  assert.ok(!body.includes('cutover_api'), '体内不得调用 cutover_api');
+  assert.ok(body.includes('ActiveState'), '远端先验 unit inactive');
+  assert.ok(body.includes('dist.next') && body.includes('prisma.next') && body.includes('src.next'), '只上传到 .next');
+  assert.ok(body.includes('prisma generate'), '换完才 generate');
+});
+
+test('api 分支内 bits-only 先于 preflight（同一分支块内比较位置）', () => {
+  const head = SH.slice(SH.indexOf('case "$MODE" in'));
+  const start = head.indexOf('api)');
+  assert.ok(start >= 0, 'case 必须有 api 分支');
+  const branch = head.slice(start, head.indexOf(';;', start));
+  const bits = branch.indexOf('deploy_api_bits_only');
+  const pre = branch.indexOf('preflight');
+  assert.ok(bits >= 0, 'api 分支必须调用 deploy_api_bits_only');
+  assert.ok(pre < 0 || bits < pre, `bits-only 必须先于 preflight（bits=${bits} pre=${pre}）`);
+});
+
+test('--bits-only 缺 --migration-head 时立即非零退出（不触网）', () => {
+  const r = spawnSync('bash', [path.join(ROOT, 'deploy.sh'), 'api', '--bits-only'], { encoding: 'utf8', timeout: 60_000 });
+  assert.notEqual(r.status, 0, '必须非零退出');
+  assert.match(`${r.stdout}${r.stderr}`, /migration-head/);
+});
+
+test('--migration-head 缺值时非零退出', () => {
+  const r = spawnSync('bash', [path.join(ROOT, 'deploy.sh'), 'api', '--migration-head'], { encoding: 'utf8', timeout: 60_000 });
+  assert.notEqual(r.status, 0);
+  assert.match(`${r.stdout}${r.stderr}`, /缺值/);
+});
+
+test('--migration-head 比对本地迁移末项：不匹配即退出且不说「上传」', () => {
+  const head = execFileSync('bash', ['-c', "ls -1 apps/api/prisma/migrations | grep -v '^migration_lock' | sort | tail -1"], { cwd: ROOT, encoding: 'utf8' }).trim();
+  assert.ok(/^\d{14}_/.test(head), `迁移末项形态（实得 ${head}）`);
+  const r = spawnSync('bash', [path.join(ROOT, 'deploy.sh'), 'api', '--bits-only', '--migration-head', '19990101000000_definitely_not_a_migration'],
+    { encoding: 'utf8', timeout: 120_000, env: { ...process.env, HOME: process.env.HOME } });
+  assert.notEqual(r.status, 0, '不匹配必须非零退出');
+  assert.match(`${r.stdout}${r.stderr}`, /≠ --migration-head|不匹配|什么都不上传/);
+});
+
+test('deploy.sh 语法可解析（bash -n）', () => {
+  execFileSync('bash', ['-n', path.join(ROOT, 'deploy.sh')]);
+});
+```
+
+- [ ] **Step 2: 跑红**
+
+Run: `node --test scripts/deploy-sh-bits-only.test.mjs`
+Expected: FAIL——`deploy_api_bits_only 必须存在`。
+
+- [ ] **Step 3: 实现旗标解析**
+
+`deploy.sh:22-35`：把现有的 `for arg in "${@:2}"` 逐字改为下标循环，**保留全部既有旗标分支原样**，只新增 `--bits-only` 与 `--migration-head` 两个分支：
+
+```bash
+BITS_ONLY=0; MIGRATION_HEAD=""
+args=("${@:2}")
+for ((i = 0; i < ${#args[@]}; i++)); do
+  arg="${args[$i]}"
+  case "$arg" in
+    --force-restart) FORCE_RESTART=1 ;;
+    --allow-legacy) ALLOW_LEGACY=1 ;;
+    --skip-smoke) SKIP_SMOKE=1 ;;
+    --skip-exec-smoke) SKIP_EXEC_SMOKE=1 ;;
+    --skip-preflight) SKIP_PREFLIGHT=1 ;;
+    --rollback) ROLLBACK=1 ;;
+    --rebuild-db) REBUILD_DB=1 ;;
+    --bits-only) BITS_ONLY=1 ;;
+    --migration-head)
+      MIGRATION_HEAD="${args[$((i + 1))]:-}"
+      [[ -n "$MIGRATION_HEAD" ]] || { echo "--migration-head 缺值"; exit 1; }
+      i=$((i + 1)) ;;
+    *) echo "未知旗标: $arg（部署脚本禁静默忽略）"; exit 1 ;;
+  esac
+done
+```
+
+- [ ] **Step 4: 实现 `deploy_api_bits_only()`**
+
+放在 `deploy_api()` 之前：
+
+```bash
+# Y7：事故恢复专用发布物对齐——只换 api/shared 产物，不 migrate、不 pm2、不 systemctl。
+# 与 deploy_api 的差别：上传段只写 .next，四个目录在一个 set -e 远程脚本里一次性换。
+deploy_api_bits_only() {
+  [[ -n "$MIGRATION_HEAD" ]] || { echo "--bits-only 需要 --migration-head <name>"; exit 1; }
+  local LOCAL_HEAD
+  LOCAL_HEAD=$(ls -1 apps/api/prisma/migrations | grep -v '^migration_lock' | sort | tail -1)
+  [[ "$LOCAL_HEAD" == "$MIGRATION_HEAD" ]] || { echo "本地迁移末项 $LOCAL_HEAD ≠ --migration-head $MIGRATION_HEAD——什么都不上传"; exit 1; }
+  local STATE
+  STATE=$(ssh -i "$KEY" "$SERVER" "systemctl show -p ActiveState --value flowweb-pm2")
+  [[ "$STATE" == "inactive" ]] || { echo "flowweb-pm2 ActiveState=$STATE（要求 inactive）——不上传"; exit 1; }
+  echo "=== bits-only：本地构建（与 deploy_api 同源，零服务器构建） ==="
+  node -e "require('node:fs').rmSync('apps/api/dist',{recursive:true,force:true});require('node:fs').rmSync('packages/shared/dist',{recursive:true,force:true})"
+  pnpm --filter @flowweb/shared build && pnpm --filter @flowweb/api build
+  printf '{"git":"%s","builtAt":"%s"}\n' "$GIT_SHA" "$(date -u +%FT%TZ)" > apps/api/dist/build-info.json
+  echo "=== bits-only：上传 .next（dist/shared dist/prisma/src） ==="
+  tar czf - -C apps/api/dist . | ssh -i "$KEY" "$SERVER" "rm -rf $REMOTE_DIR/apps/api/dist.next && mkdir -p $REMOTE_DIR/apps/api/dist.next && cd $REMOTE_DIR/apps/api/dist.next && tar xzf -"
+  tar czf - -C packages/shared/dist . | ssh -i "$KEY" "$SERVER" "cd $REMOTE_DIR/packages/shared && rm -rf dist.next && mkdir -p dist.next && cd dist.next && tar xzf -"
+  tar czf - -C apps/api/prisma . | ssh -i "$KEY" "$SERVER" "rm -rf $REMOTE_DIR/apps/api/prisma.next && mkdir -p $REMOTE_DIR/apps/api/prisma.next && cd $REMOTE_DIR/apps/api/prisma.next && tar xzf -"
+  tar czf - -C apps/api/src . | ssh -i "$KEY" "$SERVER" "rm -rf $REMOTE_DIR/apps/api/src.next && mkdir -p $REMOTE_DIR/apps/api/src.next && cd $REMOTE_DIR/apps/api/src.next && tar xzf -"
+  echo "=== bits-only：一次性换四个目录 + generate（同一个 set -e 远程脚本） ==="
+  ssh -i "$KEY" "$SERVER" "set -e; cd $REMOTE_DIR/apps/api; rm -rf dist.prev; [ ! -d dist ] || mv dist dist.prev; mv dist.next dist; rm -rf prisma.prev; [ ! -d prisma ] || mv prisma prisma.prev; mv prisma.next prisma; rm -rf src.prev; [ ! -d src ] || mv src src.prev; mv src.next src; cd $REMOTE_DIR/packages/shared; rm -rf dist.prev; [ ! -d dist ] || mv dist dist.prev; mv dist.next dist; cd $REMOTE_DIR/apps/api && npx prisma generate"
+  echo "=== bits-only：同 SHA 的 web dist 走 deploy_web 的目录换法（不重启 API） ==="
+  deploy_web
+  echo "=== bits-only 完成（unit 仍为 inactive；不 migrate、不 pm2、不 systemctl） ==="
+}
+```
+
+- [ ] **Step 5: 接分派**
+
+`case "$MODE" in` 里的 `api)` 分支改为（`full`/`web`/`ffprobe` 分支保持原样；下面是完整可 `bash -n` 的形态，实际只替换 `api)` 那一行）：
+
+```bash
+case "$MODE" in
+  api)  if [[ $BITS_ONLY == 1 ]]; then deploy_api_bits_only; exit 0; fi
+        if [[ $ROLLBACK == 1 ]]; then echo "=== 快回滚：跳过 preflight/verify/int（事故路径——runbook §5） ==="; deploy_api; else preflight; deploy_api; fi ;;
+esac
+```
+
+用法串同步补 `--bits-only|--migration-head <name>`。
+
+- [ ] **Step 6: 跑绿 + 登记 manifest**
+
+Run: `node --test scripts/deploy-sh-bits-only.test.mjs`
+Expected: PASS。把 `scripts/deploy-sh-bits-only.test.mjs` 加入 `verify-manifest.mjs:83` 的 `node --test` 列举（按字母序放在 `deploy-sh-pgrestore.test.mjs` 旁）。
+
+- [ ] **Step 7: 提交**
+
+```bash
+git add deploy.sh scripts/deploy-sh-bits-only.test.mjs scripts/verify-manifest.mjs
+git commit -m "feat(deploy): --bits-only --migration-head 事故对齐通道（preflight 前返回，只换产物不 migrate/pm2）"
+```
+
+---
+
+## Task 5: `scripts/clear-bull-prefix.mjs` + 循环到 0 测试
+
+**Files:**
+- Create: `scripts/clear-bull-prefix.mjs`
+- Test: `scripts/clear-bull-prefix.test.mjs`
+- Modify: `scripts/verify-manifest.mjs:83`
+
+**Interfaces:**
+- Produces: `parseRedisUrl(raw) → { host, port, db, password|null }`；`clearBullPrefix({ scan, del, prefix, log }) → Promise<number>`（返回最后清零轮之前的删除总数；最后再扫一次断言 0）。
+- Consumes: `scan(cursor) → Promise<{ cursor: string, keys: string[] }>`；`del(keys) → Promise<number>`。
+
+- [ ] **Step 1: 写红测**
+
+```js
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseRedisUrl, clearBullPrefix } from './clear-bull-prefix.mjs';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+test('parseRedisUrl：库号/口令/缺省', () => {
+  assert.deepEqual(parseRedisUrl('redis://localhost:6379/0'), { host: 'localhost', port: 6379, db: 0, password: null });
+  assert.deepEqual(parseRedisUrl('redis://:s3cret@127.0.0.1:6380/3'), { host: '127.0.0.1', port: 6380, db: 3, password: 's3cret' });
+  assert.equal(parseRedisUrl('redis://127.0.0.1:6379').db, 0, '无库号落 0');
+  assert.equal(parseRedisUrl('redis://127.0.0.1:6379').password, null, '无口令=null（不设空串 auth）');
+});
+
+test('clearBullPrefix：循环直到一整轮 SCAN 为空，最后再扫一次断言 0', async () => {
+  const pages = [
+    { cursor: '7', keys: ['bull:a', 'bull:b'] },
+    { cursor: '0', keys: ['bull:c'] },
+    { cursor: '0', keys: [] },   // 第二轮从头扫：一整轮空 ⇒ 停
+  ];
+  let page = 0;
+  const deleted = [];
+  const calls = [];
+  const n = await clearBullPrefix({
+    prefix: 'bull:',
+    scan: async (cursor) => { calls.push(cursor); return pages[page++] ?? { cursor: '0', keys: [] }; },
+    del: async (keys) => { deleted.push(...keys); return keys.length; },
+  });
+  assert.deepEqual(deleted, ['bull:a', 'bull:b', 'bull:c']);
+  assert.equal(n, 3);
+  assert.deepEqual(calls, ['0', '7', '0', '0']);   // 首轮 c=0 → c=7 → c=0；第二轮重扫 0；末次断言 0
+  assert.equal(page, 3);
+});
+
+test('脚本源不含 flush，且只按前缀 scan', () => {
+  const src = readFileSync(path.join(ROOT, 'scripts/clear-bull-prefix.mjs'), 'utf8');
+  assert.ok(!/flushdb|flushall/i.test(src), '禁任何 flush');
+  assert.match(src, /scan\(/, '必须用 SCAN');
+  assert.match(src, /MATCH.*bull:/, '必须按 bull 前缀 MATCH');
+});
+```
+
+- [ ] **Step 2: 跑红**
+
+Run: `node --test scripts/clear-bull-prefix.test.mjs`
+Expected: FAIL——模块不存在。
+
+- [ ] **Step 3: 实现**
+
+```js
+#!/usr/bin/env node
+// Y7：事故恢复清 BullMQ 键——循环 SCAN MATCH bull:*，每批 DEL，直到一整轮为空；最后再扫一次断言 0。
+// 禁 FLUSHDB（同一 REDIS_URL 上还有认证键）；禁按 queue.constants 点名（team/storyboard 队列不在其中）。
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+export function parseRedisUrl(raw) {
+  const u = new URL(raw);
+  return {
+    host: u.hostname || '127.0.0.1',
+    port: Number(u.port || 6379),
+    db: u.pathname && u.pathname !== '/' ? Number(u.pathname.slice(1)) : 0,
+    password: u.password ? decodeURIComponent(u.password) : null,
+  };
+}
+
+/** 循环到一整轮 SCAN 结果为空。scan(cursor)→{cursor,keys}；del(keys)→删除数。返回总删除数。 */
+export async function clearBullPrefix({ scan, del, prefix = 'bull:', log = () => {} }) {
+  let total = 0;
+  for (;;) {
+    let cursor = '0';
+    let roundKeys = 0;
+    do {
+      const { cursor: next, keys } = await scan(cursor);
+      cursor = next;
+      roundKeys += keys.length;
+      if (keys.length) total += await del(keys);
+    } while (cursor !== '0');
+    log(`scan round: ${roundKeys} keys, total deleted ${total}`);
+    if (roundKeys === 0) break;
+  }
+  const final = await scan('0');
+  if (final.keys.length !== 0) {
+    throw new Error(`bull:* 仍有 ${final.keys.length} 键（清零失败）`);
+  }
+  return total;
+}
+
+const isMain = process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
+if (isMain) {
+  const raw = process.env.REDIS_URL;
+  if (!raw) { console.error('缺 REDIS_URL'); process.exit(2); }
+  const { host, port, db, password } = parseRedisUrl(raw);
+  const require = createRequire(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../apps/api/package.json'));
+  const { default: Redis } = require('ioredis');          // 锚 apps/api 依赖（root 无 ioredis）
+  const redis = new Redis({ host, port, db, ...(password ? { password } : {}) });
+  redis.on('error', (e) => { console.error(`redis error: ${e.message}`); process.exitCode = 2; });
+  clearBullPrefix({
+    scan: async (cursor) => {
+      const [next, keys] = await redis.scan(cursor, 'MATCH', 'bull:*', 'COUNT', 500);
+      return { cursor: next, keys };
+    },
+    del: async (keys) => redis.del(...keys),
+    log: (m) => console.log(m),
+  }).then((n) => { console.log(`clear-bull-prefix: 删除 ${n} 键，bull:* = 0`); redis.quit(); })
+    .catch((e) => { console.error(`clear-bull-prefix FAIL: ${e.message}`); process.exitCode = 1; redis.quit(); });
+}
+```
+
+- [ ] **Step 4: 跑绿 + 登记**
+
+Run: `node --test scripts/clear-bull-prefix.test.mjs`
+Expected: PASS。把测试文件加入 `verify-manifest.mjs:83` 列举。
+
+- [ ] **Step 5: 提交**
+
+```bash
+git add scripts/clear-bull-prefix.mjs scripts/clear-bull-prefix.test.mjs scripts/verify-manifest.mjs
+git commit -m "feat(ops): clear-bull-prefix 循环 SCAN+DEL 到空（URL 解析库号/口令，禁 flush，末次断言 0）"
+```
+
+---
+
+## Task 6: 巡检四条 finding（含 `pg-archiver-stalled`）
+
+**Files:**
+- Modify: `scripts/check-collab-health.mjs`（`runCheck` 采集 + `evaluate` 判定）
+- Modify: `scripts/check-collab-health.test.mjs`（夹具 + 四条用例；三处空断言不动）
+- Modify: `scripts/collab-health-thresholds.mjs`（如需新常量）
+
+**Interfaces:**
+- Produces: `runCheck(opts)` 新增可选注入 `archiver: () => Promise<{ failedCount: number, lastArchivedAtMs: number|null, archiveTimeoutS: number, checkpointTimeoutS: number }>` 与 `backups: () => Promise<{ dailyMaxMtimeMs: number|null, baseMaxMtimeMs: number|null }>`；缺省实现用 `execFileSync` psql + `fs` stat。
+- Produces: `evaluate(sample, last, now, env)` 消费 `sample.archive` / `sample.backups`。
+- finding 名：`pg-archiver-failed`、`pg-archiver-stalled`、`backup-age`、`base-backup-age`、`backup-observability-unavailable`。
+
+- [ ] **Step 1: 改测试夹具（一处包装，保持三处空断言）**
+
+`check-collab-health.test.mjs` 顶部：`import { parsePromText, evaluate, runCheck as runCheckReal } from './check-collab-health.mjs';`，加：
+
+```js
+/** Y7：健康基建默认夹具——归档增量 0、last_archived 60s 前、daily/base 1h 前。 */
+const runCheck = (opts) => runCheckReal({
+  archiver: async () => ({ failedCount: 0, lastArchivedAtMs: opts.now - 60_000, archiveTimeoutS: 300, checkpointTimeoutS: 300 }),
+  backups: async () => ({ dailyMaxMtimeMs: opts.now - 3_600_000, baseMaxMtimeMs: opts.now - 3_600_000 }),
+  ...opts,
+});
+```
+
+- [ ] **Step 2: 写红测（四条）**
+
+```js
+test('pg-archiver-failed：窗口增量 >0 记 P1；回落只重基线', async () => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'collab-health-'));
+  const base = (now, failedCount) => ({ now, stateDir, env: {}, smsSender: async () => {}, archiver: async () => ({ failedCount, lastArchivedAtMs: now - 60_000, archiveTimeoutS: 300, checkpointTimeoutS: 300 }), fetchImpl: makeFetch({ metricsText: promText() }) });
+  await runCheck(base(1_000_000, 0));
+  const r = await runCheck(base(1_300_000, 2));
+  assert.ok(r.findings.some((f) => f.check === 'pg-archiver-failed' && f.level === 'P1'));
+  const back = await runCheck(base(1_600_000, 1));
+  assert.ok(!back.findings.some((f) => f.check === 'pg-archiver-failed'), '计数回落只重基线');
+  fs.rmSync(stateDir, { recursive: true, force: true });
+});
+
+test('pg-archiver-stalled：增量 0 且 last_archived 超 2×max(timeouts) 记 P1；未过期不告；首跑 insuff', async () => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'collab-health-'));
+  const mk = (now, lastArchivedAtMs) => ({ now, stateDir, env: {}, smsSender: async () => {}, archiver: async () => ({ failedCount: 0, lastArchivedAtMs, archiveTimeoutS: 300, checkpointTimeoutS: 300 }), fetchImpl: makeFetch({ metricsText: promText() }) });
+  const first = await runCheck(mk(1_000_000, null));
+  assert.ok(first.findings.some((f) => f.check === 'pg-archiver-stalled' && f.insufficient));
+  const ok = await runCheck(mk(1_300_000, 1_000_000 - 60_000));
+  assert.ok(!ok.findings.some((f) => f.check === 'pg-archiver-stalled'));
+  const stalled = await runCheck(mk(1_600_000, 1_000_000 - 700_000));   // 700s > 2×300
+  assert.ok(stalled.findings.some((f) => f.check === 'pg-archiver-stalled' && f.level === 'P1'));
+  fs.rmSync(stateDir, { recursive: true, force: true });
+});
+
+test('backup-age/base-backup-age：超 26h 或无文件记 P1；未过期不告', async () => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'collab-health-'));
+  const mk = (now, dailyMaxMtimeMs, baseMaxMtimeMs) => ({ now, stateDir, env: {}, smsSender: async () => {}, backups: async () => ({ dailyMaxMtimeMs, baseMaxMtimeMs }), fetchImpl: makeFetch({ metricsText: promText() }) });
+  await runCheck(mk(1_000_000, 1_000_000 - 3_600_000, 1_000_000 - 3_600_000));
+  const old = await runCheck(mk(1_300_000, 1_000_000 - 27 * 3_600_000, 1_000_000 - 27 * 3_600_000));
+  assert.ok(old.findings.some((f) => f.check === 'backup-age' && f.level === 'P1'));
+  assert.ok(old.findings.some((f) => f.check === 'base-backup-age' && f.level === 'P1'));
+  const none = await runCheck(mk(1_600_000, null, null));
+  assert.ok(none.findings.some((f) => f.check === 'backup-age'));
+  assert.ok(none.findings.some((f) => f.check === 'base-backup-age'));
+  fs.rmSync(stateDir, { recursive: true, force: true });
+});
+```
+
+- [ ] **Step 3: 跑红**
+
+Run: `node --test scripts/check-collab-health.test.mjs`
+Expected: FAIL——四条用例找不到 finding；同时确认三处空断言仍为绿（`runCheck` 包装供足夹具）。
+
+- [ ] **Step 4: 实现采集（`runCheck`）**
+
+在 `runCheck` 的 `evaluate(...)` 调用前加：
+
+```js
+  const archiverQuery = opts.archiver ?? (() => {
+    // 阈值读 pg_settings.setting（纯秒整数）；SHOW 返回 '5min' 形态不能直接参与算术。
+    const out = execFileSync('/usr/bin/psql', ['-tA', '-F', '|', '-c',
+      "SELECT (SELECT setting FROM pg_settings WHERE name='archive_timeout'), (SELECT setting FROM pg_settings WHERE name='checkpoint_timeout'), failed_count, COALESCE(extract(epoch from last_archived_time)*1000, '') FROM pg_stat_archiver"],
+      { encoding: 'utf8', env: { ...process.env, PGHOST: process.env.PGHOST ?? '127.0.0.1', PGPORT: process.env.PGPORT ?? '5432', PGDATABASE: process.env.PGDATABASE ?? 'flowweb', PGUSER: process.env.PGUSER ?? 'flowweb_backup' }, timeout: 10_000 }).trim();
+    const [aT, cT, failed, lastMs] = out.split('|');
+    return { failedCount: Number(failed), lastArchivedAtMs: lastMs ? Number(lastMs) : null, archiveTimeoutS: Number(aT), checkpointTimeoutS: Number(cT) };
+  });
+  const backupsQuery = opts.backups ?? (() => {
+    const dir = env.COLLAB_HEALTH_BACKUP_DIR ?? '/home/ubuntu/backups';
+    const maxMtime = (prefix, suffix) => {
+      let best = null;
+      for (const f of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (!f.name.startsWith(prefix) || !f.name.endsWith(suffix)) continue;
+        const t = fs.statSync(path.join(dir, f.name)).mtimeMs;   // base-* 是目录——用 stat 不筛类型
+        if (best === null || t > best) best = t;
+      }
+      return best;
+    };
+    return { dailyMaxMtimeMs: maxMtime('daily-', '.dump'), baseMaxMtimeMs: maxMtime('base-', '') };
+  });
+  let archive = null; let backups = null; let opsError = null;
+  try { archive = await archiverQuery(); } catch (e) { opsError = `archiver: ${e?.message ?? e}`; }
+  try { backups = await backupsQuery(); } catch (e) { opsError = `${opsError ? opsError + '; ' : ''}backups: ${e?.message ?? e}`; }
+  // 现有 evaluate 入参（metricsOk/metrics/readyOk/ready/workerOk/workerMetrics/workerSkipped）逐字保留，追加三键：
+  const { findings, nextLast } = evaluate({ metricsOk, metrics, readyOk, ready, workerOk, workerMetrics, workerSkipped, archive, backups, opsError }, last, now, env);
+```
+
+`execFileSync` 需在文件头 import。`base-*` 是目录，`isFile()` 会把目录排除——改成 `f.isDirectory() || f.isFile()` 并用 stat mtime。
+
+- [ ] **Step 5: 实现判定（`evaluate`）**
+
+放在 metrics 段之后：
+
+```js
+  // —— Y7：备份/归档观测面（纯输入——sample.archive / sample.backups / sample.opsError） ——
+  if (sample.opsError) {
+    findings.push({ check: 'backup-observability-unavailable', level: 'P1', detail: `psql/备份目录不可用：${sample.opsError}（runbook §6 处置）` });
+  } else {
+    const ar = sample.archive;
+    if (ar) {
+      const key = 'pg_stat_archiver.failed_count';
+      const prev = last?.counters?.[key];
+      nextLast.counters[key] = ar.failedCount;
+      if (prev === undefined) findings.push(insuff('pg-archiver-failed', `首跑基线（failed_count=${ar.failedCount}）`));
+      else if (ar.failedCount < prev) { /* 计数回落只重基线 */ }
+      else if (ar.failedCount - prev > 0) findings.push({ check: 'pg-archiver-failed', level: 'P1', detail: `failed_count 增量 ${ar.failedCount - prev}（archive_command 失败——WAL 无法回收）` });
+
+      const stallMs = 2 * Math.max(ar.archiveTimeoutS, ar.checkpointTimeoutS) * 1000;
+      if (ar.lastArchivedAtMs === null) findings.push(insuff('pg-archiver-stalled', '尚无 last_archived_time'));
+      else if (now - ar.lastArchivedAtMs > stallMs && (!prev || ar.failedCount === prev)) {
+        findings.push({ check: 'pg-archiver-stalled', level: 'P1', detail: `last_archived ${Math.floor((now - ar.lastArchivedAtMs) / 1000)}s 前 > 2×max(${ar.archiveTimeoutS},${ar.checkpointTimeoutS})s 且 failed_count 无增量` });
+      }
+    }
+    const bk = sample.backups;
+    if (bk) {
+      const age = (ms) => (ms === null ? null : now - ms);
+      const d = age(bk.dailyMaxMtimeMs); const b = age(bk.baseMaxMtimeMs);
+      if (d === null) findings.push({ check: 'backup-age', level: 'P1', detail: '无 daily-*.dump（pg-dump-daily.sh 未跑成）' });
+      else if (d > 26 * 3_600_000) findings.push({ check: 'backup-age', level: 'P1', detail: `最新 daily-*.dump 已 ${Math.floor(d / 3_600_000)}h（>26h）` });
+      if (b === null) findings.push({ check: 'base-backup-age', level: 'P1', detail: '无 base-*（pg-basebackup-daily.sh 未跑成）' });
+      else if (b > 26 * 3_600_000) findings.push({ check: 'base-backup-age', level: 'P1', detail: `最新 base-* 已 ${Math.floor(b / 3_600_000)}h（>26h）` });
+    }
+  }
+```
+
+- [ ] **Step 6: 跑绿（含三处空断言）**
+
+Run: `node --test scripts/check-collab-health.test.mjs`
+Expected: 全绿；`:266/416/426` 三处 `deepEqual(findings, [])` 未改且为真。
+
+- [ ] **Step 7: 提交**
+
+```bash
+git add scripts/check-collab-health.mjs scripts/check-collab-health.test.mjs scripts/collab-health-thresholds.mjs
+git commit -m "feat(health): 四条备份/归档 finding（failed/stalled/backup-age/base-age）+ 纯输入夹具（三处空断言保持）"
+```
+
+---
+
+## Task 7: dump 与迁移前备份改环境变量（DSN 不进命令行）
+
+**Files:**
+- Modify: `scripts/pg-dump-daily.sh:26-42`
+- Modify: `deploy.sh:145`
+- Test: `scripts/deploy-sh-pgrestore.test.mjs`
+
+- [ ] **Step 1: 写红测**
+
+```js
+test('pg_dump 不使用 DATABASE_URL 命令行；dump 与迁移前备份走 PGUSER=flowweb_backup + .pgpass', () => {
+  const dump = readFileSync(path.join(ROOT, 'scripts/pg-dump-daily.sh'), 'utf8');
+  assert.ok(!dump.includes('pg_dump -Fc "$DSN"'), 'dump 脚本不得把 DSN 拼进命令行');
+  assert.ok(!/DATABASE_URL=/.test(dump), 'dump 脚本不再读 DATABASE_URL');
+  assert.match(dump, /PGUSER:-flowweb_backup/);
+  assert.match(dump, /PGHOST/);
+  const pre = SH.split('\n').find((l) => l.includes('pre-migrate-'));
+  assert.ok(pre && pre.includes('PGUSER=flowweb_backup'), 'deploy.sh ② 迁移前备份改用备份角色');
+  assert.ok(pre && !/pg_dump -Fc "\$DSN"/.test(pre), 'deploy.sh ② 不再拼 DSN');
+});
+```
+
+- [ ] **Step 2: 跑红**
+
+Run: `node --test scripts/deploy-sh-pgrestore.test.mjs`
+Expected: FAIL。
+
+- [ ] **Step 3: 实现 dump 脚本**
+
+删 `ENV_FILE`/`DSN` 两段，替换为：
+
+```bash
+# Y7：连接参数走环境变量（不进命令行、不读 DATABASE_URL），口令只走 ~/.pgpass（0600）。
+export PGHOST=${PGHOST:-127.0.0.1}
+export PGPORT=${PGPORT:-5432}
+export PGDATABASE=${PGDATABASE:-flowweb}
+export PGUSER=${PGUSER:-flowweb_backup}
+```
+
+`pg_dump -Fc "$DSN" -f "$TMP"` 改 `pg_dump -Fc -f "$TMP"`。其余保留滚动/水位逻辑。
+
+- [ ] **Step 4: 实现 deploy.sh ②**
+
+```bash
+  ssh -i "$KEY" "$SERVER" 'mkdir -p ~/backups && PGHOST=127.0.0.1 PGPORT=5432 PGDATABASE=flowweb PGUSER=flowweb_backup pg_dump -Fc -f ~/backups/pre-migrate-$(date +%Y%m%d%H%M%S).dump && ls -t ~/backups/pre-migrate-*.dump | tail -n +6 | xargs -r rm'
+```
+
+- [ ] **Step 5: 跑绿**
+
+Run: `node --test scripts/deploy-sh-pgrestore.test.mjs && bash -n scripts/pg-dump-daily.sh && bash -n deploy.sh`
+Expected: PASS。
+
+- [ ] **Step 6: 提交**
+
+```bash
+git add scripts/pg-dump-daily.sh deploy.sh scripts/deploy-sh-pgrestore.test.mjs
+git commit -m "fix(backup): dump 与迁移前备份改 PGHOST/PGPORT/PGDATABASE/PGUSER=flowweb_backup（口令只走 .pgpass）"
+```
+
+---
+
+## Task 8: `scripts/pg-basebackup-daily.sh`
+
+**Files:**
+- Create: `scripts/pg-basebackup-daily.sh`
+- Test: `scripts/deploy-sh-pgrestore.test.mjs`（文本锚 + `bash -n`）
+
+**Interfaces:**
+- Produces: 每日基础备份，`~/backups/base-<ts>/`；失败留 `.base-<ts>.partial`；保留 2 份；对最老 base 的起始段跑 `pg_archivecleanup`。
+
+- [ ] **Step 1: 写红测**
+
+```js
+test('pg-basebackup-daily.sh 契约：-Fp -X stream、无 --no-slot、.partial 转正、24hex 解析、保留 2、archivecleanup、85% 水位', () => {
+  const p = path.join(ROOT, 'scripts/pg-basebackup-daily.sh');
+  const s = readFileSync(p, 'utf8');
+  assert.match(s, /pg_basebackup -D "\$PARTIAL" -Fp -X stream/);
+  assert.ok(!s.includes('--no-slot'), '不加 --no-slot（wal_keep_size=0 会让长备份失败）');
+  assert.match(s, /START WAL LOCATION/);
+  assert.match(s, /\^\[0-9A-F\]\{24\}|\[0-9A-F\]\{24\}/, '24 位段名解析');
+  assert.match(s, /KEEP_BASE=2|保留 2/);
+  assert.match(s, /pg_archivecleanup/);
+  assert.match(s, /85/, '水位门');
+  assert.match(s, /\.partial/);
+  execFileSync('bash', ['-n', p]);
+});
+```
+
+- [ ] **Step 2: 跑红**
+
+Run: `node --test scripts/deploy-sh-pgrestore.test.mjs`
+Expected: FAIL——文件不存在。
+
+- [ ] **Step 3: 实现**
+
+脚本骨架（保留既有脚本的错误处理风格）：
+
+```bash
+#!/usr/bin/env bash
+# scripts/pg-basebackup-daily.sh — Y7：每日 plain 基础备份（-Fp -X stream，先 .partial 后转正）。
+set -euo pipefail
+BACKUP_DIR=${BACKUP_DIR:-$HOME/backups}
+WATERMARK_PCT=${WATERMARK_PCT:-85}
+KEEP_BASE=2
+export PGHOST=${PGHOST:-127.0.0.1} PGPORT=${PGPORT:-5432} PGDATABASE=${PGDATABASE:-flowweb} PGUSER=${PGUSER:-flowweb_backup}
+log() { echo "[$(date '+%F %T')] $*"; }
+die() { log "ERROR $*"; exit 1; }
+
+used=$(df --output=pcent "$BACKUP_DIR" 2>/dev/null | tail -1 | tr -dc '0-9' || true)
+[[ $used =~ ^[0-9]+$ ]] || used=0
+(( used <= WATERMARK_PCT )) || die "磁盘 ${used}%>${WATERMARK_PCT}%——不删 WAL、不删已完成 base"
+mkdir -p "$BACKUP_DIR"
+rm -rf "$BACKUP_DIR"/.base-*.partial
+TS=$(date +%Y%m%d%H%M%S)
+PARTIAL=$BACKUP_DIR/.base-$TS.partial
+FINAL=$BACKUP_DIR/base-$TS
+pg_basebackup -D "$PARTIAL" -Fp -X stream || die "pg_basebackup 失败（保留 $PARTIAL 排障）"
+label=$PARTIAL/backup_label
+[[ -f $label ]] || die "缺 backup_label——不猜段名、不删 WAL"
+seg=$(sed -n 's/.*START WAL LOCATION:.*(file \([0-9A-F]\{24\}\).*/\1/p' "$label" | head -1)
+[[ $seg =~ ^[0-9A-F]{24}$ ]] || die "START WAL LOCATION 解析失败（不猜段名、不删 WAL）"
+mv "$PARTIAL" "$FINAL"
+log "base 发布：$FINAL（起始段 $seg）"
+# 发布成功后收到 KEEP_BASE 份（.partial 不算）
+mapfile -t BASES < <(find "$BACKUP_DIR" -maxdepth 1 -type d -name 'base-*' | LC_ALL=C sort)
+if (( ${#BASES[@]} > KEEP_BASE )); then
+  printf '%s\n' "${BASES[@]:0:${#BASES[@]}-KEEP_BASE}" | while read -r old; do rm -rf "$old"; done
+fi
+mapfile -t BASES < <(find "$BACKUP_DIR" -maxdepth 1 -type d -name 'base-*' | LC_ALL=C sort)
+[[ ${#BASES[@]} -gt 0 ]] || die "base-* 族为空（不应发生）"
+oldest=${BASES[0]}
+oldest_label=$oldest/backup_label
+oldest_seg=$(sed -n 's/.*START WAL LOCATION:.*(file \([0-9A-F]\{24\}\).*/\1/p' "$oldest_label" | head -1)
+if [[ $oldest_seg =~ ^[0-9A-F]{24}$ ]]; then
+  pg_archivecleanup /var/lib/postgresql/wal-archive "$oldest_seg" || log "WARNING pg_archivecleanup 失败（只多留 WAL）"
+fi
+log "done OK：$FINAL"
+```
+
+- [ ] **Step 4: 跑绿**
+
+Run: `node --test scripts/deploy-sh-pgrestore.test.mjs`
+Expected: PASS。
+
+- [ ] **Step 5: 提交**
+
+```bash
+git add scripts/pg-basebackup-daily.sh scripts/deploy-sh-pgrestore.test.mjs
+git commit -m "feat(backup): pg-basebackup-daily.sh（-Fp -X stream/.partial 发布/24hex 解析/保留 2/archivecleanup/85% 门）"
+```
+
+---
+
+## Task 9: PITR drop-in 模板 + 退役旧模板
+
+**Files:**
+- Create: `deploy/postgres/99-y7-pitr.conf`
+- Delete: `deploy/postgres/pitr-template.conf`
+- Modify: `docs/superpowers/deploy-server-profile-2026-10.md:245`、`docs/superpowers/full-stack-backup.md:63`（T11 统一改写时一并处理；本任务只加文件与文本锚测试）
+- Test: `scripts/deploy-sh-pgrestore.test.mjs`
+
+- [ ] **Step 1: 写红测**
+
+```js
+test('99-y7-pitr.conf：archive_mode/timeout/fsync 命令；旧模板已退役', () => {
+  const p = path.join(ROOT, 'deploy/postgres/99-y7-pitr.conf');
+  const s = readFileSync(p, 'utf8');
+  assert.match(s, /^wal_level = replica$/m);
+  assert.match(s, /^archive_mode = on$/m);
+  assert.match(s, /^archive_timeout = 300$/m);
+  const cmd = s.split('\n').find((l) => l.startsWith('archive_command ='));
+  assert.ok(cmd, 'archive_command 必须在');
+  const syncAt = cmd.indexOf('/bin/sync "$F.tmp"');
+  const mvAt = cmd.indexOf('/bin/mv "$F.tmp" "$F"');
+  assert.ok(syncAt > 0 && mvAt > syncAt, 'sync 必须早于 mv');
+  assert.ok(!fs.existsSync(path.join(ROOT, 'deploy/postgres/pitr-template.conf')), '旧模板删除');
+});
+```
+
+- [ ] **Step 2: 跑红**
+
+Run: `node --test scripts/deploy-sh-pgrestore.test.mjs`
+Expected: FAIL——文件不存在。
+
+- [ ] **Step 3: 实现**
+
+新建 `deploy/postgres/99-y7-pitr.conf`（内容逐字取 spec §3.2 四行 + 头注说明安装位置）：
+
+```
+# deploy/postgres/99-y7-pitr.conf — Y7 PITR drop-in（安装到 /etc/postgresql/16/main/conf.d/）
+wal_level = replica
+archive_mode = on
+archive_timeout = 300
+archive_command = 'F="/var/lib/postgresql/wal-archive/%f"; if [ -f "$F" ]; then /usr/bin/cmp -s "%p" "$F"; else /bin/cp "%p" "$F.tmp" && /bin/sync "$F.tmp" && /bin/mv "$F.tmp" "$F"; fi'
+```
+
+删除 `deploy/postgres/pitr-template.conf`。
+
+- [ ] **Step 4: 跑绿 + 引用检索**
+
+Run: `node --test scripts/deploy-sh-pgrestore.test.mjs && grep -rn "pitr-template" docs scripts deploy .github || true`
+Expected: PASS；剩余引用只允许在历史 spec/plan 与 `deploy-server-profile-2026-10.md`（T11 处理）。
+
+- [ ] **Step 5: 提交**
+
+```bash
+git add deploy/postgres/99-y7-pitr.conf deploy/postgres/pitr-template.conf scripts/deploy-sh-pgrestore.test.mjs
+git commit -m "feat(pitr): 99-y7-pitr.conf drop-in（archive_command 先 sync 后 mv）+ 退役 pitr-template.conf"
+```
+
+---
+
+## Task 10: unit `MemoryMax=2200M` + 文本口径
+
+**Files:**
+- Modify: `deploy/flowweb-pm2.service:13-14/19/35`
+- Modify: `docs/superpowers/collab-ops-runbook.md`（§1.1/§9.2 的 1150M 与 `:75` 的 nice 段）
+
+- [ ] **Step 1: 写红测**
+
+```js
+test('unit MemoryMax=2200M（2306867200）；nice 段不再是「禁删」', () => {
+  const unit = readFileSync(path.join(ROOT, 'deploy/flowweb-pm2.service'), 'utf8');
+  assert.match(unit, /^MemoryMax=2200M$/m);
+  assert.ok(!unit.includes('MemoryMax=1150M'));
+  assert.match(unit, /2306867200/);
+  const runbook = readFileSync(path.join(ROOT, 'docs/superpowers/collab-ops-runbook.md'), 'utf8');
+  assert.ok(!runbook.includes('禁删'), 'runbook 不再把 nice 写成禁删');
+  assert.ok(!runbook.includes('MemoryMax=1150M'));
+});
+```
+
+- [ ] **Step 2: 跑红**
+
+Run: `node --test scripts/deploy-sh-pgrestore.test.mjs`
+Expected: FAIL。
+
+- [ ] **Step 3: 实现**
+
+unit `:35` → `MemoryMax=2200M`；`:13-14` 算式注改成三句稳态口径（p95 230+197+77；4K ffmpeg 1411 峰值合计约 1915 < 2200；两进程同时 1G+ffmpeg=第二层 cgroup 兜底）；`:19` 方案 B 登记改「触发条件=媒体面真实流量」。runbook §1.1/§9.2 的 `1150M`/`1205862400` 与新三句同步；`:75` 改为「pm2 7.0.3 不应用 `nice`，字段与断言已删除；CPU 隔离未做；方案 B 触发条件=媒体面真实流量」。
+
+- [ ] **Step 4: 跑绿**
+
+Run: `node --test scripts/deploy-sh-pgrestore.test.mjs && node scripts/doc-gate.mjs`
+Expected: PASS。
+
+- [ ] **Step 5: 提交**
+
+```bash
+git add deploy/flowweb-pm2.service docs/superpowers/collab-ops-runbook.md scripts/deploy-sh-pgrestore.test.mjs
+git commit -m "chore(ops): unit MemoryMax 2200M 与稳态三句；runbook 撤 nice 禁删口径"
+```
+
+---
+
+## Task 11: 权威文档——事故十二步 + 客户端一句 + 总目录
+
+**Files:**
+- Modify: `docs/superpowers/full-stack-backup.md`（§3.3/§3.4/§5.1/§5.2 全文替换；§4 按 H；RPO 三行）
+- Modify: `docs/superpowers/collab-ops-runbook.md`（新增「事故恢复顺序（十二步）」；§6/§13/§15 同批）
+- Modify: `docs/superpowers/specs/2026-10-06-canvas-yjs-arch-upgrade-review.md`（Y7 行）
+- Modify: `docs/superpowers/deploy-server-profile-2026-10.md:245`（pitr 模板引用改 99-y7-pitr.conf）
+
+**Interfaces:**
+- Consumes: spec §3.7/§3.8/§3.10/§4 为唯一文本源。
+
+- [ ] **Step 1: 写红测**
+
+```js
+test('权威文档事故工序：十二步锚 + postgres DO 块 + 集合全等 + 不 bump 锁探针 + 客户端三档', () => {
+  const bk = readFileSync(path.join(ROOT, 'docs/superpowers/full-stack-backup.md'), 'utf8');
+  const rb = readFileSync(path.join(ROOT, 'docs/superpowers/collab-ops-runbook.md'), 'utf8');
+  for (const doc of [bk, rb]) {
+    assert.match(doc, /restore\.lock/);
+    assert.match(doc, /sudo -u postgres psql/, 'bump 走 postgres，不是 flowweb_backup');
+    assert.ok(!/flowweb_backup[\s\S]{0,200}DO \$\$/.test(doc), 'flowweb_backup 不得出现在 DO 块上下文');
+    assert.match(doc, /_prisma_migrations/, '迁移集合比对');
+    assert.match(doc, /--bits-only --migration-head/);
+    assert.match(doc, /clear-bull-prefix\.mjs/);
+    assert.match(doc, /ActiveState/);
+  }
+  assert.match(rb, /handleClientOutdatedRecovery|4406/);
+  assert.match(bk, /未设防/);   // RPO 第三行
+});
+```
+
+- [ ] **Step 2: 跑红**
+
+Run: `node --test scripts/deploy-sh-pgrestore.test.mjs`
+Expected: FAIL。
+
+- [ ] **Step 3: 改写文档**
+
+- `full-stack-backup.md`：§3.3（vacuum bump）整段删除并指向新工序第 7 步的 DO 块；§3.4 的「在线库 `pg_restore -c`」改为「只用于目标时间早于两份 base 覆盖的 WAL，且从不打正在服务的库」；§5.1/§5.2 换成 `/var/lib/postgresql/wal-archive` 2770 + `99-y7-pitr.conf` + fsync 命令 + promote 收尾；新增「事故恢复（十二步）」直接采用 spec §3.7 全文（含 30 秒证明、立刻写锁、`rm` 只放 start 上一行、`--bits-only`、`clear-bull-prefix.mjs`）；RPO 表按 spec §3.5 三行。
+- `collab-ops-runbook.md`：新增同款十二步（与备份文档互为副本、同一 commit）；§6 加四条 finding；§13 加 `clear-bull-prefix.mjs`；§15 加八个服务器窗口证据项；客户端 4406/hold 一句（引用 `canvasCollabRuntime.ts:983-1003`）。
+- 总目录 Y7 行改写为 v7 口径（八块交付、`trafficTier` 维持 dev-test、主机丢失未设防）。
+- `deploy-server-profile-2026-10.md:245` 的 `pitr-template.conf` 改 `99-y7-pitr.conf`。
+
+- [ ] **Step 4: 跑绿 + 文档门禁**
+
+Run: `node --test scripts/deploy-sh-pgrestore.test.mjs && node scripts/doc-gate.mjs && node scripts/check-spec-consistency.mjs && node scripts/check-plan-anchors.mjs`
+Expected: 全绿。
+
+- [ ] **Step 5: 提交**
+
+```bash
+git add docs/superpowers/full-stack-backup.md docs/superpowers/collab-ops-runbook.md docs/superpowers/specs/2026-10-06-canvas-yjs-arch-upgrade-review.md docs/superpowers/deploy-server-profile-2026-10.md scripts/deploy-sh-pgrestore.test.mjs
+git commit -m "docs(ops): 事故十二步落两处权威文档（postgres DO/集合全等/不 bump 锁探针/清队列）+ 客户端 4406 一句 + 总目录 Y7 销账"
+```
+
+---
+
+## Task 12: charter 四项 evidence 换新（服务器窗口内）
+
+**Files:**
+- Modify: `scripts/production-charter.json:13-44`
+
+- [ ] **Step 1: 写红测（结构，不写今天内容）**
+
+```js
+test('charter 四项 evidence 整段换新且不含作废标记', () => {
+  const c = JSON.parse(readFileSync(path.join(ROOT, 'scripts/production-charter.json'), 'utf8'));
+  for (const id of ['pitr', 'pg-sync-commit', 'minio-versioning', 'restore-drill']) {
+    const it = c.items.find((x) => x.id === id);
+    assert.ok(it, `${id} 必须存在`);
+    assert.equal(it.status, 'passed', `${id} 窗口后应为 passed`);
+    assert.ok(!it.evidence.includes('证据作废'), `${id} evidence 不得含作废标记`);
+    assert.match(it.evidence, /gate-evidence\/y7-/, `${id} 引用 y7 证据文件`);
+  }
+  assert.equal(c.trafficTier, 'dev-test');
+});
+```
+
+- [ ] **Step 2: 跑红**
+
+Run: `node --test scripts/deploy-sh-pgrestore.test.mjs`
+Expected: FAIL——四项仍 pending。
+
+- [ ] **Step 3: 实现（窗口完成后）**
+
+按 Task 13 产出的 `gate-evidence/y7-pitr-server-window.txt` 与 `gate-evidence/y7-minio-versioning-probe.txt` 写四项 evidence：`pitr`（archive_mode/archive_timeout/首份 base/不一致探针五步）、`pg-sync-commit`（`synchronous_commit=on` 实测 + RPO 三行）、`restore-drill`（55432/55433 两轨 + 两层证据引用 T31 `3ac21213`）、`minio-versioning`（`mc version info` + 三态探针）。正文不得含「证据作废」。
+
+- [ ] **Step 4: 跑绿**
+
+Run: `node --test scripts/deploy-sh-pgrestore.test.mjs && node scripts/check-production-charter.mjs && node scripts/check-gate-evidence.mjs; echo "exit=$?"`
+Expected: charter 绿；gate-evidence 在 dev-test 档 `exit=0`（red-honest 预期）。
+
+- [ ] **Step 5: 提交**
+
+```bash
+git add scripts/production-charter.json scripts/deploy-sh-pgrestore.test.mjs gate-evidence/y7-pitr-server-window.txt gate-evidence/y7-minio-versioning-probe.txt
+git commit -m "docs(charter): 四项新机证据落档（pitr/pg-sync-commit/restore-drill/minio-versioning），trafficTier 维持 dev-test"
+```
+
+---
+
+## Task 13: 服务器窗口（人工序，non-code）
+
+> 本任务不用 TDD；每步的判据写进 `gate-evidence/y7-pitr-server-window.txt`。任何一步失败即停，不继续后续步骤。
+
+- [ ] **Step 1:** `mkdir -p /home/ubuntu/flowweb/.data`；建 `walarchive` 组 + 归档目录 2770 + postgres 写入探针（spec §3.1）。
+- [ ] **Step 2:** 建 `flowweb_backup`（LOGIN/REPLICATION/`pg_read_all_data`/`pg_monitor`）+ `.pgpass` 0600（库名 `*`）；两个探针（`pg_basebackup -Fp -X stream`、`SELECT failed_count FROM pg_stat_archiver`）；普通连接失败才补 `pg_hba` 行并 reload；断言 `flowweb` 仍 `rolreplication=false` 且无 `pg_monitor`。
+- [ ] **Step 3:** 备份现有配置；装 `99-y7-pitr.conf`；`systemctl restart postgresql`；`SHOW archive_mode/archive_timeout/checkpoint_timeout`（三值落证据）；`pg_switch_wal` 看新段；跑不一致探针五步并清掉坏文件；确认 `/api/ready` 与 `CollabLease`。
+- [ ] **Step 4:** 手工跑一份非空 `daily-*.dump` 与一份 `base-*`；再装三条 cron（`.data` 已存在）。
+- [ ] **Step 5:** PITR 演练 55432：插探针（base 之后）→ 取提交后下一拍 `clock_timestamp()` 做 target（`inclusive=on`）→ `pg_switch_wal` → 等段进归档 → 起临时实例（`recovery.signal` + 自带 `hba_file`/`ident_file`，`recovery_target_action=pause`）→ 断言探针行在、生产 `data_directory` 不变 → 停、删目录、`DROP` 探针表。
+- [ ] **Step 6:** dump 演练 55433：`initdb` 空集群 → 自建 `flowweb` 角色（口令从 `.env` 读进 0600 文件）→ `pg_restore` 保留属主 → 断言六对象（含 `SystemHistory.historyId` 非空）→ `dropdb`、停、删目录。
+- [ ] **Step 7:** `flowai` 只跑 `mc version info`；三态在 `flowai-versioning-probe`，做完删桶；证据写两句（同盘误删/覆盖由版本化覆盖；主机丢失未设防）。
+- [ ] **Step 8:** 四项 charter evidence 换新（Task 12 Step 3）。
+- [ ] **Step 9:** 手工 `scp` unit + `daemon-reload` + `restart flowweb-pm2`；`systemctl show flowweb-pm2 -p MemoryMax` = `2306867200`；确认 ready。
+- [ ] **Step 10:** 事故工序预演（V9 取证面）：
+  - 生产 unit 停止段：摘 cron（空表 `|| true`）→ `systemctl stop flowweb-pm2` → 立刻写 `restore.lock` → 30 秒 `ActiveState=inactive` + `ps` 行首锚无残留 → 删锁 → `start` → ready → 装回 cron。
+  - 生产 unit 锁探针（**不 bump**）：写锁 → 启动 → 断言 `/api/ready` 非 ready 且 journal 有 `wal_recovery_blocked` → 停 → 删锁 → 再启动 → ready。
+  - 临时实例（55432）：**用 postgres** 跑 DO 块（零行回滚、`owner` 非空回滚、`expiresAt` 未来再清掉三断言）；`clear-bull-prefix.mjs`（脚本测试先绿才跑）；断言 `bull:*` = 0。
+- [ ] **Step 11:** 第二轮巡检：`pg-archiver-failed`/`pg-archiver-stalled`/`backup-age`/`base-backup-age` 不得出现（首轮 insuff 基线除外）。
+- [ ] **Step 12:** 收尾：`pnpm verify` 全绿；工作树干净；`crontab -l` 三行；证据文件提交。
+
+---
+
+## 用例 → 任务归属
+
+| spec 判据 | 任务 |
+|---|---|
+| §9 V1（cron 三行 + `.data`） | T13-1/4 |
+| §9 V2（archive_mode/timeout/base/角色两探针/fsync 命令/不一致五步） | T8、T9、T13-2/3/4 |
+| §9 V3（临时实例 `hba_file`+`recovery.signal`+pause+dump 六对象） | T13-5/6 |
+| §9 V4（charter 四项 + 无作废 + 两层） | T12、T11 |
+| §9 V5（2200M + 无 nice + 反向断言 + runbook） | T1、T10 |
+| §9 V6（trafficTier dev-test + gate-evidence 红相） | T2、T12 |
+| §9 V7（四条 finding 不出现） | T6、T13-11 |
+| §9 V8（verify 绿 + 两个新测试在链里） | T2/T4/T5/T6 的提交 + T13-12 |
+| §9 V9（十二步七条锚） | T4、T6、T11、T13-10 |
+
+## 出口判据（对应 spec §9）
+
+- `pnpm verify` 全绿（36 步），工作树干净。
+- `node --test` 新增四份测试文件全在 `scripts-node-test` 列举里。
+- `check-ecosystem`/`check-gate-evidence`（dev-test）/`check-production-charter` 三处手工干跑通过。
+- 服务器窗口十二步的证据在 `gate-evidence/y7-pitr-server-window.txt`，charter 四项 `passed`。
+- `bash -n` 覆盖 `deploy.sh`、`pg-dump-daily.sh`、`pg-basebackup-daily.sh`。

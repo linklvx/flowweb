@@ -73,7 +73,7 @@
 16. **演练的 `recovery_target_time` 取探针提交后的下一拍**，并写 `recovery_target_inclusive = on`。**逻辑恢复/dump 轨临时集群要自建 `flowweb` 角色**（dump 里没有角色口令），并**保留属主**；`--no-owner --no-acl` 只用于丢弃的演练库。
 17. **迁移对齐看集合全等，不看「笔数」、也不只看叶子**：恢复库 `SELECT migration_name FROM _prisma_migrations WHERE finished_at IS NOT NULL ORDER BY migration_name` 与即将运行的 `apps/api/prisma/migrations` 目录名排序后的列表**全等**才算对齐。全等 ⇒ 什么都不部署。不等 ⇒ 在本地检出「目录名集合等于这个列表」的那个修订，再用 `--bits-only --migration-head <该修订的最后一项>` 上传；上传后再比一次；仍不等 ⇒ unit 保持停止，`restore.lock` 保持不删。**不拿当前 HEAD 去盖一个更老的库。**
 18. **生产库上的锁探针不 bump、不清生产队列、不换数据目录**：写锁 → 启动 → 断言 `/api/ready` 非 ready 且日志有 `wal_recovery_blocked` → `systemctl stop` → 删锁 → 再启动 → 断言 ready。DO 块的零行回滚、`owner` 非空回滚、`expiresAt` 拨到未来再清掉，全部在**临时实例**上做 SQL 断言。**不把生产 API 的 `DATABASE_URL` 指到 55432**（那个进程仍连着生产 Redis）。
-19. **`archive_command` 在 `mv` 前对 `.tmp` 执行 `sync`**；巡检增加 `pg-archiver-stalled`：postgres 能连上、`failed_count` 窗口增量 0、而 `now() - last_archived_time` 超过 `2 × max(archive_timeout, checkpoint_timeout)` ⇒ P1。阈值用当时 `SHOW` 的结果写进证据，**不写死 5 分钟**；首跑仍是 `insufficient-samples`。
+19. **`archive_command` 在 `mv` 前对 `.tmp` 执行 `sync`**；巡检增加 `pg-archiver-stalled`：postgres 能连上、`failed_count` 窗口增量 0、而 `now() - last_archived_time` 超过 `2 × max(archive_timeout, checkpoint_timeout)` ⇒ P1。**阈值算的是秒数，必须读 `pg_settings.setting`（纯秒），不能解析 `SHOW` 的 `5min` 形态**；两个值写进证据，不写死 5 分钟；首跑仍是 `insufficient-samples`。
 
 ### 0.4 本批交付八块
 
