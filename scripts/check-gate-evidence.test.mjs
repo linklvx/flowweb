@@ -2,7 +2,8 @@
 // scripts-node-test 步消费——防漂移面：清单/判据/负控）。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { checkGateEvidence, GATE_MANIFESTS, EVIDENCE_FILES } from './check-gate-evidence.mjs';
+import { checkGateEvidence, GATE_MANIFESTS, EVIDENCE_FILES, main as gateMain } from './check-gate-evidence.mjs';
+import { decideGateEvidence } from './lib/gate-decision.mjs';
 
 const A40 = 'a'.repeat(40);
 const B40 = 'b'.repeat(40);
@@ -60,4 +61,39 @@ test('commit 非 40-hex / 非祖先 / 生产码漂移 三档红（manifest==最�
 test('清单冻结：六门+四证据文件（卡文 G1-G6a 与 T30b/T31/T33/flake 台账逐字）', () => {
   assert.deepEqual(Object.keys(GATE_MANIFESTS), ['gate-evidence/g1.json', 'gate-evidence/g2.json', 'gate-evidence/g3.json', 'gate-evidence/g4.json', 'gate-evidence/g5.json', 'gate-evidence/g6a.json']);
   assert.deepEqual(EVIDENCE_FILES, ['gate-evidence/t30b-cutover-drill.txt', 'gate-evidence/t31-fault-drill.txt', 'gate-evidence/t33-load-benchmark.txt', 'gate-evidence/registered-flakes.md']);
+});
+
+test('decideGateEvidence：空违规 pass；production 违规 fail 阻塞；dev-test/beta 违规 red-honest 放行；非法档 fail 阻塞', () => {
+  const empty = decideGateEvidence('production', []);
+  assert.equal(empty.verdict, 'pass');
+  assert.equal(empty.blocking, false);
+  assert.equal(decideGateEvidence('dev-test', []).verdict, 'pass');
+  const honest = decideGateEvidence('dev-test', ['x']);
+  assert.equal(honest.verdict, 'red-honest');
+  assert.equal(honest.blocking, false);
+  const beta = decideGateEvidence('beta', ['x']);
+  assert.equal(beta.verdict, 'red-honest', 'beta 有违规=red-honest');
+  assert.equal(beta.blocking, false, 'beta 不阻塞');
+  const fail = decideGateEvidence('production', ['x']);
+  assert.equal(fail.verdict, 'fail');
+  assert.equal(fail.blocking, true);
+  const bogus = decideGateEvidence('bogus-tier', []);
+  assert.equal(bogus.verdict, 'fail');
+  assert.equal(bogus.blocking, true);
+});
+
+test('main() 夹具退出码：violations 非空 dev-test→0；beta→0；production→1；production 无违规→0；非法档→1', () => {
+  assert.equal(gateMain({ charter: { trafficTier: 'dev-test' }, violations: ['v'] }), 0);
+  assert.equal(gateMain({ charter: { trafficTier: 'beta' }, violations: ['v'] }), 0);
+  assert.equal(gateMain({ charter: { trafficTier: 'production' }, violations: ['v'] }), 1);
+  assert.equal(gateMain({ charter: { trafficTier: 'production' }, violations: [] }), 0);
+  assert.equal(gateMain({ charter: { trafficTier: 'nope' }, violations: [] }), 1);
+});
+
+test('main() 不传 charter 依赖时读 charter 文件；当前档位 dev-test ⇒ 退出码 0（不静默当 production）', () => {
+  // 不注入 charter ⇒ 必须从 scripts/production-charter.json 读 trafficTier。今天值为 dev-test，
+  // 有/无违规都应退出码 0（有违规打印 red-honest，无违规打印 PASS（dev-test））。
+  // 若实现把缺省档当 production，这条会红。不断言「今天六份 manifest 红」——那只属于本次干跑。
+  assert.equal(gateMain({ violations: [] }), 0);
+  assert.equal(gateMain({ violations: ['v'] }), 0);
 });

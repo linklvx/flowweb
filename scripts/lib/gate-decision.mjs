@@ -96,3 +96,12 @@ export function decideResetGuard({ activeConnections = 0, leaseRow = null, nowMs
   if ((pending.strandedFiles ?? 0) > 0) return { verdict: 'fail', why: `stranded=${pending.strandedFiles}files（外来段=未决数据——reset 语境阻断，比 decidePre 严：pre 档同输入仅 WARNING）` };
   return { verdict: 'pass', why: '全零（连接/租约/inflight/stranded——破坏性 reset 判据过）' };
 }
+
+/** Y7：gate-evidence 分档（T34 六份 manifest 门）——与 decideCharter 同档（CHARTER_TIERS 单源）；
+ *  production 违规阻塞，其余合法档诚实放行；非法档 fail-closed。 */
+export function decideGateEvidence(tier, violations) {
+  if (!CHARTER_TIERS.includes(tier)) return { verdict: 'fail', blocking: true, why: `trafficTier=${JSON.stringify(tier)} 未知（合法=${CHARTER_TIERS.join('/')}）——fail-closed` };
+  if (!violations.length) return { verdict: 'pass', blocking: false, why: '零违规' };
+  if (tier === 'production') return { verdict: 'fail', blocking: true, why: `production 档 ${violations.length} 条违规——不发布` };
+  return { verdict: 'red-honest', blocking: false, why: `${tier} 档 ${violations.length} 条违规——诚实登记放行（未开放生产流量）` };
+}

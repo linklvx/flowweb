@@ -10,6 +10,7 @@ import { readFileSync, existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
+import { decideGateEvidence } from './lib/gate-decision.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -65,7 +66,7 @@ export function checkGateEvidence({ manifests, artifactsExists, isAncestor, prod
   return violations;
 }
 
-function main() {
+const collectViolations = () => {
   const git = (args) => execFileSync('git', args, { cwd: ROOT, encoding: 'utf8' }).trim();
   const isAncestor = (commit) => {
     try { execFileSync('git', ['merge-base', '--is-ancestor', commit, 'HEAD'], { cwd: ROOT, stdio: 'ignore' }); return true; }
@@ -79,16 +80,22 @@ function main() {
     prodDrift,
   });
   for (const f of EVIDENCE_FILES) if (!existsSync(path.join(ROOT, f))) violations.push(`证据文件缺失：${f}`);
-  if (violations.length) {
-    console.error('check-gate-evidence: 发布门红（T34）——缺证据/漂移，不发布：');
+  return violations;
+};
+
+export function main(deps = {}) {
+  const tier = deps.charter?.trafficTier
+    ?? JSON.parse(readFileSync(path.join(ROOT, 'scripts/production-charter.json'), 'utf8')).trafficTier;
+  const violations = deps.violations ?? collectViolations();
+  const verdict = decideGateEvidence(tier, violations);
+  if (verdict.blocking) {
+    console.error(`check-gate-evidence: 发布门红（${tier}）——${verdict.why}：`);
     for (const v of violations) console.error(`  - ${v}`);
-    process.exit(1);
+    return 1;
   }
-  const heads = Object.entries(GATE_MANIFESTS).map(([f]) => {
-    const j = JSON.parse(readFileSync(path.join(ROOT, f), 'utf8'));
-    return `${j.gate}@${j.commit.slice(0, 8)}(${j.cases.length}c)`;
-  });
-  console.log(`check-gate-evidence: PASS（release 门）——${heads.join(' ')}+证据文件 ${EVIDENCE_FILES.length} 件在位；生产码零漂移`);
+  if (violations.length) console.error(`check-gate-evidence: ${verdict.verdict}——${verdict.why}`);
+  else console.log(`check-gate-evidence: PASS（${tier}）`);
+  return 0;
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] || '').href) main();
+if (import.meta.url === pathToFileURL(process.argv[1] || '').href) process.exitCode = main();
