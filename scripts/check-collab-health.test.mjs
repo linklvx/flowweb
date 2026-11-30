@@ -8,7 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { collectMetricFiles, extractMetricNames } from './check-spec-consistency.mjs';
 import { THRESHOLDS, resolveSpoolCapacityBytes, AUDIT_WORKER_CHECKS, OPS_GATE_CHECKS, CANARY_CHECKS, WORKER_PRESENCE_CHECK, WORKER_METRIC_CHECKS } from './collab-health-thresholds.mjs';
-import { parsePromText, evaluate, runCheck as runCheckReal } from './check-collab-health.mjs';
+import { parsePromText, evaluate, runCheck as runCheckReal, readBackupMtimes } from './check-collab-health.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -931,7 +931,7 @@ test('pg-archiver-failed：窗口增量 >0 记 P1；回落只重基线', async (
   const base = (now, failedCount) => ({ now, stateDir, env: {}, smsSender: async () => {}, archiver: async () => ({ failedCount, lastArchivedAtMs: now - 60_000, archiveTimeoutS: 300, checkpointTimeoutS: 300 }), fetchImpl: makeFetch({ metricsText: promText() }) });
   await runCheck(base(1_000_000, 0));
   const r = await runCheck(base(1_300_000, 2));
-  assert.ok(r.findings.some((f) => f.check === 'pg-archiver-failed' && f.level === 'P1'));
+  assert.ok(r.findings.some((f) => f.check === 'pg-archiver-failed' && f.level === 'P1' && !f.insufficient));
   const back = await runCheck(base(1_600_000, 1));
   assert.ok(!back.findings.some((f) => f.check === 'pg-archiver-failed'), '计数回落只重基线');
   fs.rmSync(stateDir, { recursive: true, force: true });
@@ -953,15 +953,16 @@ test('pg-archiver-stalled：last_archived_time 为空记 insuff 不记告警；p
   fs.rmSync(stateDir, { recursive: true, force: true });
 });
 
-test('两项采集各自独立：归档采集抛错、备份未过期 ⇒ 只有 observability 没有 backup-age；备份采集抛错、归档健康 ⇒ 只有 observability，归档不告', async () => {
+test('两项采集各自独立：归档采集抛错、备份 27h 过期 ⇒ observability 且 backup-age+base-backup-age 均在（备份采集真跑过）；备份采集抛错、归档健康 ⇒ 只有 observability，归档不告', async () => {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'collab-health-'));
   const now = 1_000_000;
   const base = { now, stateDir, env: {}, smsSender: async () => {}, fetchImpl: makeFetch({ metricsText: promText() }) };
   const a = await runCheck({ ...base,
     archiver: async () => { throw new Error('psql: command not found'); },
-    backups: async () => ({ dailyMaxMtimeMs: now - 3_600_000, baseMaxMtimeMs: now - 3_600_000 }) });
+    backups: async () => ({ dailyMaxMtimeMs: now - 27 * 3_600_000, baseMaxMtimeMs: now - 27 * 3_600_000 }) });
   assert.ok(a.findings.some((f) => f.check === 'backup-observability-unavailable' && f.level === 'P1'));
-  assert.ok(!a.findings.some((f) => f.check === 'backup-age' || f.check === 'base-backup-age'), '备份时间未过期不得告 age');
+  assert.ok(a.findings.some((f) => f.check === 'backup-age' && f.level === 'P1'), '归档抛错不阻止备份维度判定——27h 过期必须告 age');
+  assert.ok(a.findings.some((f) => f.check === 'base-backup-age' && f.level === 'P1'), 'base 维度同样独立判定');
   assert.ok(!a.findings.some((f) => f.check === 'pg-archiver-failed' || f.check === 'pg-archiver-stalled'), '归档无数据不合成告警');
   const b = await runCheck({ ...base,
     backups: async () => { throw new Error('EACCES'); },
@@ -982,4 +983,46 @@ test('backup-age/base-backup-age：超 26h 或无文件记 P1；未过期不告'
   assert.ok(none.findings.some((f) => f.check === 'backup-age'));
   assert.ok(none.findings.some((f) => f.check === 'base-backup-age'));
   fs.rmSync(stateDir, { recursive: true, force: true });
+});
+
+// ===== Y7 Task 6 评审 fix round 1：判别力补强（三个变异各自可红） =====
+
+test('pg-archiver-stalled 阈值=2×max(archive,checkpoint)：不对称注入 300/600 ⇒ 700s 不告、1300s 才告（钉死「2×max」与读注入值）', async () => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'collab-health-'));
+  // 不对称值：2×max(300,600)=1200s。旧实现写死 300_000ms 或误取 min(600s) 都会被下面两条断言区分开。
+  const mk = (now, lastArchivedAtMs) => ({ now, stateDir, env: {}, smsSender: async () => {}, archiver: async () => ({ failedCount: 0, lastArchivedAtMs, archiveTimeoutS: 300, checkpointTimeoutS: 600 }), fetchImpl: makeFetch({ metricsText: promText() }) });
+  await runCheck(mk(1_000_000, 1_000_000 - 60_000));                       // 建基线（prev=0）
+  const under = await runCheck(mk(1_300_000, 1_300_000 - 700_000));        // 700s < 1200s
+  assert.ok(!under.findings.some((f) => f.check === 'pg-archiver-stalled' && !f.insufficient),
+    '700s 未超 2×max(300,600)=1200s 不得告（写死 300_000ms 的实现会误告）');
+  const over = await runCheck(mk(1_600_000, 1_600_000 - 1_300_000));       // 1300s > 1200s
+  assert.ok(over.findings.some((f) => f.check === 'pg-archiver-stalled' && f.level === 'P1' && !f.insufficient),
+    '1300s > 1200s 必须告（用 min 档 600s 的实现也会误告 700s 那条，本条同时钉死上限取 max）');
+  fs.rmSync(stateDir, { recursive: true, force: true });
+});
+
+test('backups 真实实现 readBackupMtimes：base-* 目录被识别（不按 isFile 过滤）、daily-*.dump 识别、.partial 等无关项排除', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'collab-backup-dir-'));
+  const old = new Date(2026, 0, 1, 0, 0, 0);
+  const daily = path.join(dir, 'daily-2026-01-01.dump');
+  const base = path.join(dir, 'base-2026-01-01');
+  const partial = path.join(dir, '.base-2026-01-02.partial');
+  fs.writeFileSync(daily, 'x');
+  fs.mkdirSync(base);                       // base-* 是目录——isFile() 过滤会漏掉它
+  fs.writeFileSync(partial, 'x');           // . 前缀 / 非 base- 前缀——不得识别为 base
+  fs.utimesSync(daily, old, old); fs.utimesSync(base, old, old); fs.utimesSync(partial, new Date(), new Date());
+  const r = readBackupMtimes(dir);
+  assert.equal(r.dailyMaxMtimeMs, fs.statSync(daily).mtimeMs, 'daily-*.dump 命中');
+  assert.equal(r.baseMaxMtimeMs, fs.statSync(base).mtimeMs,
+    'base-* 目录被识别（旧实现若用 isFile 过滤此处置 null=红）');
+  assert.notEqual(r.baseMaxMtimeMs, fs.statSync(partial).mtimeMs, '.base-*.partial 不得被当作 base 备份（前缀不匹配）');
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('archiver 缺省 SQL 不做 COALESCE 空串强转（NULL 末列由 -tA 输出空字段，JS 侧折 null）', () => {
+  const src = fs.readFileSync(path.join(ROOT, 'scripts/check-collab-health.mjs'), 'utf8');
+  assert.ok(!/COALESCE\s*\(\s*extract\(epoch from last_archived_time\)[\s\S]{0,80}?''\s*\)/i.test(src),
+    "archiver SQL 不得把 NULL 时间戳 COALESCE 成 ''（unknown→numeric 计划期 invalid input syntax；生产 archive 恒 null ⇒ 归档两条 finding 永不产出）");
+  assert.match(src, /extract\(epoch from last_archived_time\)\*1000 FROM pg_stat_archiver/,
+    'SQL 须直接取 epoch ms（NULL 时 -tA 输出空字段——末列尾分隔符 split 仍得 4 段）');
 });

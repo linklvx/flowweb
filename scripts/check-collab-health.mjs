@@ -29,6 +29,7 @@ const ENV_KEYS = [
   'COLLAB_MAX_RESIDENT_BYTES',   // Y0c T20（Z92）：yjs_resident_bytes 上限解析（residency 使用点默认 384MiB 同源）
   'COLLAB_HEALTH_WORKER_URL',    // Y0c T29-II（Z130③）：worker 3002 端点（缺省 http://127.0.0.1:3002——loopback，巡检必须服务器本地 crontab）
   'COLLAB_HEALTH_SKIP_WORKER',   // Y0c T29-II（R6b）：=1 跳过全部 worker 端点检查（COLLAB_ROLE=all 降级出口——runbook §11；缺省 fail-closed 期望 worker）
+  'COLLAB_HEALTH_BACKUP_DIR',    // Y7 T6：backups 采集目录（缺省 /home/ubuntu/backups——daily-*.dump + base-* 目录 mtime 龄）
 ];
 
 /** prom 文本最小 parser：`name{k="v",…} value` 行（# 注释跳过）——不引 prom-client（根 scripts 零依赖惯例）。 */
@@ -478,6 +479,21 @@ export function makeSmsSender(env, reqFromApi = null) {
   };
 }
 
+/** 备份目录扫描：daily-*.dump 与 base-*（base-* 是目录——只按名字前缀匹配，stat 取 mtime，
+ *  不按 isFile() 过滤；.partial 等非匹配前缀自然排除）。目录不可读 ⇒ readdirSync 抛，由调用面折 opsError。 */
+export function readBackupMtimes(dir) {
+  const maxMtime = (prefix, suffix) => {
+    let best = null;
+    for (const f of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (!f.name.startsWith(prefix) || !f.name.endsWith(suffix)) continue;
+      const t = fs.statSync(path.join(dir, f.name)).mtimeMs;   // base-* 是目录——用 stat 不筛类型
+      if (best === null || t > best) best = t;
+    }
+    return best;
+  };
+  return { dailyMaxMtimeMs: maxMtime('daily-', '.dump'), baseMaxMtimeMs: maxMtime('base-', '') };
+}
+
 /** 单轮巡检（CLI 与测试共用——fetch/stateDir/env/smsSender 全注入）。 */
 export async function runCheck(opts) {
   const { now = Date.now(), fetchImpl = globalThis.fetch, stateDir, env = {}, smsSender = null } = opts;
@@ -528,25 +544,15 @@ export async function runCheck(opts) {
 
   const archiverQuery = opts.archiver ?? (() => {
     // 阈值读 pg_settings.setting（纯秒整数）；SHOW 返回 '5min' 形态不能直接参与算术。
+    // last_archived_time 为 NULL 时 -tA 输出空字段（尾部分隔符仍在）——不要 COALESCE 成 ''：
+    // unknown 字面量会被计划期强转 numeric 而报 invalid input syntax，使采集恒失败。
     const out = execFileSync('/usr/bin/psql', ['-tA', '-F', '|', '-c',
-      "SELECT (SELECT setting FROM pg_settings WHERE name='archive_timeout'), (SELECT setting FROM pg_settings WHERE name='checkpoint_timeout'), failed_count, COALESCE(extract(epoch from last_archived_time)*1000, '') FROM pg_stat_archiver"],
+      "SELECT (SELECT setting FROM pg_settings WHERE name='archive_timeout'), (SELECT setting FROM pg_settings WHERE name='checkpoint_timeout'), failed_count, extract(epoch from last_archived_time)*1000 FROM pg_stat_archiver"],
       { encoding: 'utf8', env: { ...process.env, PGHOST: process.env.PGHOST ?? '127.0.0.1', PGPORT: process.env.PGPORT ?? '5432', PGDATABASE: process.env.PGDATABASE ?? 'flowweb', PGUSER: process.env.PGUSER ?? 'flowweb_backup' }, timeout: 10_000 }).trim();
     const [aT, cT, failed, lastMs] = out.split('|');
     return { failedCount: Number(failed), lastArchivedAtMs: lastMs ? Number(lastMs) : null, archiveTimeoutS: Number(aT), checkpointTimeoutS: Number(cT) };
   });
-  const backupsQuery = opts.backups ?? (() => {
-    const dir = env.COLLAB_HEALTH_BACKUP_DIR ?? '/home/ubuntu/backups';
-    const maxMtime = (prefix, suffix) => {
-      let best = null;
-      for (const f of fs.readdirSync(dir, { withFileTypes: true })) {
-        if (!f.name.startsWith(prefix) || !f.name.endsWith(suffix)) continue;
-        const t = fs.statSync(path.join(dir, f.name)).mtimeMs;   // base-* 是目录——用 stat 不筛类型
-        if (best === null || t > best) best = t;
-      }
-      return best;
-    };
-    return { dailyMaxMtimeMs: maxMtime('daily-', '.dump'), baseMaxMtimeMs: maxMtime('base-', '') };
-  });
+  const backupsQuery = opts.backups ?? (() => readBackupMtimes(env.COLLAB_HEALTH_BACKUP_DIR ?? '/home/ubuntu/backups'));
   let archive = null; let backups = null; let opsError = null;
   // 两项采集各自 try/catch——psql 失败不拖累备份年龄判定（反之亦然），合并成一个 else 会把
   // 「psql 挂了但 daily/base 都在」这种健康路径判死。
