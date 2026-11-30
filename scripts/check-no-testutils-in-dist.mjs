@@ -2,7 +2,12 @@
 import { existsSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-const dist = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'apps', 'api', 'dist');
+// Y7：只认不以 -- 开头的位置参数——verify 链的调用是 `--require-dist`（verify-manifest.mjs），
+// 把 argv[2] 直读成路径会把旗标解析成不存在的目录、按「dist 未构建」退出 1，pnpm verify 必红。
+const positional = process.argv.slice(2).find((a) => !a.startsWith('--'));
+const dist = positional
+  ? path.resolve(positional)
+  : path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'apps', 'api', 'dist');
 const distDrill = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'apps', 'api', 'dist-drill');   // R1'：drill 独立输出根同扫（tsconfig.drill exclude 已剔 test-utils/spec——扫描=防 include 泄漏回潮）
 let distBuilt = existsSync(dist);
 if (!distBuilt) {
@@ -21,6 +26,7 @@ function walk(d) {
   }
 }
 if (distBuilt) walk(dist);
-if (existsSync(distDrill)) walk(distDrill);   // drill 产物随 drill 编译时序出现——缺失时静默跳过（CI drill 步先编译）
+// Y7：带位置参数（--bits-src 目标目录）=只扫该目录——不上传 drill 产物；无位置参数行为不变。
+if (!positional && existsSync(distDrill)) walk(distDrill);   // drill 产物随 drill 编译时序出现——缺失时静默跳过（CI drill 步先编译）
 if (bad.length) { console.error('FAIL: test-utils leaked into dist:\n' + bad.join('\n')); process.exit(1); }
 if (distBuilt) console.log('OK: no test-utils in dist');
