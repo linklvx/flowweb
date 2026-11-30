@@ -35,11 +35,11 @@ for ((i = 0; i < ${#args[@]}; i++)); do
     --bits-only) BITS_ONLY=1 ;;
     --migration-head)
       MIGRATION_HEAD="${args[$((i + 1))]:-}"
-      [[ -n "$MIGRATION_HEAD" ]] || { echo "--migration-head 缺值"; exit 1; }
+      [[ -n "$MIGRATION_HEAD" && "$MIGRATION_HEAD" != --* ]] || { echo "--migration-head 缺值（下一个参数不是值: '${MIGRATION_HEAD}'）"; exit 1; }
       i=$((i + 1)) ;;
     --bits-src)
       BITS_SRC="${args[$((i + 1))]:-}"
-      [[ -n "$BITS_SRC" ]] || { echo "--bits-src 缺值"; exit 1; }
+      [[ -n "$BITS_SRC" && "$BITS_SRC" != --* ]] || { echo "--bits-src 缺值（下一个参数不是值: '${BITS_SRC}'）"; exit 1; }
       i=$((i + 1)) ;;
     *) echo "未知旗标: $arg（部署脚本禁静默忽略）"; exit 1 ;;
   esac
@@ -71,7 +71,8 @@ set -eo pipefail   # pipefail：上传管道（tar | ssh tar）tar 侧失败不�
 # D3：trap 分阶段——SWITCH_BEGUN=进入切换（dist 可能已 mv 走）；SWITCHED=切换完整落地
 SWITCHED=0; SWITCH_BEGUN=0
 trap 'rc=$?; if [ $rc -ne 0 ]; then echo ""; echo "=== 部署中止（exit $rc）==="; \
-  if [ $SWITCHED == 1 ]; then echo "新构建已上线但 post/冒烟未过——快回滚：./deploy.sh api --rollback（30s；跳过 preflight）；或修复后重新部署；若败于⑤ ready 门：worker 仍为旧代码在消费（混跑窗勿过夜——runbook §3.1 ⑤中断态）"; \
+  if [ "$BITS_ONLY" == 1 ]; then echo "bits-only 通道中止：四目录/清单可能已部分换上新修订——按 §8.1 用各目录 .prev 人工搬回；unit 保持停止，勿 pm2 重启"; \
+  elif [ $SWITCHED == 1 ]; then echo "新构建已上线但 post/冒烟未过——快回滚：./deploy.sh api --rollback（30s；跳过 preflight）；或修复后重新部署；若败于⑤ ready 门：worker 仍为旧代码在消费（混跑窗勿过夜——runbook §3.1 ⑤中断态）"; \
   elif [ $SWITCH_BEGUN == 1 ]; then echo "切换半途失败（dist 可能已 mv 走、dist.next 未就位）——**勿重启 pm2**：跑 ./deploy.sh api --rollback 或人工补 mv dist.next dist"; \
   else echo "旧构建仍在跑（dist 未切换）——修复后重跑即可；若已 drain：60s 自动解除（SV12）可安全重试"; fi; fi' EXIT
 
@@ -262,6 +263,7 @@ deploy_web() {
 deploy_api_bits_only() {
   [[ -n "$MIGRATION_HEAD" ]] || { echo "--bits-only 需要 --migration-head <name>"; exit 1; }
   local BITS_SRC="${BITS_SRC:-$(pwd)}"
+  [[ "$BITS_SRC" == /* ]] || { echo "--bits-src 必须是绝对路径（当前 '${BITS_SRC}'）——退出"; exit 1; }
   [[ -d "$BITS_SRC/apps/api/prisma/migrations" ]] || { echo "--bits-src $BITS_SRC 不是本仓检出（缺 apps/api/prisma/migrations）——退出"; exit 1; }
   git -C "$BITS_SRC" rev-parse --short HEAD >/dev/null 2>&1 || { echo "--bits-src $BITS_SRC 不是 git 检出——退出"; exit 1; }
   # 叶子比对在本地、任何 ssh 之前（假叶子用例靠这一条保持不触网）。
@@ -294,6 +296,8 @@ deploy_api_bits_only() {
   tar czf - -C "$BITS_SRC/apps/api/prisma" . | ssh -i "$KEY" "$SERVER" "rm -rf $REMOTE_DIR/apps/api/prisma.next && mkdir -p $REMOTE_DIR/apps/api/prisma.next && cd $REMOTE_DIR/apps/api/prisma.next && tar xzf -"
   tar czf - -C "$BITS_SRC/apps/api/src" . | ssh -i "$KEY" "$SERVER" "rm -rf $REMOTE_DIR/apps/api/src.next && mkdir -p $REMOTE_DIR/apps/api/src.next && cd $REMOTE_DIR/apps/api/src.next && tar xzf -"
   echo "=== bits-only：一次性换四个目录（同一个 set -e 远程脚本；中途非 0 即停，unit 保持 inactive） ==="
+  # I1：进入换目录前记账——trap 对 bits-only 走专用分支，但仍要能区分「一个目录都没动」与「已部分换上」。
+  SWITCH_BEGUN=1
   # 正向三步（与前端部署函数同形——本函数不调用它）：保留一份 .prev，绝不删 .next、绝不把 .prev 搬回。
   ssh -i "$KEY" "$SERVER" "set -e; cd $REMOTE_DIR/apps/api; rm -rf dist.prev; [ ! -d dist ] || mv dist dist.prev; mv dist.next dist; rm -rf prisma.prev; [ ! -d prisma ] || mv prisma prisma.prev; mv prisma.next prisma; rm -rf src.prev; [ ! -d src ] || mv src src.prev; mv src.next src; cd $REMOTE_DIR/packages/shared; rm -rf dist.prev; [ ! -d dist ] || mv dist dist.prev; mv dist.next dist"
   echo "=== bits-only：五个清单文件先 cp 成 .prev 再覆盖（条件 install 比对的 pnpm-lock.yaml 在服务器上） ==="
@@ -309,13 +313,16 @@ deploy_api_bits_only() {
     echo "lockfile 未变（.installed-lock-sha 命中）——跳过 pnpm install"
     ssh -i "$KEY" "$SERVER" "cd $REMOTE_DIR/apps/api && npx prisma generate"
   else
+    # C1：install 的 ssh 后接显式 || { ...; exit 1; }——&& 链的非末位命令失败不触发 set -e（假绿：四目录已换、依赖没装）。
     ssh -i "$KEY" "$SERVER" "cd $REMOTE_DIR && pnpm install --frozen-lockfile && cd apps/api && npx prisma generate && test -x node_modules/.bin/prisma || { echo 'devDependency prisma 缺失——install 裁掉了部署链 load-bearing 的 CLI（A3 行为断言）'; exit 1; }" \
-      && ssh -i "$KEY" "$SERVER" "sha256sum $REMOTE_DIR/pnpm-lock.yaml | cut -d' ' -f1 > $REMOTE_DIR/.installed-lock-sha"
+      || { echo "install/generate 失败——unit 保持停止，restore.lock 保持不删"; exit 1; }
+    ssh -i "$KEY" "$SERVER" "sha256sum $REMOTE_DIR/pnpm-lock.yaml | cut -d' ' -f1 > $REMOTE_DIR/.installed-lock-sha"
   fi
   echo "=== bits-only：web 解包与换上分两次 set -e ssh（不调前端部署函数——它从脚本所在仓构建；不重启 API） ==="
   # tar 失败后 && 链停住、分号后面的换目录照样执行——两次 ssh 之间没有这条路径。
   tar czf - -C "$BITS_SRC/apps/web/dist" . | ssh -i "$KEY" "$SERVER" "set -e; cd $REMOTE_DIR/apps/web && rm -rf dist.next && mkdir -p dist.next && cd dist.next && tar xzf -"
   ssh -i "$KEY" "$SERVER" "set -e; cd $REMOTE_DIR/apps/web && rm -rf dist.prev; [ ! -d dist ] || mv dist dist.prev; mv dist.next dist"
+  SWITCHED=1
   echo "=== bits-only：install 后只读复查集合（仍不等退出 1——unit 保持停止、锁不删） ==="
   RESTORED2=$(ssh -i "$KEY" "$SERVER" "sudo -u postgres psql -d flowweb -p 5432 -tAc \"SELECT migration_name FROM _prisma_migrations WHERE finished_at IS NOT NULL ORDER BY migration_name;\"" | tr -d '\r' | sed '/^$/d')
   [[ "$RESTORED2" == "$LOCAL_SET" ]] || { echo "install 后集合比对失败——unit 保持停止，restore.lock 保持不删"; exit 1; }
