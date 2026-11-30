@@ -8,9 +8,16 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { collectMetricFiles, extractMetricNames } from './check-spec-consistency.mjs';
 import { THRESHOLDS, resolveSpoolCapacityBytes, AUDIT_WORKER_CHECKS, OPS_GATE_CHECKS, CANARY_CHECKS, WORKER_PRESENCE_CHECK, WORKER_METRIC_CHECKS } from './collab-health-thresholds.mjs';
-import { parsePromText, evaluate, runCheck } from './check-collab-health.mjs';
+import { parsePromText, evaluate, runCheck as runCheckReal } from './check-collab-health.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+/** Y7：健康基建默认夹具——归档增量 0、last_archived 60s 前、daily/base 1h 前。 */
+const runCheck = (opts) => runCheckReal({
+  archiver: async () => ({ failedCount: 0, lastArchivedAtMs: opts.now - 60_000, archiveTimeoutS: 300, checkpointTimeoutS: 300 }),
+  backups: async () => ({ dailyMaxMtimeMs: opts.now - 3_600_000, baseMaxMtimeMs: opts.now - 3_600_000 }),
+  ...opts,
+});
 
 // ===== it 1：阈值表单源断言（机器派生禁手抄） =====
 
@@ -915,4 +922,64 @@ test('Y6 T18 I-1：worker 3002 GC 壳计数——首轮 insuff、增量>0 ⇒ P1
   const absent = evaluate(workerSample('nodejs_eventloop_lag_seconds{role="worker"} 0.002\nprocess_tree_rss_bytes{role="worker"} 1000\n'), BASE, 1_000_000, {});
   assert.ok(absent.findings.some((f) => f.check === 'collab_gc_shell_rebuild_candidate_total' && /缺席/.test(f.detail)),
     '族缺席 ⇒ 缺样本（worker 未跑 compact 也要有 0 序列）');
+});
+
+// ===== Y7 运维批 Task 6：四条备份/归档 finding（pg-archiver-failed/stalled、backup-age/base-backup-age） =====
+
+test('pg-archiver-failed：窗口增量 >0 记 P1；回落只重基线', async () => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'collab-health-'));
+  const base = (now, failedCount) => ({ now, stateDir, env: {}, smsSender: async () => {}, archiver: async () => ({ failedCount, lastArchivedAtMs: now - 60_000, archiveTimeoutS: 300, checkpointTimeoutS: 300 }), fetchImpl: makeFetch({ metricsText: promText() }) });
+  await runCheck(base(1_000_000, 0));
+  const r = await runCheck(base(1_300_000, 2));
+  assert.ok(r.findings.some((f) => f.check === 'pg-archiver-failed' && f.level === 'P1'));
+  const back = await runCheck(base(1_600_000, 1));
+  assert.ok(!back.findings.some((f) => f.check === 'pg-archiver-failed'), '计数回落只重基线');
+  fs.rmSync(stateDir, { recursive: true, force: true });
+});
+
+test('pg-archiver-stalled：last_archived_time 为空记 insuff 不记告警；prev === undefined 才是首跑；prev 为 0 不是首跑；增量 0 且超阈值才 P1', async () => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'collab-health-'));
+  const mk = (now, failedCount, lastArchivedAtMs) => ({ now, stateDir, env: {}, smsSender: async () => {}, archiver: async () => ({ failedCount, lastArchivedAtMs, archiveTimeoutS: 300, checkpointTimeoutS: 300 }), fetchImpl: makeFetch({ metricsText: promText() }) });
+  const first = await runCheck(mk(1_000_000, 0, 1_000_000 - 60_000));        // 首跑：prev 未定义（last_archived_time 有值）⇒ insuff
+  assert.ok(first.findings.some((f) => f.check === 'pg-archiver-stalled' && f.insufficient), '首跑基线 insuff');
+  const nullAgain = await runCheck(mk(1_300_000, 0, null));                    // 基线已在，但 last_archived_time 为空
+  assert.ok(nullAgain.findings.some((f) => f.check === 'pg-archiver-stalled' && f.insufficient), '为空仍是 insuff');
+  assert.ok(!nullAgain.findings.some((f) => f.check === 'pg-archiver-stalled' && !f.insufficient), '为空不记告警');
+  const ok = await runCheck(mk(1_600_000, 0, 1_600_000 - 60_000));
+  assert.ok(!ok.findings.some((f) => f.check === 'pg-archiver-stalled'));
+  const stalled = await runCheck(mk(1_900_000, 0, 1_900_000 - 700_000));      // 700s > 2×300，failed_count 仍 0
+  assert.ok(stalled.findings.some((f) => f.check === 'pg-archiver-stalled' && f.level === 'P1' && !f.insufficient));
+  assert.ok(!stalled.findings.some((f) => f.check === 'pg-archiver-failed' && !f.insufficient), '基线 0 不是首跑——不得与失败增量同报');
+  fs.rmSync(stateDir, { recursive: true, force: true });
+});
+
+test('两项采集各自独立：归档采集抛错、备份未过期 ⇒ 只有 observability 没有 backup-age；备份采集抛错、归档健康 ⇒ 只有 observability，归档不告', async () => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'collab-health-'));
+  const now = 1_000_000;
+  const base = { now, stateDir, env: {}, smsSender: async () => {}, fetchImpl: makeFetch({ metricsText: promText() }) };
+  const a = await runCheck({ ...base,
+    archiver: async () => { throw new Error('psql: command not found'); },
+    backups: async () => ({ dailyMaxMtimeMs: now - 3_600_000, baseMaxMtimeMs: now - 3_600_000 }) });
+  assert.ok(a.findings.some((f) => f.check === 'backup-observability-unavailable' && f.level === 'P1'));
+  assert.ok(!a.findings.some((f) => f.check === 'backup-age' || f.check === 'base-backup-age'), '备份时间未过期不得告 age');
+  assert.ok(!a.findings.some((f) => f.check === 'pg-archiver-failed' || f.check === 'pg-archiver-stalled'), '归档无数据不合成告警');
+  const b = await runCheck({ ...base,
+    backups: async () => { throw new Error('EACCES'); },
+    archiver: async () => ({ failedCount: 0, lastArchivedAtMs: now - 60_000, archiveTimeoutS: 300, checkpointTimeoutS: 300 }) });
+  assert.ok(b.findings.some((f) => f.check === 'backup-observability-unavailable'));
+  assert.ok(!b.findings.some((f) => f.check.startsWith('pg-archiver') && !f.insufficient), '归档按自己的数据判定——健康即不告');
+  fs.rmSync(stateDir, { recursive: true, force: true });
+});
+
+test('backup-age/base-backup-age：超 26h 或无文件记 P1；未过期不告', async () => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'collab-health-'));
+  const mk = (now, dailyMaxMtimeMs, baseMaxMtimeMs) => ({ now, stateDir, env: {}, smsSender: async () => {}, backups: async () => ({ dailyMaxMtimeMs, baseMaxMtimeMs }), fetchImpl: makeFetch({ metricsText: promText() }) });
+  await runCheck(mk(1_000_000, 1_000_000 - 3_600_000, 1_000_000 - 3_600_000));
+  const old = await runCheck(mk(1_300_000, 1_000_000 - 27 * 3_600_000, 1_000_000 - 27 * 3_600_000));
+  assert.ok(old.findings.some((f) => f.check === 'backup-age' && f.level === 'P1'));
+  assert.ok(old.findings.some((f) => f.check === 'base-backup-age' && f.level === 'P1'));
+  const none = await runCheck(mk(1_600_000, null, null));
+  assert.ok(none.findings.some((f) => f.check === 'backup-age'));
+  assert.ok(none.findings.some((f) => f.check === 'base-backup-age'));
+  fs.rmSync(stateDir, { recursive: true, force: true });
 });

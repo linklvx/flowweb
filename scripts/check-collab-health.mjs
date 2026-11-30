@@ -14,6 +14,7 @@
 //   · 心跳自证：每次运行先写 .data/collab-health-heartbeat.txt——外层停更>15min=P0 判据（runbook §6）。
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { THRESHOLDS, resolveSpoolCapacityBytes, resolveMaxResidentBytes, NOT_SERVING_P0_MS, SMS_THROTTLE_MS, WORKER_METRIC_CHECKS, WORKER_PRESENCE_CHECK, AUDIT_WORKER_CHECKS, OPS_GATE_CHECKS, CANARY_CHECKS } from './collab-health-thresholds.mjs';
@@ -404,6 +405,43 @@ export function evaluate(sample, last, now, env) {
     }
   }
 
+  // —— Y7：备份/归档观测面（纯输入——sample.archive / sample.backups / sample.opsError） ——
+  // 两个维度各自判定：opsError 只证明「有采集失败」，不阻止另一维用已有数据判定。
+  if (sample.opsError) {
+    findings.push({ check: 'backup-observability-unavailable', level: 'P1', detail: `psql/备份目录不可用：${sample.opsError}（runbook §6 处置）` });
+  }
+  const ar = sample.archive;
+  if (ar) {
+    const key = 'pg_stat_archiver.failed_count';
+    const prev = last?.counters?.[key];
+    nextLast.counters[key] = ar.failedCount;
+    if (prev === undefined) {   // 首跑基线——prev=0 也是「有基线」，不能用 !prev
+      findings.push(insuff('pg-archiver-failed', `首跑基线（failed_count=${ar.failedCount}）`));
+    } else if (ar.failedCount < prev) {
+      // 计数回落只重基线（nextLast 已更新）
+    } else if (ar.failedCount - prev > 0) {
+      findings.push({ check: 'pg-archiver-failed', level: 'P1', detail: `failed_count 增量 ${ar.failedCount - prev}（archive_command 失败——WAL 无法回收）` });
+    }
+
+    const stallMs = 2 * Math.max(ar.archiveTimeoutS, ar.checkpointTimeoutS) * 1000;   // 秒→毫秒，源=pg_settings.setting
+    if (ar.lastArchivedAtMs === null) {
+      findings.push(insuff('pg-archiver-stalled', '尚无 last_archived_time'));
+    } else if (prev === undefined) {
+      findings.push(insuff('pg-archiver-stalled', '首跑基线'));
+    } else if (ar.failedCount === prev && now - ar.lastArchivedAtMs > stallMs) {
+      findings.push({ check: 'pg-archiver-stalled', level: 'P1', detail: `last_archived ${Math.floor((now - ar.lastArchivedAtMs) / 1000)}s 前 > 2×max(${ar.archiveTimeoutS},${ar.checkpointTimeoutS})s 且 failed_count 无增量` });
+    }
+  }
+  const bk = sample.backups;
+  if (bk) {   // 备份目录采集独立于 psql——psql 挂了这里照常判
+    const age = (ms) => (ms === null ? null : now - ms);
+    const d = age(bk.dailyMaxMtimeMs); const b = age(bk.baseMaxMtimeMs);
+    if (d === null) findings.push({ check: 'backup-age', level: 'P1', detail: '无 daily-*.dump（pg-dump-daily.sh 未跑成）' });
+    else if (d > 26 * 3_600_000) findings.push({ check: 'backup-age', level: 'P1', detail: `最新 daily-*.dump 已 ${Math.floor(d / 3_600_000)}h（>26h）` });
+    if (b === null) findings.push({ check: 'base-backup-age', level: 'P1', detail: '无 base-*（pg-basebackup-daily.sh 未跑成）' });
+    else if (b > 26 * 3_600_000) findings.push({ check: 'base-backup-age', level: 'P1', detail: `最新 base-* 已 ${Math.floor(b / 3_600_000)}h（>26h）` });
+  }
+
   // —— C2-2b 红⑧：canary skip_lag 组合档（即时）——spec §3 C2「skip_lag 分层兜底」第一层：当轮
   //    skip-lag 增量>0 ∧ yjs_oldest_unflushed_age_seconds>30s（flush 链卡死已可观测——正常链
   //    ≈8s——不待持续档 3 轮窗）。键与 THRESHOLDS 持续档通用循环同源（counterKey 同键——轮基线
@@ -488,7 +526,34 @@ export async function runCheck(opts) {
     } catch { /* 折 P0 worker-metrics-unreachable */ }
   }
 
-  const { findings, nextLast } = evaluate({ metricsOk, metrics, readyOk, ready, workerOk, workerMetrics, workerSkipped }, last, now, env);
+  const archiverQuery = opts.archiver ?? (() => {
+    // 阈值读 pg_settings.setting（纯秒整数）；SHOW 返回 '5min' 形态不能直接参与算术。
+    const out = execFileSync('/usr/bin/psql', ['-tA', '-F', '|', '-c',
+      "SELECT (SELECT setting FROM pg_settings WHERE name='archive_timeout'), (SELECT setting FROM pg_settings WHERE name='checkpoint_timeout'), failed_count, COALESCE(extract(epoch from last_archived_time)*1000, '') FROM pg_stat_archiver"],
+      { encoding: 'utf8', env: { ...process.env, PGHOST: process.env.PGHOST ?? '127.0.0.1', PGPORT: process.env.PGPORT ?? '5432', PGDATABASE: process.env.PGDATABASE ?? 'flowweb', PGUSER: process.env.PGUSER ?? 'flowweb_backup' }, timeout: 10_000 }).trim();
+    const [aT, cT, failed, lastMs] = out.split('|');
+    return { failedCount: Number(failed), lastArchivedAtMs: lastMs ? Number(lastMs) : null, archiveTimeoutS: Number(aT), checkpointTimeoutS: Number(cT) };
+  });
+  const backupsQuery = opts.backups ?? (() => {
+    const dir = env.COLLAB_HEALTH_BACKUP_DIR ?? '/home/ubuntu/backups';
+    const maxMtime = (prefix, suffix) => {
+      let best = null;
+      for (const f of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (!f.name.startsWith(prefix) || !f.name.endsWith(suffix)) continue;
+        const t = fs.statSync(path.join(dir, f.name)).mtimeMs;   // base-* 是目录——用 stat 不筛类型
+        if (best === null || t > best) best = t;
+      }
+      return best;
+    };
+    return { dailyMaxMtimeMs: maxMtime('daily-', '.dump'), baseMaxMtimeMs: maxMtime('base-', '') };
+  });
+  let archive = null; let backups = null; let opsError = null;
+  // 两项采集各自 try/catch——psql 失败不拖累备份年龄判定（反之亦然），合并成一个 else 会把
+  // 「psql 挂了但 daily/base 都在」这种健康路径判死。
+  try { archive = await archiverQuery(); } catch (e) { opsError = `archiver: ${e?.message ?? e}`; }
+  try { backups = await backupsQuery(); } catch (e) { opsError = `${opsError ? opsError + '; ' : ''}backups: ${e?.message ?? e}`; }
+
+  const { findings, nextLast } = evaluate({ metricsOk, metrics, readyOk, ready, workerOk, workerMetrics, workerSkipped, archive, backups, opsError }, last, now, env);
   fs.writeFileSync(lastPath, JSON.stringify(nextLast));
 
   // SMS：P0 恰 check 一条、per-check 节流（节流窗内复发不重发；新 P0 各发各的）
