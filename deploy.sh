@@ -84,6 +84,7 @@ preflight() {
     touch ".preflight-${SHA}.ok"   # 收据（gitignored）
   fi
   [[ "$SKIP_PREFLIGHT" == "1" ]] || node scripts/check-production-charter.mjs   # T29 生产前置 charter 门（秒级静态——production 档任一项未过即中止；spec 偏离 35）
+  [[ "$SKIP_PREFLIGHT" == "1" ]] || node scripts/check-gate-evidence.mjs   # Y7：T34 release 门按 trafficTier 分档（production 阻塞；其他档 red-honest 放行）
   [[ "$SKIP_PREFLIGHT" == "1" ]] || node scripts/gate-collab.mjs
 }
 

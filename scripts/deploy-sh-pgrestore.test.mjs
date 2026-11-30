@@ -41,3 +41,12 @@ test('T30 收口①：--rebuild-db=指引退出——打印 §16 人工序+reset
 test('③ deploy.sh 语法可解析（bash -n）', () => {
   execFileSync('bash', ['-n', path.join(ROOT, 'deploy.sh')]);   // 解析失败即抛=测试红
 });
+
+test('gate-evidence 挂在 charter 门之后、gate-collab 之前，受 --skip-preflight 约束', () => {
+  const charter = SH.indexOf('check-production-charter.mjs');
+  const evid = SH.indexOf('check-gate-evidence.mjs');
+  const collab = SH.indexOf('gate-collab.mjs');
+  assert.ok(charter >= 0 && evid > charter && collab > evid, `顺序 charter<evidence<gate-collab（实得 ${charter}/${evid}/${collab}）`);
+  const line = SH.slice(SH.lastIndexOf('\n', evid) + 1, SH.indexOf('\n', evid));
+  assert.match(line, /SKIP_PREFLIGHT.*==.*1.*\|\|.*check-gate-evidence/);
+});
