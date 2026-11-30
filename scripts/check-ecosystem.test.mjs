@@ -1,6 +1,6 @@
 // scripts/check-ecosystem.test.mjs —— 判据载体自测（node --test scripts/ 消费——import 零副作用）
 // Y0c T30（Z10/Z67④/Z84/Z118/Z126③/Z142③）：checkEcosystem(apps, deploySrc) 双 app 按 role 遍历——
-// api+worker 完整性/双向 role 显式断言/kill_timeout 按 role 下限/worker nice=10/RSS 口径 per-role
+// api+worker 完整性/双向 role 显式断言/kill_timeout 按 role 下限/两app无nice/RSS 口径 per-role
 // 余量/heap 闸 per-role 合并算术式（全 fail-closed）。heap 数值面读真实 heap-pressure.ts（提取锚
 // 纪律——正样本绿即证明 per-role 解析对当前文件形态可达）。
 // Y0c T31（RB1/RB2/RB3/RB8）：deploy.sh 断言族扩展——三步序（--only 双 app+wait_api_ready）/
@@ -14,7 +14,7 @@ const okApiApp = { name: 'flowweb-api', exec_mode: 'fork', instances: 1, kill_ti
   // T36（Z14①）：API_BIND_ADDR 入 api 面夹具（与 COLLAB_BIND_ADDR 同族分叉键——ENV_ALLOWLIST+127.0.0.1 断言同批）
   env: { COLLAB_ROLE: 'api', COLLAB_SPOOL_DIR: '/abs', COLLAB_BIND_ADDR: '127.0.0.1', API_BIND_ADDR: '127.0.0.1' } };
 const okWorkerApp = { name: 'flowweb-worker', exec_mode: 'fork', instances: 1, kill_timeout: 120000, kill_signal: 'SIGTERM',
-  nice: 10, node_args: '--max-old-space-size=512', max_memory_restart: '1G', cwd: '/home/ubuntu/flowweb', script: 'apps/api/dist/main-worker.js',
+  node_args: '--max-old-space-size=512', max_memory_restart: '1G', cwd: '/home/ubuntu/flowweb', script: 'apps/api/dist/main-worker.js',
   env: { COLLAB_ROLE: 'worker' } };
 const okApps = [okApiApp, okWorkerApp];
 // 夹具多行形态（对齐真实 deploy.sh）+provision_tarball/rollback_api/wait_api_ready 定义（提取锚正样本）
@@ -106,10 +106,11 @@ test('kill_timeout 按 role 下限（Z10）：api≥45000/worker≥120000', () =
   assert.ok(checkEcosystem([okApiApp, { ...okWorkerApp, kill_timeout: 45000 }], okDeploy).some((e) => e.includes('flowweb-worker kill_timeout')), 'worker 用 api 下限值必红');
   assert.ok(checkEcosystem([okApiApp, { ...okWorkerApp, kill_timeout: 119999 }], okDeploy).some((e) => e.includes('flowweb-worker kill_timeout')), 'worker 低于 120000');
 });
-test('worker nice=10 断言（Z10——CPU 优先级=拆分真实收益）：缺失/异值红', () => {
-  const { nice: _drop, ...workerNoNice } = okWorkerApp;
-  assert.ok(checkEcosystem([okApiApp, workerNoNice], okDeploy).some((e) => e.includes('nice')), 'nice 缺失');
-  assert.ok(checkEcosystem([okApiApp, { ...okWorkerApp, nice: 0 }], okDeploy).some((e) => e.includes('nice')), 'nice 异值');
+test('两 app 均无 nice（pm2 7.0.3 不应用该字段——字段回潮即红）', () => {
+  const ok = checkEcosystem([okApiApp, okWorkerApp], okDeploy);
+  assert.deepEqual(ok, [], `两 app 无 nice 应零错（实得 ${JSON.stringify(ok)}）`);
+  assert.ok(checkEcosystem([okApiApp, { ...okWorkerApp, nice: 10 }], okDeploy).some((e) => e.includes('nice')), 'worker 回潮必红');
+  assert.ok(checkEcosystem([{ ...okApiApp, nice: 0 }, okWorkerApp], okDeploy).some((e) => e.includes('nice')), 'api 出现 nice 亦红');
 });
 test('RSS 口径 per-role 余量（Z84①：api 176M/worker 160M——512M 堆下 650M 线双侧红）', () => {
   assert.ok(checkEcosystem([{ ...okApiApp, max_memory_restart: '650M' }, okWorkerApp], okDeploy).some((e) => e.includes('RSS 口径[api]')), 'api 512+176>650');

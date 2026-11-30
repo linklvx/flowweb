@@ -43,7 +43,6 @@ module.exports = {
     cwd: '/home/ubuntu/flowweb',
     instances: 1,                     // E35 同款单实例（stalled 重投语义依赖单消费者组，Y7 前禁多实例）
     exec_mode: 'fork',
-    nice: 10,                         // Z10：CPU 优先级=拆分真实收益（ffmpeg/sharp 重活让位 WS 事件循环）
     kill_timeout: 120000,             // Z10/§5.2：ffmpeg 转码/4K 合成排空上界（check-ecosystem 按 role 断 ≥120000）
     kill_signal: 'SIGTERM',
     max_memory_restart: '1G',         // 〔T32 实测结论（runbook §9.2/§0.6 偏离 50）：p95(worker 树)=197.4MB 判据达标，但 480M 下调与 check-ecosystem 算术冲突无解（基线×4=555.2MB < RELEASE < TRIP ≤ 480M−200MiB=293.6MB）⇒ 维持 1G；4K ffmpeg 子进程峰值附注 1411MB>1G=第一层 mmr 兜底语义（§9.2 风险登记）〕

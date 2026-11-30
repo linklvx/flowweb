@@ -1,7 +1,7 @@
 // scripts/check-ecosystem.mjs —— Y0a-4：ecosystem 结构锚（冻结契约 9）+deploy.sh 调用图/上传面/零服务器构建探测
 // Y0c T30（Z10/Z67④/Z84/Z118/Z126③/Z142③）：单 app（apps[0]）改**双 app 按 role 遍历**——
 // api+worker 完整性/双向 role 显式断言/kill_timeout 按 role 下限（api≥45000/worker≥120000）/
-// worker nice=10/RSS 口径余量按 role 分离（Z84①）/heap 闸 per-role 解析+Z118+Z126③ 合并算术式
+// 两app无nice/RSS 口径余量按 role 分离（Z84①）/heap 闸 per-role 解析+Z118+Z126③ 合并算术式
 // （双处取值：resident_cap=collab-residency.service.ts、maxDocBytes=shared collab-quota.ts、
 // outbound_budget=collab-limits.ts OUTBOUND_BUDGET_BYTES（CI 修复批 T10——B13 出站项补入 Z126③ 算式）、
 // 基线=本脚本 RSS_BASELINE_BYTES、TRIP=heap-pressure.ts per-role、mmr=ecosystem per-role）。
@@ -132,7 +132,7 @@ export function checkEcosystem(apps, deploySrc) {
     const ktMin = role === 'worker' ? 120000 : 45000;
     Number.isInteger(app.kill_timeout) && app.kill_timeout >= ktMin || fail(`${app.name} kill_timeout=${app.kill_timeout}（Z10 按 role 下限：api≥45000/worker≥120000——ffmpeg/4K 排空上界）`);
     app.kill_signal === 'SIGTERM' || fail(`${app.name} kill_signal=${app.kill_signal}`);
-    if (role === 'worker') app.nice === 10 || fail(`flowweb-worker nice=${app.nice}（Z10 必须 10——CPU 优先级=拆分真实收益）`);
+    app.nice === undefined || fail(`${app.name} 出现 nice=${app.nice}（pm2 7.0.3 不应用该字段——改为 systemd CPUWeight 前不得回潮）`);
     const heap = Number(/--max-old-space-size=(\d+)/.exec(app.node_args ?? '')?.[1]);
     const rss = toBytes(app.max_memory_restart);
     // fail-closed：不可解析即红，禁静默跳过断言（'1g'/'1GB'/'1.5G' 等 pm2 接受但令门禁失效的形态）
@@ -237,5 +237,5 @@ if (isMain) {
   const deploySrc = readFileSync(resolve(ROOT, 'deploy.sh'), 'utf8');
   const errs = checkEcosystem(apps, deploySrc);
   if (errs.length) { console.error(`check-ecosystem FAIL:\n  ${errs.join('\n  ')}`); process.exit(1); }
-  console.log('check-ecosystem OK: 双app按role遍历（api+worker恰2）/Z67④双向role显式/fork/1实例/kill_timeout按role（api≥45000/worker≥120000）/worker nice=10/SIGTERM/RSS口径per-role余量fail-closed/heap闸per-role+Z118+Z126③合并算术式（含outbound_budget项——B13/B18）/env白名单（含COLLAB_ROLE）/SPOOL_DIR绝对+ BIND_ADDR（api面）/契约9无内联/cutover_api单源（含GIT_COMMIT_HASH行为锚）/上传面三件/T31三步序（cutover+rollback --only双app+wait_api_ready）/spool fail-closed（case守卫+按app名pid+cwd一致）/RB2端口归属（ss -tlnp+worker pid比较面）/3001断言维持');
+  console.log('check-ecosystem OK: 双app按role遍历（api+worker恰2）/Z67④双向role显式/fork/1实例/kill_timeout按role（api≥45000/worker≥120000）/两app无nice/SIGTERM/RSS口径per-role余量fail-closed/heap闸per-role+Z118+Z126③合并算术式（含outbound_budget项——B13/B18）/env白名单（含COLLAB_ROLE）/SPOOL_DIR绝对+ BIND_ADDR（api面）/契约9无内联/cutover_api单源（含GIT_COMMIT_HASH行为锚）/上传面三件/T31三步序（cutover+rollback --only双app+wait_api_ready）/spool fail-closed（case守卫+按app名pid+cwd一致）/RB2端口归属（ss -tlnp+worker pid比较面）/3001断言维持');
 }
