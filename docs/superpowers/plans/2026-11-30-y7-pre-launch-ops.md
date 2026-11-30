@@ -1,4 +1,4 @@
-# Y7 上线前运维批 Implementation Plan（v4）
+# Y7 上线前运维批 Implementation Plan（v5）
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
@@ -8,9 +8,9 @@
 
 **Tech Stack:** Bash 5 / Node 22（`node:test`、`node:url`、`ioredis` 经 `createRequire` 锚 `apps/api`）/ PostgreSQL 16.15 / pg_basebackup / redis-cli 语义由脚本自实现 / systemd。
 
-**Spec:** `docs/superpowers/specs/2026-11-30-y7-pre-launch-ops-design.md`（**v10**，spec 为唯一有效规则源；本 plan 与 spec 冲突以 spec 为准——冲突以这次改过的 §3.4、§3.7 第 8/9 步、§14 第 11 步为准，plan 对应任务抄这几节）。
+**Spec:** `docs/superpowers/specs/2026-11-30-y7-pre-launch-ops-design.md`（**v11**）。**任务正文与 spec 正文同一句，不用头注裁决冲突**——每个任务抄写对应节时逐句核对，发现不一致改本任务正文，不靠引用节号选边。
 
-**基线:** master 上 spec v9 的文档提交；生产码与 `daacbb9e` 相同。file:line 为 `daacbb9e` 实测。
+**基线:** master 上 spec v11 的文档提交；生产码与 `daacbb9e` 相同。file:line 为 `daacbb9e` 实测。
 
 **执行顺序:** T1 → T11 → T13（服务器窗口）→ T12。T12 的测试依赖窗口证据，**窗口完成前不得写进 `deploy-sh-pgrestore.test.mjs`**（否则 verify 必红，挡住 T13）。T12 的测试、四项 `passed` 与两份证据文件同一次提交。
 
@@ -29,9 +29,9 @@
 
 ## Review Focus
 
-1. **`--bits-only` 的返回位置与产物源**——必须在 `case api` 里、`preflight` 之前返回；一旦落进 `deploy_api`，`:254`/`:263` 会先改线上 `src` 与 `prisma/migrations`，状态是「新源码 + 旧 dist」。**`deploy.sh:16` 会 `cd` 到脚本自己的目录**：检出旧修订再跑 `./deploy.sh` 跑的是旧脚本（没有 `--bits-only`），绝对路径跑新脚本又会 `cd` 回新仓——**旧产物永远放 git worktree，产物/清单/lockfile sha/build-info 全部读 `--bits-src`（`git -C "$BITS_SRC"`）**；上传前先做迁移集合全等，不凭叶子放行。
+1. **`--bits-only` 的返回位置与产物源**——必须在 `case api` 里、`preflight` 之前返回；一旦落进 `deploy_api`，`:254`/`:263` 会先改线上 `src` 与 `prisma/migrations`，状态是「新源码 + 旧 dist」。**`deploy.sh:16` 会 `cd` 到脚本自己的目录**：检出旧修订再跑 `./deploy.sh` 跑的是旧脚本（没有 `--bits-only`），绝对路径跑新脚本又会 `cd` 回新仓——**旧产物永远放 git worktree，产物/清单/lockfile sha/build-info 全部读 `--bits-src`（`git -C "$BITS_SRC"`）**。**集合比对打在服务器上的恢复库**：本地叶子比对在任何 `ssh` 之前（假叶子用例保持不触网），集合 SELECT 在 `ssh "$SERVER"` 的远端命令串里——`deploy.sh` 在操作者机器上跑，本机是 Windows、没有 `sudo -u postgres`，本机裸调读错库。
 2. **`deploy_api_bits_only` 的换目录方向**——正向三步是 `rm -rf X.prev` → `[ ! -d X ] || mv X X.prev` → `mv X.next X`（与 `deploy_web` 同形，三步用分号配 `set -e`，不收成没有大括号的 `&&` 链）。`rm -rf X.next && mv X X.next && mv X.prev X` 是**回滚**形态，写进发布函数会删掉刚上传的产物；文本锚断言体内不出现 `mv X.prev X` 这一回滚动作（`rm -rf X.next` 本身在上传段是合法的——清空暂存目录）。远程脚本中途非 0 则 unit 保持停止。
-3. **`deploy_api_bits_only` 的函数体清洁度与条件 install**——体内不许出现 `migrate deploy`、`pm2 startOrReload`、`cutover_api`、`deploy_web` 的调用、`ecosystem.config.cjs` 的上传、`scripts/` 的 `tar`；**不借 `deploy_api` 的上传段**（`:254` 先把 `src` 换上线、`:263` 原地清空 `prisma/migrations`）；上传前必须过磁盘水位（`USED` 非整数或 `>85` 即退）并先做迁移集合全等（不等即退、不连服务器）；四目录换完后五个清单文件先 `cp` 成 `.prev` 再覆盖，再**原样抄 `deploy.sh:267-276` 的 `.installed-lock-sha` 条件 install**（体内必须有 `pnpm install --frozen-lockfile`——运行时依赖在服务器 `node_modules`，不接 install 时坏迁移回退后旧 dist 配新依赖）。`--bits-only` 只配 `api`：配 `--rollback`/`web`/`full`/`ffprobe` 退出 1，校验放在旗标解析之后、`case` 之前，`case` 只改 `api)` 一支；`--bits-src` 不配 `--bits-only` 也退出 1。web 用同一套正向三步从 `$BITS_SRC/apps/web/dist` 换目录上传（`deploy_web()` 从脚本所在仓构建，不调它——集合不一致时会变成旧 API 配新 web）。
+3. **`deploy_api_bits_only` 的函数体清洁度与条件 install**——体内不许出现 `migrate deploy`、`pm2 startOrReload`、`cutover_api`、`deploy_web` 的调用、`ecosystem.config.cjs` 的上传、`scripts/` 的 `tar`；**不借 `deploy_api` 的上传段**（`:254` 先把 `src` 换上线、`:263` 原地清空 `prisma/migrations`）；上传前必须过磁盘水位（`USED` 非整数或 `>85` 即退）并**先 `ssh` 只读比对服务器上的恢复库**（不等即退、不做任何写——本地叶子比对在任何 `ssh` 之前）；四目录换完后五个清单文件先 `cp` 成 `.prev` 再覆盖，再**原样抄 `deploy.sh:267-276` 的 `.installed-lock-sha` 条件 install**（体内必须有 `pnpm install --frozen-lockfile`——运行时依赖在服务器 `node_modules`，不接 install 时坏迁移回退后旧 dist 配新依赖），**install 后函数内再做一次 `ssh` 只读 SELECT 复查**（仍不等退出 1，不再只靠工序里人记得比）。`--bits-only` 只配 `api`：配 `--rollback`/`web`/`full`/`ffprobe` 退出 1，校验放在旗标解析之后、`case` 之前，`case` 只改 `api)` 一支；`--bits-src` 不配 `--bits-only` 也退出 1。**web 在 `$BITS_SRC/apps/web` 构建、不调 `deploy_web()`**（它从脚本所在仓构建——集合不一致时会变成旧 API 配新 web；新鲜 worktree 没有现成的 web dist），解包与换上**两次 `set -e` 的 `ssh`**（`&&` 链后接分号三步会在 tar 失败后照样换上不完整的 `dist.next`）。
 4. **`clear-bull-prefix.mjs` 的终止条件、源码与 `REDIS_URL` 来源**——「一整轮 SCAN 结果为空」才算清完，且末次复查要把游标走回 `'0'` 的一整轮；测试的滑动窗口末页是空页，`calls` 为 `['0','7','0','0']` 且 `page` 为 **4**。脚本注释不得出现 flush 两词（整文件匹配会把自己的绿测打红）。**脚本自己找 `REDIS_URL`**：环境已有就用它；没有则自读 `apps/api/.env` 的 `REDIS_URL=` 行（不打印口令）；两处都没有退出 2——事故第 9 步是 `systemctl stop` 之后手工执行，systemd 环境不在，只读环境会让命令因缺变量退出。
 5. **巡检四条 finding 的健康路径**——`check-collab-health.test.mjs` 三处 `deepEqual(findings, [])` 必须继续为真；夹具要供「增量 0 + 未过期 `last_archived_time` + 未过期 mtime」，不许把键过滤掉再比；停摆判定代码块与 spec §4.2.1 同一段（`last_archived_time` 为空先记 insuff；`prev === undefined` 才是首跑）；psql 失败与备份目录采集各自独立，并有夹具钉死。
 6. **`decideGateEvidence` 的非法档与 `main()` 形态**——非法 tier fail-closed；`main()` 只 `return` 退出码，CLI 用 `process.exitCode = main()`；干跑期望按当前 `trafficTier`（dev-test）写，不写死今天六份 manifest 红；beta 有违规 = `red-honest`、`blocking=false`、`main()` 返回 0。
@@ -41,6 +41,9 @@
 10. **演练四段（spec §14 第 11 步）**——锁探针从 `stop` 开始（对已 active 的 unit 再 start 是空操作，锁不会被重新读）；spool 里没有比 `epochStartedAt` 新的当前代段就记「第二闸本次无对象」；清队列单独一段、只在 unit `inactive` 时打服务器 Redis，不写进 55432 那一段。**段 C 用另起的可写实例**（复制 `base-*`、删 `postmaster.pid`、保留 `backup_label`、不放 `recovery.signal`——`pause` 态只读，DO 块会报 `25006`）；pause 演练（T13 Step 5）不 promote。
 11. **基础备份的磁盘探测顺序**——**先 `rm -rf` 那些 `.base-*.partial`，再探测**（失败的 plain 目录自己就能把盘顶过 85%，先探测再删除会让下一次运行永远删不掉它）；`used` 不是整数或 >85 就 `die`，不当成 0 继续；不删 WAL、不删已完成 `base-*`。
 12. **提交顺序**——T1–T11 → T13 → T12；T12 的测试在窗口前不写入测试文件。charter 证据里不写「RTO ≤ 30 分钟已实测」（窗口不做生产数据目录对换，测不到这个数）。
+13. **`check-no-testutils-in-dist.mjs` 的参数解析**——**只认不以 `--` 开头的位置参数**：verify 链的调用是 `node scripts/check-no-testutils-in-dist.mjs --require-dist`，把 `argv[2]` 当路径会把 `--require-dist` 解析成不存在的目录、按「dist 未构建」退出 1，`pnpm verify` 必红。有位置参数时只扫那个目录、不扫 `dist-drill`；无位置参数时三条行为保持现状。
+14. **`resolveRedisUrl` 的 `??` 优先级**——**先决定函数再调用**（`const read = readEnvFile ?? readRedisUrlFromApiEnv; const raw = read();`）：`readEnvFile ?? (() => {...})()` 在传入注入函数时会把**函数本身**当成 `raw`，测试夹具必红。CLI 不注入时才碰默认实现。
+15. **V6 的 production 红只由夹具证明**——`main({ charter: { trafficTier: 'production' }, violations: ['v'] })` 返回 1；CLI 干跑读 `production-charter.json` 当前 `dev-test` 档、退出码 0。**不改档做干跑**。
 
 ---
 
@@ -54,7 +57,7 @@ scripts/lib/gate-decision.mjs                ← T2 新增 decideGateEvidence（
 scripts/check-gate-evidence.mjs              ← T2 main() 接档 + 可注入依赖 + process.exitCode
 scripts/check-gate-evidence.test.mjs         ← T2 纯函数四态 + main() 三档退出码 + 缺省读 charter
 deploy.sh                                    ← T3 gate-evidence 一行；T4 --bits-only（--bits-src+条件 install+清单五文件+不 tar scripts/）；T7 :145 备份改环境变量
-scripts/check-no-testutils-in-dist.mjs       ← T4 可选 dist 路径参数（--bits-only 传 $BITS_SRC/apps/api/dist；缺省行为不变）
+scripts/check-no-testutils-in-dist.mjs       ← T4 只认不以 -- 开头的位置参数（--bits-only 传 $BITS_SRC/apps/api/dist；--require-dist 不被当成路径）
 scripts/deploy-sh-bits-only.test.mjs         ← T4 文本锚 + 真实调用（新增）
 scripts/clear-bull-prefix.mjs                ← T5 新增（URL 解析 + 循环 SCAN/DEL + 末轮复查；源码含注释不出现 flush 两词）
 scripts/clear-bull-prefix.test.mjs           ← T5 循环到 0 + URL 解析（新增）
@@ -234,7 +237,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] || '').href) process.exitC
 - [ ] **Step 5: 跑绿 + 干跑**
 
 Run: `node --test scripts/check-gate-evidence.test.mjs && node scripts/check-gate-evidence.mjs; echo "exit=$?"`
-Expected: 测试全绿；CLI 以当前档位 `dev-test` 跑，**退出码 0**——有违规时打印 `red-honest`（今天六份 manifest 的实际状态），无违规时打印 `PASS（dev-test）`。**两种输出都算通过**，因为期望按当前 `trafficTier` 推导，不是按 manifest 现状写死。
+Expected: 测试全绿；**production 档的红只由夹具证明**（`main({ charter: { trafficTier: 'production' }, violations: ['v'] })` 返回 1——Step 1 已覆盖）；CLI 干跑读 `production-charter.json` 当前档位 `dev-test`，**退出码 0**——有违规时打印 `red-honest`（今天六份 manifest 的实际状态），无违规时打印 `PASS（dev-test）`。**两种输出都算通过**，因为期望按当前 `trafficTier` 推导，不是按 manifest 现状写死。**不要把 `production-charter.json` 里的 `trafficTier` 改成 `production` 来做这次干跑**。
 
 - [ ] **Step 6: 提交**
 
@@ -300,7 +303,7 @@ git commit -m "feat(deploy): preflight 挂 check-gate-evidence（charter 后、g
 **Files:**
 - Create: `scripts/deploy-sh-bits-only.test.mjs`
 - Modify: `deploy.sh`（旗标解析、`deploy_api_bits_only()`、`case api` 分派）
-- Modify: `scripts/check-no-testutils-in-dist.mjs`（可选 dist 路径参数，缺省行为不变）
+- Modify: `scripts/check-no-testutils-in-dist.mjs`（只认不以 `--` 开头的位置参数；有位置参数时只扫目标目录、不扫 `dist-drill`）
 - Modify: `scripts/verify-manifest.mjs:83`（登记新测试）
 
 **Interfaces:**
@@ -318,6 +321,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -364,14 +369,32 @@ test('bits-only 产物源=--bits-src：git -C 取 SHA、check-no-testutils 带�
   assert.ok(body.includes('"$BITS_SRC/package.json"'), '清单文件从 $BITS_SRC 取');
 });
 
-test('bits-only 上传前先比迁移集合全等：体内有恢复库 SELECT 与本地目录列表的比对，不等即退', () => {
+test('bits-only 上传前先 ssh 只读比对服务器恢复库：SELECT 在 ssh 远端命令串里、先于任何 tar、比对前 tr -d "\\r"', () => {
   const body = fnBody('deploy_api_bits_only');
   assert.ok(body.includes('finished_at IS NOT NULL'), '体内必须有恢复库已完成迁移的只读 SELECT');
-  assert.ok(body.includes('migration_head'), '本地一侧取 $BITS_SRC 的迁移名列表');
-  const compareAt = body.indexOf('finished_at IS NOT NULL');
+  // 比对必须打在 ssh 远端——deploy.sh 在操作者机器上跑（本机 Windows 无 sudo -u postgres），本机裸调读错库。
+  const selIdx = body.indexOf('finished_at IS NOT NULL');
+  assert.ok(selIdx > 0 && body.lastIndexOf('ssh -i "$KEY" "$SERVER"', selIdx) > 0, '集合 SELECT 必须出现在某条 ssh 远端命令串里');
+  assert.ok(body.includes('tr -d'), '比对前必须 tr -d "\\r"（远端管道 CRLF/空行会让字符串比对假红）');
+  const compareAt = selIdx;
   const tarAt = body.indexOf('tar czf');
-  assert.ok(tarAt > compareAt, '集合全等必须发生在任何 tar 之前（先比再传）');
+  assert.ok(tarAt > compareAt, '集合比对必须发生在任何 tar 之前（先比再传）');
   assert.ok(body.includes('集合不等') || body.includes('全等失败'), '不等时退出消息可见');
+  const secondAt = body.indexOf('finished_at IS NOT NULL', compareAt + 1);
+  assert.ok(secondAt > 0, 'install 之后必须再做同一次 ssh 只读 SELECT 复查（写进函数，不靠人记得比）');
+});
+
+test('bits-only web 在 BITS_SRC 构建、解包与换上两次 set -e ssh——没有 && 链后接分号三步的形态', () => {
+  const body = fnBody('deploy_api_bits_only');
+  assert.ok(body.includes('"$BITS_SRC/apps/web"'), 'web 必须在 $BITS_SRC/apps/web 里构建（新鲜 worktree 没有现成 dist）');
+  assert.ok(body.includes('vite build'), '构建命令在（与 deploy_web 同源的 rm -rf dist && npx vite build）');
+  // tar 失败后 && 链停住、分号后面的换目录照样执行——会把不完整的 dist.next 换上正在服务的 web。
+  assert.ok(!/tar xzf - &&[^\n]*;\s*\[ ! -d dist \]/.test(body), '解包与换上不得在同一条命令里用 && 接分号三步');
+  const webSwap = body.indexOf('apps/web && rm -rf dist.prev; [ ! -d dist ] || mv dist dist.prev; mv dist.next dist');
+  assert.ok(webSwap > 0, '换上是一次独立的 set -e ssh（正向三步）');
+  const webUntar = body.indexOf('"$BITS_SRC/apps/web/dist"');
+  const firstSsh = body.indexOf('set -e; cd $REMOTE_DIR/apps/web && rm -rf dist.next && mkdir -p dist.next && cd dist.next && tar xzf -');
+  assert.ok(firstSsh > webUntar, '解包是单独一次 set -e ssh，且在构建产物之后');
 });
 
 test('bits-only 四目录换完接条件 install：五个清单文件先 cp .prev，体内有 pnpm install --frozen-lockfile', () => {
@@ -453,9 +476,14 @@ test('--migration-head 比对 $BITS_SRC 迁移末项：不匹配即退出且不�
   assert.match(`${r.stdout}${r.stderr}`, /≠ --migration-head|不匹配|什么都不上传/);
 });
 
-test('check-no-testutils-in-dist.mjs 支持可选 dist 路径参数，缺省行为不变', () => {
+test('check-no-testutils-in-dist.mjs 只认不以 -- 开头的位置参数；--require-dist 不被当成路径；带参时扫目标目录', () => {
   const src = readFileSync(path.join(ROOT, 'scripts/check-no-testutils-in-dist.mjs'), 'utf8');
-  assert.match(src, /argv\[2\]|dist 路径参数/, '脚本接受可选 dist 路径参数');
+  assert.ok(src.includes("!a.startsWith('--')"), '参数解析必须过滤 -- 开头的旗标（argv[2] 直读会把 --require-dist 当路径）');
+  // 只带 --require-dist（verify 链的真实调用形态）：既不得把 --require-dist 解析成目录，也不得误报 dist 缺失。
+  const flagOnly = spawnSync('node', [path.join(ROOT, 'scripts/check-no-testutils-in-dist.mjs'), '--require-dist'], { encoding: 'utf8' });
+  assert.notEqual(flagOnly.status, 0, '本仓未构建 dist 时 --require-dist 按现状红——这是既有行为，不是参数解析破坏它');
+  assert.match(`${flagOnly.stdout}${flagOnly.stderr}`, /dist not built|--require-dist/, '退出消息必须是 dist 缺失，不是「目录不存在」');
+  assert.ok(!`${flagOnly.stdout}${flagOnly.stderr}`.includes('--require-dist is not a directory'), '不得把旗标当路径');
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'no-testutils-'));
   try {
     fs.mkdirSync(path.join(tmp, 'test-utils'), { recursive: true });
@@ -539,28 +567,30 @@ deploy_api_bits_only() {
   local BITS_SRC="${BITS_SRC:-$(pwd)}"
   [[ -d "$BITS_SRC/apps/api/prisma/migrations" ]] || { echo "--bits-src $BITS_SRC 不是本仓检出（缺 apps/api/prisma/migrations）——退出"; exit 1; }
   git -C "$BITS_SRC" rev-parse --short HEAD >/dev/null 2>&1 || { echo "--bits-src $BITS_SRC 不是 git 检出——退出"; exit 1; }
+  # 叶子比对在本地、任何 ssh 之前（假叶子用例靠这一条保持不触网）。
   local LOCAL_HEAD
   LOCAL_HEAD=$(ls -1 "$BITS_SRC/apps/api/prisma/migrations" | grep -v '^migration_lock' | sort | tail -1)
   [[ "$LOCAL_HEAD" == "$MIGRATION_HEAD" ]] || { echo "本地迁移末项 $LOCAL_HEAD ≠ --migration-head $MIGRATION_HEAD——什么都不上传"; exit 1; }
-  # 上传前先比集合全等（只读 sudo -u postgres psql；不等即退，不连服务器做任何写操作）：
-  # 工具先比是为了不凭叶子放行；上传后再比一次仍是事故工序第 8 步的工序要求。
-  local RESTORED LOCAL_SET
-  RESTORED=$(sudo -u postgres psql -d flowweb -p 5432 -tAc \
-    "SELECT migration_name FROM _prisma_migrations WHERE finished_at IS NOT NULL ORDER BY migration_name;")
-  LOCAL_SET=$(ls -1 "$BITS_SRC/apps/api/prisma/migrations" | grep -v '^migration_lock' | sort)
-  [[ "$RESTORED" == "$LOCAL_SET" ]] || { echo "迁移集合不等（恢复库 vs $BITS_SRC）——集合全等失败，什么都不上传"; exit 1; }
+  # 先确认 unit inactive（只读）。
   local STATE
   STATE=$(ssh -i "$KEY" "$SERVER" "systemctl show -p ActiveState --value flowweb-pm2")
   [[ "$STATE" == "inactive" ]] || { echo "flowweb-pm2 ActiveState=$STATE（要求 inactive）——不上传"; exit 1; }
+  # 集合比对打在服务器上的恢复库——deploy.sh 在操作者机器上跑（本机 Windows 无 sudo -u postgres），
+  # 本机裸调读错库。远端 CRLF/空行先剥掉再比。
+  local RESTORED LOCAL_SET
+  RESTORED=$(ssh -i "$KEY" "$SERVER" "sudo -u postgres psql -d flowweb -p 5432 -tAc \"SELECT migration_name FROM _prisma_migrations WHERE finished_at IS NOT NULL ORDER BY migration_name;\"" | tr -d '\r' | sed '/^$/d')
+  LOCAL_SET=$(ls -1 "$BITS_SRC/apps/api/prisma/migrations" | grep -v '^migration_lock' | sort)
+  [[ "$RESTORED" == "$LOCAL_SET" ]] || { echo "迁移集合不等（恢复库 vs $BITS_SRC）——什么都不上传"; exit 1; }
   echo "=== bits-only：磁盘水位前置（与 deploy_api 同判据） ==="
   USED=$(ssh -i "$KEY" "$SERVER" "df --output=pcent / | tail -1 | tr -dc '0-9'")
   [[ "$USED" =~ ^[0-9]+$ ]] || { echo "磁盘水位探测失败（USED='${USED}'）——fail-closed，什么都不上传"; exit 1; }
   [[ "$USED" -le 85 ]] || { echo "服务器磁盘 ${USED}%>85%——先清理，什么都不上传"; exit 1; }
-  echo "=== bits-only：本地构建（在 $BITS_SRC 内——零服务器构建） ==="
+  echo "=== bits-only：本地构建（在 $BITS_SRC 内——零服务器构建；web 同批构建，新鲜 worktree 没有现成 dist） ==="
   ( cd "$BITS_SRC" && node -e "require('node:fs').rmSync('apps/api/dist',{recursive:true,force:true});require('node:fs').rmSync('packages/shared/dist',{recursive:true,force:true})" \
     && pnpm --filter @flowweb/shared build && pnpm --filter @flowweb/api build )
   node scripts/check-no-testutils-in-dist.mjs "$BITS_SRC/apps/api/dist"
   printf '{"git":"%s","builtAt":"%s"}\n' "$(git -C "$BITS_SRC" rev-parse --short HEAD)" "$(date -u +%FT%TZ)" > "$BITS_SRC/apps/api/dist/build-info.json"
+  ( cd "$BITS_SRC/apps/web" && rm -rf dist && GIT_COMMIT_HASH="$(git -C "$BITS_SRC" rev-parse --short HEAD)" npx vite build && printf '{"git":"%s","builtAt":"%s"}\n' "$(git -C "$BITS_SRC" rev-parse --short HEAD)" "$(date -u +%FT%TZ)" > dist/version.json )
   echo "=== bits-only：上传 .next（dist/shared dist/prisma/src——全部取自 $BITS_SRC） ==="
   tar czf - -C "$BITS_SRC/apps/api/dist" . | ssh -i "$KEY" "$SERVER" "rm -rf $REMOTE_DIR/apps/api/dist.next && mkdir -p $REMOTE_DIR/apps/api/dist.next && cd $REMOTE_DIR/apps/api/dist.next && tar xzf -"
   tar czf - -C "$BITS_SRC/packages/shared/dist" . | ssh -i "$KEY" "$SERVER" "cd $REMOTE_DIR/packages/shared && rm -rf dist.next && mkdir -p dist.next && cd dist.next && tar xzf -"
@@ -585,8 +615,13 @@ deploy_api_bits_only() {
     ssh -i "$KEY" "$SERVER" "cd $REMOTE_DIR && pnpm install --frozen-lockfile && cd apps/api && npx prisma generate && test -x node_modules/.bin/prisma || { echo 'devDependency prisma 缺失——install 裁掉了部署链 load-bearing 的 CLI（A3 行为断言）'; exit 1; }" \
       && ssh -i "$KEY" "$SERVER" "sha256sum $REMOTE_DIR/pnpm-lock.yaml | cut -d' ' -f1 > $REMOTE_DIR/.installed-lock-sha"
   fi
-  echo "=== bits-only：web 用同一套正向三步从 $BITS_SRC/apps/web/dist 换目录（不调 deploy_web——它从脚本所在仓构建；不重启 API） ==="
-  tar czf - -C "$BITS_SRC/apps/web/dist" . | ssh -i "$KEY" "$SERVER" "cd $REMOTE_DIR/apps/web && rm -rf dist.next && mkdir -p dist.next && cd dist.next && tar xzf - && cd .. && rm -rf dist.prev; [ ! -d dist ] || mv dist dist.prev; mv dist.next dist"
+  echo "=== bits-only：web 解包与换上分两次 set -e ssh（不调 deploy_web——它从脚本所在仓构建；不重启 API） ==="
+  # tar 失败后 && 链停住、分号后面的换目录照样执行——两次 ssh 之间没有这条路径。
+  tar czf - -C "$BITS_SRC/apps/web/dist" . | ssh -i "$KEY" "$SERVER" "set -e; cd $REMOTE_DIR/apps/web && rm -rf dist.next && mkdir -p dist.next && cd dist.next && tar xzf -"
+  ssh -i "$KEY" "$SERVER" "set -e; cd $REMOTE_DIR/apps/web && rm -rf dist.prev; [ ! -d dist ] || mv dist dist.prev; mv dist.next dist"
+  echo "=== bits-only：install 后只读复查集合（仍不等退出 1——unit 保持停止、锁不删） ==="
+  RESTORED2=$(ssh -i "$KEY" "$SERVER" "sudo -u postgres psql -d flowweb -p 5432 -tAc \"SELECT migration_name FROM _prisma_migrations WHERE finished_at IS NOT NULL ORDER BY migration_name;\"" | tr -d '\r' | sed '/^$/d')
+  [[ "$RESTORED2" == "$LOCAL_SET" ]] || { echo "install 后集合比对失败——unit 保持停止，restore.lock 保持不删"; exit 1; }
   echo "=== bits-only 完成（unit 仍为 inactive；不 migrate、不 pm2、不 systemctl、未动 scripts/ 与 ecosystem.config.cjs） ==="
 }
 ```
@@ -606,15 +641,18 @@ esac
 
 用法串同步补 `--bits-only|--migration-head <name>|--bits-src <绝对路径>`。
 
-`scripts/check-no-testutils-in-dist.mjs`：`const dist = path.join(...)` 那行改为接受可选位置参数——
+`scripts/check-no-testutils-in-dist.mjs`：`const dist = path.join(...)` 那行改为**只认不以 `--` 开头的位置参数**——
 
 ```js
-const dist = process.argv[2]
-  ? path.resolve(process.argv[2])
+// Y7：只认不以 -- 开头的位置参数——verify 链的调用是 `--require-dist`（verify-manifest.mjs），
+// 把 argv[2] 直读成路径会把旗标解析成不存在的目录、按「dist 未构建」退出 1，pnpm verify 必红。
+const positional = process.argv.slice(2).find((a) => !a.startsWith('--'));
+const dist = positional
+  ? path.resolve(positional)
   : path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'apps', 'api', 'dist');
 ```
 
-（`--require-dist` 分支与其余逻辑不动；缺省行为不变——verify 链里那次调用不带参数仍扫脚本所在仓的 dist。）
+**有位置参数时只扫那个目录、不扫 `dist-drill`**（`--bits-only` 不上传 drill 产物；`if (existsSync(distDrill)) walk(distDrill)` 那行收进「无位置参数」分支）。没有位置参数时，`--require-dist`、缺省 dist、`dist-drill` 三条行为保持现状。
 
 - [ ] **Step 6: 跑绿 + 登记 manifest**
 
@@ -744,19 +782,22 @@ export function parseRedisUrl(raw) {
 }
 
 /** 环境已有用环境；没有则读 apps/api/.env 的 REDIS_URL= 行（只把值放进进程环境，不打印）。
- *  两处都没有返回 { error }——CLI 按此退出 2。deps 可注入（env/readEnvFile），测试不碰真文件。 */
+ *  两处都没有返回 { error }——CLI 按此退出 2。deps 可注入（env/readEnvFile），测试不碰真文件。
+ *  注意 ?? 的优先级低于调用：必须先决定函数再调用——`readEnvFile ?? (() => {...})()` 在传入
+ *  注入函数时会把函数本身当成返回值，测试夹具必红。 */
+function readRedisUrlFromApiEnv() {
+  const envPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../apps/api/.env');
+  let text; try { text = readFileSync(envPath, 'utf8'); } catch { return null; }
+  const line = text.split('\n').find((l) => l.startsWith('REDIS_URL='));
+  return line ? line.slice('REDIS_URL='.length).trim().replace(/^"|"$/g, '') : null;
+}
+
 export function resolveRedisUrl({ env = process.env, readEnvFile } = {}) {
-  const fromEnv = env.REDIS_URL;
-  if (fromEnv) return { raw: fromEnv };
-  const reader = readEnvFile
-    ?? (() => {
-      const envPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../apps/api/.env');
-      let text; try { text = readFileSync(envPath, 'utf8'); } catch { return null; }
-      const line = text.split('\n').find((l) => l.startsWith('REDIS_URL='));
-      return line ? line.slice('REDIS_URL='.length).trim().replace(/^"|"$/g, '') : null;
-    })();
-  if (reader) return { raw: reader };
-  return { error: 'no-redis-url' };
+  if (env.REDIS_URL) return { raw: env.REDIS_URL };
+  const read = readEnvFile ?? readRedisUrlFromApiEnv;
+  const raw = read();
+  if (!raw) return { error: 'no-redis-url' };
+  return { raw };
 }
 
 /** 循环到一整轮 SCAN 结果为空。scan(cursor)→{cursor,keys}；del(keys)→删除数。返回总删除数。
@@ -1460,6 +1501,6 @@ git commit -m "docs(charter): 四项新机证据落档（pitr/pg-sync-commit/res
 - **提交顺序 T1–T11 → T13 → T12**；T12 = 测试 + charter 四项 `passed` + 两份证据文件同一次提交。
 - `pnpm verify` 全绿（36 步），工作树干净。
 - `node --test` 新增两份测试文件（`deploy-sh-bits-only`/`clear-bull-prefix`）全在 `scripts-node-test` 列举里；`check-gate-evidence`/`check-ecosystem`/`check-collab-health` 三份既有测试按本 plan 改写。
-- `check-ecosystem`/`check-gate-evidence`（dev-test）/`check-production-charter` 三处手工干跑通过。
+- `check-ecosystem`/`check-gate-evidence`（dev-test）/`check-production-charter` 三处手工干跑通过。**V6 的 production 红只由夹具证明**（`main({ charter: { trafficTier: 'production' }, violations: ['v'] })` 返回 1）；CLI 干跑按 `production-charter.json` 当前 `dev-test` 档、退出码 0——**不改档做干跑**。
 - 服务器窗口十二步的证据在 `gate-evidence/y7-pitr-server-window.txt`，charter 四项 `passed`。
 - `bash -n` 覆盖 `deploy.sh`、`pg-dump-daily.sh`、`pg-basebackup-daily.sh`。
