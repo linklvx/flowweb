@@ -1,4 +1,4 @@
-# Y7 上线前运维批 Implementation Plan（v1）
+# Y7 上线前运维批 Implementation Plan（v2）
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
@@ -8,16 +8,16 @@
 
 **Tech Stack:** Bash 5 / Node 22（`node:test`、`node:url`、`ioredis` 经 `createRequire` 锚 `apps/api`）/ PostgreSQL 16.15 / pg_basebackup / redis-cli 语义由脚本自实现 / systemd。
 
-**Spec:** `docs/superpowers/specs/2026-11-30-y7-pre-launch-ops-design.md`（**v7**，spec 为唯一有效规则源；本 plan 与 spec 冲突以 spec 为准）。
+**Spec:** `docs/superpowers/specs/2026-11-30-y7-pre-launch-ops-design.md`（**v8**，spec 为唯一有效规则源；本 plan 与 spec 冲突以 spec 为准——v8 起两边已改成同一句）。
 
-**基线:** master `173aa1c0`（v7 文档提交）；生产码与 `daacbb9e` 相同。file:line 为 `173aa1c0` 实测。
+**基线:** master 上 spec v8 的文档提交；生产码与 `daacbb9e` 相同。file:line 为 `daacbb9e` 实测。
 
 ## Global Constraints
 
 - **TDD**：每个任务先写红测、跑红、再实现、跑绿、提交。**红相必须由实现前真实运行产出**，不许先写实现再补测试。
 - **`pnpm verify` 不连真实数据库**：新增测试只用纯函数注入 / 临时目录 / 文本锚 / `bash -n`。
-- **不动协作协议**：`apps/api/src/modules/collab/*` 零改动；`instances: 1` 不动；`deploy.sh` 现有 pm2 调用行不动。
-- **不新增 `--tier` 参数**；门禁分档只读 `scripts/production-charter.json` 的 `trafficTier`。
+- **不动协作协议**：`apps/api/src/modules/collab/*` 零改动；`instances: 1` 不动；个人/团队分叉不动；`deploy.sh` 现有 pm2 调用行不动。
+- **不新增 `--tier` 参数**；门禁分档只读 `scripts/production-charter.json` 的 `trafficTier`，档位常量直接用 `gate-decision.mjs` 已有的 `CHARTER_TIERS`（**不另抄数组**）。
 - **新测试文件必须同时登记进 `scripts/verify-manifest.mjs` 的 `scripts-node-test` 列举**（`verify-chain.test.mjs` ⑥ 会对比磁盘集合）。
 - **默认值落使用点**：Dump/base 脚本的 `PGHOST`/`PGPORT`/`PGDATABASE`/`PGUSER` 用 `${VAR:-默认}`，不引入新 env 键到 `env.ts`。
 - **脚本里禁出现 `flushdb`/`flushall`**；禁把口令写进命令行或日志。
@@ -28,13 +28,15 @@
 ## Review Focus
 
 1. **`--bits-only` 的返回位置**——必须在 `case api` 里、`preflight` 之前返回；一旦落进 `deploy_api`，`:254`/`:263` 会先改线上 `src` 与 `prisma/migrations`，状态是「新源码 + 旧 dist」。
-2. **`deploy_api_bits_only` 的函数体清洁度**——体内不许出现 `migrate deploy`、`pm2 startOrReload`、`cutover_api`；文本锚测试就是这条的机器化。
-3. **`clear-bull-prefix.mjs` 的终止条件**——「一整轮 SCAN 结果为空」才算清完；单遍 `SCAN|DEL` 或 `head` 管道都会漏键/提前退出。
-4. **巡检四条 finding 的健康路径**——`check-collab-health.test.mjs` 三处 `deepEqual(findings, [])` 必须继续为真；夹具要供「增量 0 + 未过期 `last_archived_time` + 未过期 mtime」，不许把键过滤掉再比。
-5. **`decideGateEvidence` 的非法档**——`trafficTier` 拼错必须 fail-closed（blocking），不能落 `red-honest`。
-6. **`--migration-head` 的比对对象**——本地 `apps/api/prisma/migrations` 排序**末项**；写成「包含」或「笔数」都错。
-7. **PITR drop-in 的 `archive_command`**——`sync "$F.tmp"` 必须在 `mv` 之前；写在 `mv` 之后等于没写。
-8. **停机证明的进程匹配**——`ps` 行首锚（`^node|^/usr/bin/node|^/usr/bin/pm2-runtime|^PM2`）；用 `pgrep -af` 会匹配检查命令自身。
+2. **`deploy_api_bits_only` 的换目录方向**——正向三步是 `rm -rf X.prev` → `[ ! -d X ] || mv X X.prev` → `mv X.next X`（与 `deploy_web` 逐字相同）。`rm -rf X.next && mv X X.next && mv X.prev X` 是**回滚**形态，写进发布函数会删掉刚上传的产物；文本锚断言体内不出现 `mv X.prev X` 这一回滚动作（`rm -rf X.next` 本身在上传段是合法的——清空暂存目录）。
+3. **`deploy_api_bits_only` 的函数体清洁度**——体内不许出现 `migrate deploy`、`pm2 startOrReload`、`cutover_api`；上传前必须过磁盘水位（`USED` 非整数或 `>85` 即退）。
+4. **`clear-bull-prefix.mjs` 的终止条件**——「一整轮 SCAN 结果为空」才算清完，且末次复查要把游标走回 `'0'` 的一整轮；测试的滑动窗口末页是空页，`calls` 为 `['0','7','0','0']` 且 `page` 为 **4**。
+5. **巡检四条 finding 的健康路径**——`check-collab-health.test.mjs` 三处 `deepEqual(findings, [])` 必须继续为真；夹具要供「增量 0 + 未过期 `last_archived_time` + 未过期 mtime」，不许把键过滤掉再比；停摆首跑判据是 `prev === undefined`（不是 `!prev`），且 psql 失败与备份目录采集各自独立。
+6. **`decideGateEvidence` 的非法档与 `main()` 形态**——非法 tier fail-closed；`main()` 只 `return` 退出码，CLI 用 `process.exitCode = main()`；干跑期望按当前 `trafficTier`（dev-test）写，不写死今天六份 manifest 红。
+7. **`--migration-head` 的比对对象**——本地 `apps/api/prisma/migrations` 排序**末项**；写成「包含」或「笔数」都错。
+8. **PITR drop-in 的 `archive_command`**——`sync "$F.tmp"` 在 `mv` 之前，`sync /var/lib/postgresql/wal-archive` 在 `mv` 之后。
+9. **停机证明的进程匹配**——`ps` 行首锚（`^node|^/usr/bin/node|^/usr/bin/pm2-runtime|^PM2`）；用 `pgrep -af` 会匹配检查命令自身。锁在 stop 返回后立刻写。
+10. **锁探针的代码前提**——spool 里没有比 `epochStartedAt` 新的当前代段时，写锁启动会直接 ready；这种情况记「第二闸本次无对象」，不许记通过、不许造段。
 
 ---
 
@@ -44,24 +46,24 @@
 scripts/check-ecosystem.mjs                  ← T1 删 nice=10 断言，加「两 app 无 nice」反向断言
 scripts/check-ecosystem.test.mjs             ← T1 反向断言用例
 ecosystem.config.cjs                         ← T1 删 :46
-scripts/lib/gate-decision.mjs                ← T2 新增 decideGateEvidence（零 IO）
-scripts/check-gate-evidence.mjs              ← T2 main() 接档 + 可注入依赖
-scripts/check-gate-evidence.test.mjs         ← T2 纯函数四态 + main() 三档退出码
+scripts/lib/gate-decision.mjs                ← T2 新增 decideGateEvidence（复用 CHARTER_TIERS，零 IO）
+scripts/check-gate-evidence.mjs              ← T2 main() 接档 + 可注入依赖 + process.exitCode
+scripts/check-gate-evidence.test.mjs         ← T2 纯函数四态 + main() 三档退出码 + 缺省读 charter
 deploy.sh                                    ← T3 gate-evidence 一行；T4 --bits-only；T7 :145 备份改环境变量
-scripts/deploy-sh-bits-only.test.mjs         ← T4 文本锚 + bash -n（新增）
-scripts/clear-bull-prefix.mjs                ← T5 新增（URL 解析 + 循环 SCAN/DEL）
+scripts/deploy-sh-bits-only.test.mjs         ← T4 文本锚 + 三处真实调用（新增）
+scripts/clear-bull-prefix.mjs                ← T5 新增（URL 解析 + 循环 SCAN/DEL + 末轮复查）
 scripts/clear-bull-prefix.test.mjs           ← T5 循环到 0 + URL 解析（新增）
 scripts/check-collab-health.mjs              ← T6 四条 finding + psql 采集
 scripts/check-collab-health.test.mjs         ← T6 夹具补数据 + 四条用例（三处空断言保持）
 scripts/pg-dump-daily.sh                     ← T7 环境变量 + .pgpass
 scripts/pg-basebackup-daily.sh               ← T8 新增
-scripts/deploy-sh-pgrestore.test.mjs         ← T7/T8 文本锚（复用现有 bash -n 用例文件）
+scripts/deploy-sh-pgrestore.test.mjs         ← T3/T7/T8/T9/T10/T11/T12 文本锚（复用现有文件）
 deploy/postgres/99-y7-pitr.conf              ← T9 新增 drop-in 模板
 deploy/postgres/pitr-template.conf           ← T9 删除
 deploy/flowweb-pm2.service                   ← T10 MemoryMax 2200M
 scripts/production-charter.json              ← T12 四项 evidence
 docs/superpowers/full-stack-backup.md        ← T11 权威替换
-docs/superpowers/collab-ops-runbook.md       ← T11 事故工序十二步 + 客户端一句
+docs/superpowers/collab-ops-runbook.md       ← T11 事故工序十二步 + 客户端三档
 docs/superpowers/specs/2026-10-06-canvas-yjs-arch-upgrade-review.md ← T11 总目录 Y7 行
 scripts/verify-manifest.mjs                  ← T2/T4/T5 登记新测试文件
 ```
@@ -162,10 +164,12 @@ test('main() 夹具三档退出码：violations 非空 dev-test→0；production
   assert.equal(gateMain({ charter: { trafficTier: 'nope' }, violations: [] }), 1);
 });
 
-test('main() 不传 charter 依赖时读 charter 文件（不静默当 production）', () => {
-  // 注入 violations 空 + 不传 charter ⇒ 必须从 scripts/production-charter.json 读 trafficTier，
-  // 今天值为 dev-test ⇒ 0。若实现把缺省档当 production，这条会红。
+test('main() 不传 charter 依赖时读 charter 文件；当前档位 dev-test ⇒ 退出码 0（不静默当 production）', () => {
+  // 不注入 charter ⇒ 必须从 scripts/production-charter.json 读 trafficTier。今天值为 dev-test，
+  // 有/无违规都应退出码 0（有违规打印 red-honest，无违规打印 PASS（dev-test））。
+  // 若实现把缺省档当 production，这条会红。不断言「今天六份 manifest 红」——那只属于本次干跑。
   assert.equal(gateMain({ violations: [] }), 0);
+  assert.equal(gateMain({ violations: ['v'] }), 0);
 });
 ```
 
@@ -174,25 +178,24 @@ test('main() 不传 charter 依赖时读 charter 文件（不静默当 productio
 Run: `node --test scripts/check-gate-evidence.test.mjs`
 Expected: FAIL——`decideGateEvidence` 未导出 / `main` 未导出。
 
-- [ ] **Step 3: 实现纯函数**
+- [ ] **Step 3: 实现纯函数（复用文件内已有的 `CHARTER_TIERS`）**
 
-`gate-decision.mjs` 末尾追加：
+`gate-decision.mjs` 末尾追加——**不新抄一份档位数组**，直接用同文件第 41 行的 `CHARTER_TIERS`：
 
 ```js
-const GATE_TIERS = ['dev-test', 'beta', 'production'];   // 与 CHARTER_TIERS 同值，源在本文件内单点
-
-/** Y7：gate-evidence 分档（T34 六份 manifest 门）——production 违规阻塞，其余合法档诚实放行。 */
+/** Y7：gate-evidence 分档（T34 六份 manifest 门）——与 decideCharter 同档（CHARTER_TIERS 单源）；
+ *  production 违规阻塞，其余合法档诚实放行；非法档 fail-closed。 */
 export function decideGateEvidence(tier, violations) {
-  if (!GATE_TIERS.includes(tier)) return { verdict: 'fail', blocking: true, why: `trafficTier=${JSON.stringify(tier)} 未知（合法=${GATE_TIERS.join('/')}）——fail-closed` };
+  if (!CHARTER_TIERS.includes(tier)) return { verdict: 'fail', blocking: true, why: `trafficTier=${JSON.stringify(tier)} 未知（合法=${CHARTER_TIERS.join('/')}）——fail-closed` };
   if (!violations.length) return { verdict: 'pass', blocking: false, why: '零违规' };
   if (tier === 'production') return { verdict: 'fail', blocking: true, why: `production 档 ${violations.length} 条违规——不发布` };
   return { verdict: 'red-honest', blocking: false, why: `${tier} 档 ${violations.length} 条违规——诚实登记放行（未开放生产流量）` };
 }
 ```
 
-- [ ] **Step 4: 实现 `main()` 注入口**
+- [ ] **Step 4: 实现 `main()` 注入口（只 return 退出码，不 `process.exit`）**
 
-`check-gate-evidence.mjs`：把 `function main()` 改为 `export function main(deps = {})`，体内：
+`check-gate-evidence.mjs`：`function main()` 改 `export function main(deps = {})`，体内**不许出现 `process.exit`**：
 
 ```js
 export function main(deps = {}) {
@@ -200,19 +203,29 @@ export function main(deps = {}) {
     ?? JSON.parse(readFileSync(path.join(ROOT, 'scripts/production-charter.json'), 'utf8')).trafficTier;
   const violations = deps.violations ?? (() => { /* 现有 checkGateEvidence + EVIDENCE_FILES 检查 */ })();
   const verdict = decideGateEvidence(tier, violations);
-  if (verdict.blocking) { /* 逐条打印 violations */ return 1; }
+  if (verdict.blocking) {
+    console.error(`check-gate-evidence: 发布门红（${tier}）——${verdict.why}：`);
+    for (const v of violations) console.error(`  - ${v}`);
+    return 1;
+  }
   if (violations.length) console.error(`check-gate-evidence: ${verdict.verdict}——${verdict.why}`);
   else console.log(`check-gate-evidence: PASS（${tier}）`);
   return 0;
 }
 ```
 
-CLI 尾部改 `process.exitCode = main();`。`import { decideGateEvidence } from './lib/gate-decision.mjs'` 置于文件头。
+CLI 尾部（保留 `import.meta.url` 判据）改成：
 
-- [ ] **Step 5: 跑绿**
+```js
+if (import.meta.url === pathToFileURL(process.argv[1] || '').href) process.exitCode = main();
+```
+
+`import { decideGateEvidence } from './lib/gate-decision.mjs'` 置于文件头。
+
+- [ ] **Step 5: 跑绿 + 干跑**
 
 Run: `node --test scripts/check-gate-evidence.test.mjs && node scripts/check-gate-evidence.mjs; echo "exit=$?"`
-Expected: 测试全绿；CLI 以 `dev-test` 档跑今天六份 manifest 返回 `exit=0` 且打印 `red-honest`。
+Expected: 测试全绿；CLI 以当前档位 `dev-test` 跑，**退出码 0**——有违规时打印 `red-honest`（今天六份 manifest 的实际状态），无违规时打印 `PASS（dev-test）`。**两种输出都算通过**，因为期望按当前 `trafficTier` 推导，不是按 manifest 现状写死。
 
 - [ ] **Step 6: 提交**
 
@@ -311,12 +324,17 @@ function fnBody(name) {
   throw new Error(`${name} 函数体未闭合`);
 }
 
-test('bits-only 函数体不含 migrate/pm2/cutover', () => {
+test('bits-only 函数体不含 migrate/pm2/cutover，且换目录只有正向三步', () => {
   const body = fnBody('deploy_api_bits_only');
   assert.ok(!body.includes('migrate deploy'), '体内不得出现 migrate deploy');
   assert.ok(!body.includes('startOrReload'), '体内不得出现 pm2 startOrReload');
   assert.ok(!body.includes('cutover_api'), '体内不得调用 cutover_api');
+  assert.ok(!body.includes('mv dist.prev dist'), '发布方向不得把 .prev 搬回（那是回滚形态）');
+  assert.ok(!body.includes('mv prisma.prev prisma'), '发布方向不得把 .prev 搬回（那是回滚形态）');
+  assert.ok(!body.includes('mv src.prev src'), '发布方向不得把 .prev 搬回（那是回滚形态）');
+  assert.ok(body.includes('rm -rf dist.prev') && body.includes('mv dist.next dist'), '正向三步在体内');
   assert.ok(body.includes('ActiveState'), '远端先验 unit inactive');
+  assert.ok(body.includes('df --output=pcent'), '上传前磁盘水位');
   assert.ok(body.includes('dist.next') && body.includes('prisma.next') && body.includes('src.next'), '只上传到 .next');
   assert.ok(body.includes('prisma generate'), '换完才 generate');
 });
@@ -396,7 +414,8 @@ done
 
 ```bash
 # Y7：事故恢复专用发布物对齐——只换 api/shared 产物，不 migrate、不 pm2、不 systemctl。
-# 与 deploy_api 的差别：上传段只写 .next，四个目录在一个 set -e 远程脚本里一次性换。
+# 与 deploy_api 的差别：上传段只写 .next，四个目录在一个 set -e 远程脚本里按正向三步一次性换。
+# 换目录三步与 deploy_web 逐字相同；§8.1 的 rm -rf X.next / mv X.prev X 是回滚形态，不在此处。
 deploy_api_bits_only() {
   [[ -n "$MIGRATION_HEAD" ]] || { echo "--bits-only 需要 --migration-head <name>"; exit 1; }
   local LOCAL_HEAD
@@ -405,9 +424,14 @@ deploy_api_bits_only() {
   local STATE
   STATE=$(ssh -i "$KEY" "$SERVER" "systemctl show -p ActiveState --value flowweb-pm2")
   [[ "$STATE" == "inactive" ]] || { echo "flowweb-pm2 ActiveState=$STATE（要求 inactive）——不上传"; exit 1; }
+  echo "=== bits-only：磁盘水位前置（与 deploy_api 同判据） ==="
+  USED=$(ssh -i "$KEY" "$SERVER" "df --output=pcent / | tail -1 | tr -dc '0-9'")
+  [[ "$USED" =~ ^[0-9]+$ ]] || { echo "磁盘水位探测失败（USED='${USED}'）——fail-closed，什么都不上传"; exit 1; }
+  [[ "$USED" -le 85 ]] || { echo "服务器磁盘 ${USED}%>85%——先清理，什么都不上传"; exit 1; }
   echo "=== bits-only：本地构建（与 deploy_api 同源，零服务器构建） ==="
   node -e "require('node:fs').rmSync('apps/api/dist',{recursive:true,force:true});require('node:fs').rmSync('packages/shared/dist',{recursive:true,force:true})"
   pnpm --filter @flowweb/shared build && pnpm --filter @flowweb/api build
+  node scripts/check-no-testutils-in-dist.mjs
   printf '{"git":"%s","builtAt":"%s"}\n' "$GIT_SHA" "$(date -u +%FT%TZ)" > apps/api/dist/build-info.json
   echo "=== bits-only：上传 .next（dist/shared dist/prisma/src） ==="
   tar czf - -C apps/api/dist . | ssh -i "$KEY" "$SERVER" "rm -rf $REMOTE_DIR/apps/api/dist.next && mkdir -p $REMOTE_DIR/apps/api/dist.next && cd $REMOTE_DIR/apps/api/dist.next && tar xzf -"
@@ -415,6 +439,7 @@ deploy_api_bits_only() {
   tar czf - -C apps/api/prisma . | ssh -i "$KEY" "$SERVER" "rm -rf $REMOTE_DIR/apps/api/prisma.next && mkdir -p $REMOTE_DIR/apps/api/prisma.next && cd $REMOTE_DIR/apps/api/prisma.next && tar xzf -"
   tar czf - -C apps/api/src . | ssh -i "$KEY" "$SERVER" "rm -rf $REMOTE_DIR/apps/api/src.next && mkdir -p $REMOTE_DIR/apps/api/src.next && cd $REMOTE_DIR/apps/api/src.next && tar xzf -"
   echo "=== bits-only：一次性换四个目录 + generate（同一个 set -e 远程脚本） ==="
+  # 正向三步（与 deploy_web 同形）：保留一份 .prev，绝不删 .next、绝不把 .prev 搬回。
   ssh -i "$KEY" "$SERVER" "set -e; cd $REMOTE_DIR/apps/api; rm -rf dist.prev; [ ! -d dist ] || mv dist dist.prev; mv dist.next dist; rm -rf prisma.prev; [ ! -d prisma ] || mv prisma prisma.prev; mv prisma.next prisma; rm -rf src.prev; [ ! -d src ] || mv src src.prev; mv src.next src; cd $REMOTE_DIR/packages/shared; rm -rf dist.prev; [ ! -d dist ] || mv dist dist.prev; mv dist.next dist; cd $REMOTE_DIR/apps/api && npx prisma generate"
   echo "=== bits-only：同 SHA 的 web dist 走 deploy_web 的目录换法（不重启 API） ==="
   deploy_web
@@ -479,11 +504,12 @@ test('parseRedisUrl：库号/口令/缺省', () => {
   assert.equal(parseRedisUrl('redis://127.0.0.1:6379').password, null, '无口令=null（不设空串 auth）');
 });
 
-test('clearBullPrefix：循环直到一整轮 SCAN 为空，最后再扫一次断言 0', async () => {
+test('clearBullPrefix：循环直到一整轮 SCAN 为空；末次复查也走完整轮，最后断言 0', async () => {
   const pages = [
     { cursor: '7', keys: ['bull:a', 'bull:b'] },
     { cursor: '0', keys: ['bull:c'] },
-    { cursor: '0', keys: [] },   // 第二轮从头扫：一整轮空 ⇒ 停
+    { cursor: '0', keys: [] },   // 第二轮从头扫：一整轮空 ⇒ 清空循环停
+    { cursor: '0', keys: [] },   // 末次复查的一整轮：空页且 cursor=0 ⇒ 0
   ];
   let page = 0;
   const deleted = [];
@@ -495,8 +521,23 @@ test('clearBullPrefix：循环直到一整轮 SCAN 为空，最后再扫一次�
   });
   assert.deepEqual(deleted, ['bull:a', 'bull:b', 'bull:c']);
   assert.equal(n, 3);
-  assert.deepEqual(calls, ['0', '7', '0', '0']);   // 首轮 c=0 → c=7 → c=0；第二轮重扫 0；末次断言 0
-  assert.equal(page, 3);
+  assert.deepEqual(calls, ['0', '7', '0', '0']);   // 首轮 0→7→0；清空轮 0；末次复查 0
+  assert.equal(page, 4);                            // 末次复查取走了第 4 页
+});
+
+test('clearBullPrefix：末次复查时游标非 0 的空页要继续走完一整轮，仍在即有键就抛', async () => {
+  // 只测「一整轮」语义本身：构造一次清空轮返回空、但末次复查首叶 cursor 非 0 且后续有键。
+  const pages = [
+    { cursor: '0', keys: [] },              // 清空轮：一整轮空
+    { cursor: '9', keys: [] },              // 末次复查第 1 叶：空页但 cursor≠0
+    { cursor: '0', keys: ['bull:late'] },   // 末次复查第 2 叶：仍有键
+  ];
+  let page = 0;
+  await assert.rejects(() => clearBullPrefix({
+    prefix: 'bull:',
+    scan: async () => pages[page++] ?? { cursor: '0', keys: [] },
+    del: async (keys) => keys.length,
+  }), /bull:\* 仍有 1 键/);
 });
 
 test('脚本源不含 flush，且只按前缀 scan', () => {
@@ -532,7 +573,8 @@ export function parseRedisUrl(raw) {
   };
 }
 
-/** 循环到一整轮 SCAN 结果为空。scan(cursor)→{cursor,keys}；del(keys)→删除数。返回总删除数。 */
+/** 循环到一整轮 SCAN 结果为空。scan(cursor)→{cursor,keys}；del(keys)→删除数。返回总删除数。
+ *  末次复查也走「游标走回 0 的一整轮」——空页且 cursor 非 0 时后面还有键。 */
 export async function clearBullPrefix({ scan, del, prefix = 'bull:', log = () => {} }) {
   let total = 0;
   for (;;) {
@@ -547,10 +589,12 @@ export async function clearBullPrefix({ scan, del, prefix = 'bull:', log = () =>
     log(`scan round: ${roundKeys} keys, total deleted ${total}`);
     if (roundKeys === 0) break;
   }
-  const final = await scan('0');
-  if (final.keys.length !== 0) {
-    throw new Error(`bull:* 仍有 ${final.keys.length} 键（清零失败）`);
-  }
+  let cursor = '0';
+  do {
+    const page = await scan(cursor);
+    if (page.keys.length !== 0) throw new Error(`bull:* 仍有 ${page.keys.length} 键（清零失败）`);
+    cursor = page.cursor;
+  } while (cursor !== '0');
   return total;
 }
 
@@ -628,7 +672,7 @@ test('pg-archiver-failed：窗口增量 >0 记 P1；回落只重基线', async (
   fs.rmSync(stateDir, { recursive: true, force: true });
 });
 
-test('pg-archiver-stalled：增量 0 且 last_archived 超 2×max(timeouts) 记 P1；未过期不告；首跑 insuff', async () => {
+test('pg-archiver-stalled：首跑（prev 未定义，即便基线 0）insuff；增量 0 且超阈值 P1；未过期不告', async () => {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'collab-health-'));
   const mk = (now, lastArchivedAtMs) => ({ now, stateDir, env: {}, smsSender: async () => {}, archiver: async () => ({ failedCount: 0, lastArchivedAtMs, archiveTimeoutS: 300, checkpointTimeoutS: 300 }), fetchImpl: makeFetch({ metricsText: promText() }) });
   const first = await runCheck(mk(1_000_000, null));
@@ -686,6 +730,8 @@ Expected: FAIL——四条用例找不到 finding；同时确认三处空断言�
     return { dailyMaxMtimeMs: maxMtime('daily-', '.dump'), baseMaxMtimeMs: maxMtime('base-', '') };
   });
   let archive = null; let backups = null; let opsError = null;
+  // 两项采集各自 try/catch——psql 失败不拖累备份年龄判定（反之亦然），合并成一个 else 会把
+  // 「psql 挂了但 daily/base 都在」这种健康路径判死。
   try { archive = await archiverQuery(); } catch (e) { opsError = `archiver: ${e?.message ?? e}`; }
   try { backups = await backupsQuery(); } catch (e) { opsError = `${opsError ? opsError + '; ' : ''}backups: ${e?.message ?? e}`; }
   // 现有 evaluate 入参（metricsOk/metrics/readyOk/ready/workerOk/workerMetrics/workerSkipped）逐字保留，追加三键：
@@ -700,33 +746,40 @@ Expected: FAIL——四条用例找不到 finding；同时确认三处空断言�
 
 ```js
   // —— Y7：备份/归档观测面（纯输入——sample.archive / sample.backups / sample.opsError） ——
+  // 两个维度各自判定：opsError 只证明「有采集失败」，不阻止另一维用已有数据判定。
   if (sample.opsError) {
     findings.push({ check: 'backup-observability-unavailable', level: 'P1', detail: `psql/备份目录不可用：${sample.opsError}（runbook §6 处置）` });
-  } else {
-    const ar = sample.archive;
-    if (ar) {
-      const key = 'pg_stat_archiver.failed_count';
-      const prev = last?.counters?.[key];
-      nextLast.counters[key] = ar.failedCount;
-      if (prev === undefined) findings.push(insuff('pg-archiver-failed', `首跑基线（failed_count=${ar.failedCount}）`));
-      else if (ar.failedCount < prev) { /* 计数回落只重基线 */ }
-      else if (ar.failedCount - prev > 0) findings.push({ check: 'pg-archiver-failed', level: 'P1', detail: `failed_count 增量 ${ar.failedCount - prev}（archive_command 失败——WAL 无法回收）` });
+  }
+  const ar = sample.archive;
+  if (ar) {
+    const key = 'pg_stat_archiver.failed_count';
+    const prev = last?.counters?.[key];
+    nextLast.counters[key] = ar.failedCount;
+    if (prev === undefined) {   // 首跑基线——prev=0 也是「有基线」，不能用 !prev
+      findings.push(insuff('pg-archiver-failed', `首跑基线（failed_count=${ar.failedCount}）`));
+    } else if (ar.failedCount < prev) {
+      // 计数回落只重基线（nextLast 已更新）
+    } else if (ar.failedCount - prev > 0) {
+      findings.push({ check: 'pg-archiver-failed', level: 'P1', detail: `failed_count 增量 ${ar.failedCount - prev}（archive_command 失败——WAL 无法回收）` });
+    }
 
-      const stallMs = 2 * Math.max(ar.archiveTimeoutS, ar.checkpointTimeoutS) * 1000;
-      if (ar.lastArchivedAtMs === null) findings.push(insuff('pg-archiver-stalled', '尚无 last_archived_time'));
-      else if (now - ar.lastArchivedAtMs > stallMs && (!prev || ar.failedCount === prev)) {
-        findings.push({ check: 'pg-archiver-stalled', level: 'P1', detail: `last_archived ${Math.floor((now - ar.lastArchivedAtMs) / 1000)}s 前 > 2×max(${ar.archiveTimeoutS},${ar.checkpointTimeoutS})s 且 failed_count 无增量` });
-      }
+    const stallMs = 2 * Math.max(ar.archiveTimeoutS, ar.checkpointTimeoutS) * 1000;   // 秒→毫秒，源=pg_settings.setting
+    if (ar.lastArchivedAtMs === null) {
+      findings.push(insuff('pg-archiver-stalled', '尚无 last_archived_time'));
+    } else if (prev === undefined) {
+      findings.push(insuff('pg-archiver-stalled', '首跑基线'));
+    } else if (ar.failedCount === prev && now - ar.lastArchivedAtMs > stallMs) {
+      findings.push({ check: 'pg-archiver-stalled', level: 'P1', detail: `last_archived ${Math.floor((now - ar.lastArchivedAtMs) / 1000)}s 前 > 2×max(${ar.archiveTimeoutS},${ar.checkpointTimeoutS})s 且 failed_count 无增量` });
     }
-    const bk = sample.backups;
-    if (bk) {
-      const age = (ms) => (ms === null ? null : now - ms);
-      const d = age(bk.dailyMaxMtimeMs); const b = age(bk.baseMaxMtimeMs);
-      if (d === null) findings.push({ check: 'backup-age', level: 'P1', detail: '无 daily-*.dump（pg-dump-daily.sh 未跑成）' });
-      else if (d > 26 * 3_600_000) findings.push({ check: 'backup-age', level: 'P1', detail: `最新 daily-*.dump 已 ${Math.floor(d / 3_600_000)}h（>26h）` });
-      if (b === null) findings.push({ check: 'base-backup-age', level: 'P1', detail: '无 base-*（pg-basebackup-daily.sh 未跑成）' });
-      else if (b > 26 * 3_600_000) findings.push({ check: 'base-backup-age', level: 'P1', detail: `最新 base-* 已 ${Math.floor(b / 3_600_000)}h（>26h）` });
-    }
+  }
+  const bk = sample.backups;
+  if (bk) {   // 备份目录采集独立于 psql——psql 挂了这里照常判
+    const age = (ms) => (ms === null ? null : now - ms);
+    const d = age(bk.dailyMaxMtimeMs); const b = age(bk.baseMaxMtimeMs);
+    if (d === null) findings.push({ check: 'backup-age', level: 'P1', detail: '无 daily-*.dump（pg-dump-daily.sh 未跑成）' });
+    else if (d > 26 * 3_600_000) findings.push({ check: 'backup-age', level: 'P1', detail: `最新 daily-*.dump 已 ${Math.floor(d / 3_600_000)}h（>26h）` });
+    if (b === null) findings.push({ check: 'base-backup-age', level: 'P1', detail: '无 base-*（pg-basebackup-daily.sh 未跑成）' });
+    else if (b > 26 * 3_600_000) findings.push({ check: 'base-backup-age', level: 'P1', detail: `最新 base-* 已 ${Math.floor(b / 3_600_000)}h（>26h）` });
   }
 ```
 
@@ -817,11 +870,14 @@ git commit -m "fix(backup): dump 与迁移前备份改 PGHOST/PGPORT/PGDATABASE/
 - [ ] **Step 1: 写红测**
 
 ```js
-test('pg-basebackup-daily.sh 契约：-Fp -X stream、无 --no-slot、.partial 转正、24hex 解析、保留 2、archivecleanup、85% 水位', () => {
+test('pg-basebackup-daily.sh 契约：-Fp -X stream、无 --no-slot、.partial 转正、24hex 解析、保留 2、archivecleanup、85% 水位、连接只走环境变量', () => {
   const p = path.join(ROOT, 'scripts/pg-basebackup-daily.sh');
   const s = readFileSync(p, 'utf8');
   assert.match(s, /pg_basebackup -D "\$PARTIAL" -Fp -X stream/);
   assert.ok(!s.includes('--no-slot'), '不加 --no-slot（wal_keep_size=0 会让长备份失败）');
+  assert.ok(!s.includes('--dbname'), '连接只走 PGHOST/PGPORT/PGDATABASE/PGUSER——不带 --dbname/URL');
+  assert.ok(!/DATABASE_URL/.test(s), '不读 DATABASE_URL');
+  assert.match(s, /PGUSER:-flowweb_backup/);
   assert.match(s, /START WAL LOCATION/);
   assert.match(s, /\^\[0-9A-F\]\{24\}|\[0-9A-F\]\{24\}/, '24 位段名解析');
   assert.match(s, /KEEP_BASE=2|保留 2/);
@@ -908,7 +964,7 @@ git commit -m "feat(backup): pg-basebackup-daily.sh（-Fp -X stream/.partial 发
 - [ ] **Step 1: 写红测**
 
 ```js
-test('99-y7-pitr.conf：archive_mode/timeout/fsync 命令；旧模板已退役', () => {
+test('99-y7-pitr.conf：archive_mode/timeout；文件 sync 在 mv 前、目录 sync 在 mv 后；旧模板已退役', () => {
   const p = path.join(ROOT, 'deploy/postgres/99-y7-pitr.conf');
   const s = readFileSync(p, 'utf8');
   assert.match(s, /^wal_level = replica$/m);
@@ -916,9 +972,11 @@ test('99-y7-pitr.conf：archive_mode/timeout/fsync 命令；旧模板已退役',
   assert.match(s, /^archive_timeout = 300$/m);
   const cmd = s.split('\n').find((l) => l.startsWith('archive_command ='));
   assert.ok(cmd, 'archive_command 必须在');
-  const syncAt = cmd.indexOf('/bin/sync "$F.tmp"');
+  const fileSyncAt = cmd.indexOf('/bin/sync "$F.tmp"');
   const mvAt = cmd.indexOf('/bin/mv "$F.tmp" "$F"');
-  assert.ok(syncAt > 0 && mvAt > syncAt, 'sync 必须早于 mv');
+  const dirSyncAt = cmd.indexOf('/bin/sync /var/lib/postgresql/wal-archive');
+  assert.ok(fileSyncAt > 0 && mvAt > fileSyncAt, '文件 sync 必须早于 mv');
+  assert.ok(dirSyncAt > mvAt, '目录 sync 必须在 mv 之后');
   assert.ok(!fs.existsSync(path.join(ROOT, 'deploy/postgres/pitr-template.conf')), '旧模板删除');
 });
 ```
@@ -937,7 +995,7 @@ Expected: FAIL——文件不存在。
 wal_level = replica
 archive_mode = on
 archive_timeout = 300
-archive_command = 'F="/var/lib/postgresql/wal-archive/%f"; if [ -f "$F" ]; then /usr/bin/cmp -s "%p" "$F"; else /bin/cp "%p" "$F.tmp" && /bin/sync "$F.tmp" && /bin/mv "$F.tmp" "$F"; fi'
+archive_command = 'F="/var/lib/postgresql/wal-archive/%f"; if [ -f "$F" ]; then /usr/bin/cmp -s "%p" "$F"; else /bin/cp "%p" "$F.tmp" && /bin/sync "$F.tmp" && /bin/mv "$F.tmp" "$F" && /bin/sync /var/lib/postgresql/wal-archive; fi'
 ```
 
 删除 `deploy/postgres/pitr-template.conf`。
@@ -951,7 +1009,7 @@ Expected: PASS；剩余引用只允许在历史 spec/plan 与 `deploy-server-pro
 
 ```bash
 git add deploy/postgres/99-y7-pitr.conf deploy/postgres/pitr-template.conf scripts/deploy-sh-pgrestore.test.mjs
-git commit -m "feat(pitr): 99-y7-pitr.conf drop-in（archive_command 先 sync 后 mv）+ 退役 pitr-template.conf"
+git commit -m "feat(pitr): 99-y7-pitr.conf drop-in（文件 sync 在 mv 前、目录 sync 在 mv 后）+ 退役 pitr-template.conf"
 ```
 
 ---
@@ -1024,8 +1082,12 @@ test('权威文档事故工序：十二步锚 + postgres DO 块 + 集合全等 +
     assert.match(doc, /--bits-only --migration-head/);
     assert.match(doc, /clear-bull-prefix\.mjs/);
     assert.match(doc, /ActiveState/);
+    assert.match(doc, /第二闸本次无对象/, '锁探针的代码前提必须写进文档');
+    assert.match(doc, /rm -rf [A-Za-z./]*\.prev/, '换目录正向三步在文档里（发布方向）');
+    assert.match(doc, /回滚形态|中途回滚/, '回滚方向有显式标注，不和发布方向混写');
   }
   assert.match(rb, /handleClientOutdatedRecovery|4406/);
+  assert.match(rb, /purgePidDbFamily/);   // 无差分才清库这一档
   assert.match(bk, /未设防/);   // RPO 第三行
 });
 ```
@@ -1037,9 +1099,9 @@ Expected: FAIL。
 
 - [ ] **Step 3: 改写文档**
 
-- `full-stack-backup.md`：§3.3（vacuum bump）整段删除并指向新工序第 7 步的 DO 块；§3.4 的「在线库 `pg_restore -c`」改为「只用于目标时间早于两份 base 覆盖的 WAL，且从不打正在服务的库」；§5.1/§5.2 换成 `/var/lib/postgresql/wal-archive` 2770 + `99-y7-pitr.conf` + fsync 命令 + promote 收尾；新增「事故恢复（十二步）」直接采用 spec §3.7 全文（含 30 秒证明、立刻写锁、`rm` 只放 start 上一行、`--bits-only`、`clear-bull-prefix.mjs`）；RPO 表按 spec §3.5 三行。
-- `collab-ops-runbook.md`：新增同款十二步（与备份文档互为副本、同一 commit）；§6 加四条 finding；§13 加 `clear-bull-prefix.mjs`；§15 加八个服务器窗口证据项；客户端 4406/hold 一句（引用 `canvasCollabRuntime.ts:983-1003`）。
-- 总目录 Y7 行改写为 v7 口径（八块交付、`trafficTier` 维持 dev-test、主机丢失未设防）。
+- `full-stack-backup.md`：§3.3（vacuum bump）整段删除并指向新工序第 7 步的 DO 块；§3.4 的「在线库 `pg_restore -c`」改为「只用于目标时间早于两份 base 覆盖的 WAL，且从不打正在服务的库」；§5.1/§5.2 换成 `/var/lib/postgresql/wal-archive` 2770 + `99-y7-pitr.conf`（文件 sync 在 `mv` 前、目录 sync 在 `mv` 后）+ promote 收尾；新增「事故恢复（十二步）」直接采用 spec §3.7 全文（含 30 秒证明、立刻写锁、`rm` 只放 start 上一行、`--bits-only` 正向三步、`clear-bull-prefix.mjs`、锁探针「第二闸本次无对象」前提）；RPO 表按 spec §3.5 三行。**发布与回滚的命令方向要分开写**：发布=`rm -rf X.prev` / `[ ! -d X ] || mv X X.prev` / `mv X.next X`；回滚只出现在「中途回滚」小节。
+- `collab-ops-runbook.md`：新增同款十二步（与备份文档互为副本、同一 commit）；§6 加四条 finding；§13 加 `clear-bull-prefix.mjs`；§15 加八个服务器窗口证据项；客户端 4406/hold **三档**（收到 4406 先导出信封、清 `knownHistoryId` 与 `localStorage['collab:history-id']`；无本地差分→purge 本地库、强刷后从恢复库装载；有本地差分→库留下、刷新后可能把恢复点之后的本地编辑并回画布，这是既有 hold 契约不是恢复失败）。
+- 总目录 Y7 行改写为 v8 口径（八块交付、`trafficTier` 维持 dev-test、主机丢失未设防）。
 - `deploy-server-profile-2026-10.md:245` 的 `pitr-template.conf` 改 `99-y7-pitr.conf`。
 
 - [ ] **Step 4: 跑绿 + 文档门禁**
@@ -1051,7 +1113,7 @@ Expected: 全绿。
 
 ```bash
 git add docs/superpowers/full-stack-backup.md docs/superpowers/collab-ops-runbook.md docs/superpowers/specs/2026-10-06-canvas-yjs-arch-upgrade-review.md docs/superpowers/deploy-server-profile-2026-10.md scripts/deploy-sh-pgrestore.test.mjs
-git commit -m "docs(ops): 事故十二步落两处权威文档（postgres DO/集合全等/不 bump 锁探针/清队列）+ 客户端 4406 一句 + 总目录 Y7 销账"
+git commit -m "docs(ops): 事故十二步落两处权威文档（postgres DO/集合全等/不 bump 锁探针/清队列/第二闸无对象前提）+ 客户端 4406 三档 + 总目录 Y7 销账"
 ```
 
 ---
@@ -1089,7 +1151,7 @@ Expected: FAIL——四项仍 pending。
 - [ ] **Step 4: 跑绿**
 
 Run: `node --test scripts/deploy-sh-pgrestore.test.mjs && node scripts/check-production-charter.mjs && node scripts/check-gate-evidence.mjs; echo "exit=$?"`
-Expected: charter 绿；gate-evidence 在 dev-test 档 `exit=0`（red-honest 预期）。
+Expected: charter 绿；gate-evidence 在 `dev-test` 档**退出码 0**——六份 manifest 若仍红则打印 `red-honest`，若已换新则打印 `PASS（dev-test）`。两者都是通过形态，判据只看退出码与档位。
 
 - [ ] **Step 5: 提交**
 
@@ -1104,19 +1166,29 @@ git commit -m "docs(charter): 四项新机证据落档（pitr/pg-sync-commit/res
 
 > 本任务不用 TDD；每步的判据写进 `gate-evidence/y7-pitr-server-window.txt`。任何一步失败即停，不继续后续步骤。
 
-- [ ] **Step 1:** `mkdir -p /home/ubuntu/flowweb/.data`；建 `walarchive` 组 + 归档目录 2770 + postgres 写入探针（spec §3.1）。
-- [ ] **Step 2:** 建 `flowweb_backup`（LOGIN/REPLICATION/`pg_read_all_data`/`pg_monitor`）+ `.pgpass` 0600（库名 `*`）；两个探针（`pg_basebackup -Fp -X stream`、`SELECT failed_count FROM pg_stat_archiver`）；普通连接失败才补 `pg_hba` 行并 reload；断言 `flowweb` 仍 `rolreplication=false` 且无 `pg_monitor`。
-- [ ] **Step 3:** 备份现有配置；装 `99-y7-pitr.conf`；`systemctl restart postgresql`；`SHOW archive_mode/archive_timeout/checkpoint_timeout`（三值落证据）；`pg_switch_wal` 看新段；跑不一致探针五步并清掉坏文件；确认 `/api/ready` 与 `CollabLease`。
+- [ ] **Step 0（新脚本落地）：** 服务器 `/home/ubuntu/flowweb` **没有 `.git`**，新脚本不会自己出现；也**不走 `./deploy.sh api`**（那会 `migrate deploy` 再 `pm2 startOrReload`）。`scp` 逐件放：
+
+  ```bash
+  scp -i "$KEY" scripts/pg-dump-daily.sh scripts/pg-basebackup-daily.sh scripts/clear-bull-prefix.mjs scripts/check-collab-health.mjs \
+    ubuntu@43.142.181.215:/home/ubuntu/flowweb/scripts/
+  scp -i "$KEY" deploy/postgres/99-y7-pitr.conf ubuntu@43.142.181.215:/tmp/99-y7-pitr.conf
+  ssh -i "$KEY" ubuntu@43.142.181.215 'sudo install -m 0644 -o root -g root /tmp/99-y7-pitr.conf /etc/postgresql/16/main/conf.d/99-y7-pitr.conf && rm /tmp/99-y7-pitr.conf'
+  ```
+
+  `--bits-only` **不覆盖 `scripts/`**；清队列脚本必须来自本次 Y7 提交——为了对齐迁移检出的旧修订里没有这个文件，**不许用旧修订的 tar 把它冲掉**。健康检查脚本若晚于 cron 到位，第二轮巡检看不到四条 finding，V7 会假绿。
+- [ ] **Step 1:** `mkdir -p /home/ubuntu/flowweb/.data`；建 `walarchive` 组 + 归档目录 2770 + postgres 写入探针 + **ubuntu 侧 `sg walarchive -c` 写探针**（失败先 `systemctl restart cron` 再探一次）（spec §3.1）。
+- [ ] **Step 2:** 建 `flowweb_backup`：**带 `PASSWORD`** 的 SQL 落 0600 文件用 `sudo -u postgres psql -f` 执行，执行完立刻 `rm`（`pg_hba` 是 scram-sha-256，没口令两个探针都失败）；`GRANT pg_read_all_data, pg_monitor`；`.pgpass` 0600（库名 `*`，同一口令）；两个探针（`pg_basebackup -Fp -X stream`、`SELECT failed_count FROM pg_stat_archiver`）；普通连接失败才补 `pg_hba` 行并 reload；断言 `flowweb` 仍 `rolreplication=false` 且无 `pg_monitor`。
+- [ ] **Step 3:** 备份现有配置；`99-y7-pitr.conf` 已在 Step 0 放好；`systemctl restart postgresql`；`SHOW archive_mode/archive_timeout/checkpoint_timeout`（三值原样落证据）+ `SELECT name, setting FROM pg_settings WHERE name IN ('archive_timeout','checkpoint_timeout')`（纯秒，算术口径）；`pg_switch_wal` 看新段；跑不一致探针五步并清掉坏文件；确认 `/api/ready` 与 `CollabLease`。
 - [ ] **Step 4:** 手工跑一份非空 `daily-*.dump` 与一份 `base-*`；再装三条 cron（`.data` 已存在）。
 - [ ] **Step 5:** PITR 演练 55432：插探针（base 之后）→ 取提交后下一拍 `clock_timestamp()` 做 target（`inclusive=on`）→ `pg_switch_wal` → 等段进归档 → 起临时实例（`recovery.signal` + 自带 `hba_file`/`ident_file`，`recovery_target_action=pause`）→ 断言探针行在、生产 `data_directory` 不变 → 停、删目录、`DROP` 探针表。
-- [ ] **Step 6:** dump 演练 55433：`initdb` 空集群 → 自建 `flowweb` 角色（口令从 `.env` 读进 0600 文件）→ `pg_restore` 保留属主 → 断言六对象（含 `SystemHistory.historyId` 非空）→ `dropdb`、停、删目录。
+- [ ] **Step 6:** dump 演练 55433：`initdb` 空集群 → 自建 `flowweb` 角色（口令从 `apps/api/.env` 读进 0600 文件再喂 psql，不进 shell 历史）→ `pg_restore` 保留属主 → 断言六对象（含 `SystemHistory.historyId` 非空）→ `dropdb`、停、删目录。
 - [ ] **Step 7:** `flowai` 只跑 `mc version info`；三态在 `flowai-versioning-probe`，做完删桶；证据写两句（同盘误删/覆盖由版本化覆盖；主机丢失未设防）。
 - [ ] **Step 8:** 四项 charter evidence 换新（Task 12 Step 3）。
 - [ ] **Step 9:** 手工 `scp` unit + `daemon-reload` + `restart flowweb-pm2`；`systemctl show flowweb-pm2 -p MemoryMax` = `2306867200`；确认 ready。
-- [ ] **Step 10:** 事故工序预演（V9 取证面）：
-  - 生产 unit 停止段：摘 cron（空表 `|| true`）→ `systemctl stop flowweb-pm2` → 立刻写 `restore.lock` → 30 秒 `ActiveState=inactive` + `ps` 行首锚无残留 → 删锁 → `start` → ready → 装回 cron。
-  - 生产 unit 锁探针（**不 bump**）：写锁 → 启动 → 断言 `/api/ready` 非 ready 且 journal 有 `wal_recovery_blocked` → 停 → 删锁 → 再启动 → ready。
-  - 临时实例（55432）：**用 postgres** 跑 DO 块（零行回滚、`owner` 非空回滚、`expiresAt` 未来再清掉三断言）；`clear-bull-prefix.mjs`（脚本测试先绿才跑）；断言 `bull:*` = 0。
+- [ ] **Step 10:** 事故工序预演（V9 取证面），三段：
+  - **生产 unit 停止段**：摘 cron（空表 `|| true`，有内容才 `crontab -r`）→ `systemctl stop flowweb-pm2` → **立刻写 `restore.lock`**（赶在 `RestartSec=5` 空窗之前）→ 30 秒 `ActiveState=inactive` + `ps` 行首锚无残留 → 删锁 → `start` → ready → 装回 cron。
+  - **生产 unit 锁探针（不 bump）**：**先取证**——spool 里存在至少一个当前代段且段头 `lastWriteAtMs` 严格大于 `SystemHistory.epochStartedAt`；没有就记「**第二闸本次无对象**」，不记通过、不造段。有对象才：写锁 → 启动 → 断言 `/api/ready` 非 ready 且 journal 有 `wal_recovery_blocked` → 停 → 删锁 → 再启动 → ready。
+  - **临时实例（55432）**：**用 postgres** 跑 DO 块（零行回滚、`owner` 非空回滚、`expiresAt` 未来再清掉三断言）；`clear-bull-prefix.mjs`（脚本测试先绿才跑）；断言 `bull:*` = 0。
 - [ ] **Step 11:** 第二轮巡检：`pg-archiver-failed`/`pg-archiver-stalled`/`backup-age`/`base-backup-age` 不得出现（首轮 insuff 基线除外）。
 - [ ] **Step 12:** 收尾：`pnpm verify` 全绿；工作树干净；`crontab -l` 三行；证据文件提交。
 
@@ -1126,16 +1198,15 @@ git commit -m "docs(charter): 四项新机证据落档（pitr/pg-sync-commit/res
 
 | spec 判据 | 任务 |
 |---|---|
-| §9 V1（cron 三行 + `.data`） | T13-1/4 |
-| §9 V2（archive_mode/timeout/base/角色两探针/fsync 命令/不一致五步） | T8、T9、T13-2/3/4 |
+| §9 V1（cron 三行 + `.data`） | T13-0/1/4 |
+| §9 V2（archive_mode/timeout/base/角色两探针/文件+目录 sync/不一致五步/`sg` 写探针） | T8、T9、T13-1/2/3/4 |
 | §9 V3（临时实例 `hba_file`+`recovery.signal`+pause+dump 六对象） | T13-5/6 |
 | §9 V4（charter 四项 + 无作废 + 两层） | T12、T11 |
 | §9 V5（2200M + 无 nice + 反向断言 + runbook） | T1、T10 |
 | §9 V6（trafficTier dev-test + gate-evidence 红相） | T2、T12 |
 | §9 V7（四条 finding 不出现） | T6、T13-11 |
 | §9 V8（verify 绿 + 两个新测试在链里） | T2/T4/T5/T6 的提交 + T13-12 |
-| §9 V9（十二步七条锚） | T4、T6、T11、T13-10 |
-
+| §9 V9（十二步七条锚 + 第二闸无对象前提） | T4、T6、T11、T13-10 |
 ## 出口判据（对应 spec §9）
 
 - `pnpm verify` 全绿（36 步），工作树干净。
