@@ -42,7 +42,7 @@ mapfile -t BASES < <(find "$BACKUP_DIR" -maxdepth 1 -type d -name 'base-*' | LC_
 [[ ${#BASES[@]} -gt 0 ]] || die "base-* 族为空（不应发生）"
 oldest=${BASES[0]}
 oldest_label=$oldest/backup_label
-oldest_seg=$(sed -n 's/.*START WAL LOCATION:.*(file \([0-9A-F]\{24\}\).*/\1/p' "$oldest_label" | head -1)
+oldest_seg=$(sed -n 's/.*START WAL LOCATION:.*(file \([0-9A-F]\{24\}\).*/\1/p' "$oldest_label" | head -1 || true)
 if [[ $oldest_seg =~ ^[0-9A-F]{24}$ ]]; then
   # 命令失败（段名、权限）维持只警告、不多删。
   "$ARCHIVECLEANUP" /var/lib/postgresql/wal-archive "$oldest_seg" || log "WARNING pg_archivecleanup 失败（只多留 WAL）"

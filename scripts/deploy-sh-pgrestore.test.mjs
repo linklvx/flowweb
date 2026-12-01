@@ -66,6 +66,7 @@ test('pg-basebackup-daily.sh 契约：-Fp -X stream、无 --no-slot、.partial �
   const p = path.join(ROOT, 'scripts/pg-basebackup-daily.sh');
   const s = readFileSync(p, 'utf8');
   assert.match(s, /pg_basebackup -D "\$PARTIAL" -Fp -X stream/);
+  assert.ok(!/\s-z\b|--compress/.test(s), '不得用 -z/--compress（plain 格式）');
   assert.ok(!s.includes('--no-slot'), '不加 --no-slot（wal_keep_size=0 会让长备份失败）');
   assert.ok(!s.includes('--dbname'), '连接只走 PGHOST/PGPORT/PGDATABASE/PGUSER——不带 --dbname/URL');
   assert.ok(!/DATABASE_URL/.test(s), '不读 DATABASE_URL');
@@ -77,11 +78,18 @@ test('pg-basebackup-daily.sh 契约：-Fp -X stream、无 --no-slot、.partial �
   assert.match(s, /ARCHIVECLEANUP/, 'archivecleanup 走变量+兜底路径（cron PATH=/usr/bin:/bin 上没有它）');
   assert.match(s, /die "pg_archivecleanup 不在 PATH，也不在 \/usr\/lib\/postgresql\/16\/bin/, '二进制缺失即 die、不开始备份');
   assert.match(s, /85/, '水位门');
+  assert.match(s, /\(\( used <= WATERMARK_PCT \)\) \|\| die/, '超水位必须 die（不是只记日志）');
+  const acAt = s.indexOf('ARCHIVECLEANUP=$(command -v');
+  const bbAt = s.indexOf('pg_basebackup -D');
+  assert.ok(acAt > 0 && bbAt > 0 && acAt < bbAt, 'pg_archivecleanup 二进制检查必须在 pg_basebackup 之前（找不到即 die、不开始备份）');
   const rmAt = s.indexOf('rm -rf "$BACKUP_DIR"/.base-*.partial');
   const probeAt = s.indexOf('used=$(df --output=pcent');
   assert.ok(rmAt >= 0 && probeAt >= 0 && rmAt < probeAt, '先 rm .partial 再探水位——失败的 plain 目录自己就能顶过 85%，先探测后删除会让下一次运行永远删不掉它');
   assert.match(s, /\[\[ \$used =~ \^\[0-9\]\+\$ \]\] \|\| die/, 'used 不是整数就 die（探测失败不当成 0）');
   assert.ok(!/used=0\b/.test(s), '不得把 used 设成 0 继续');
+  assert.match(s, /\[\[ -f \$label \]\] \|\| die "缺 backup_label/, '缺 backup_label 即 die');
+  assert.match(s, /\[\[ \$seg =~ \^\[0-9A-F\]\{24\}\$ \]\] \|\| die "START WAL LOCATION 解析失败/, '24hex 不符即 die');
+  assert.match(s, /mv "\$PARTIAL" "\$FINAL"/, '发布动作必须存在（.partial → base-<ts>）');
   assert.match(s, /\.partial/);
   execFileSync('bash', ['-n', p]);
 });
