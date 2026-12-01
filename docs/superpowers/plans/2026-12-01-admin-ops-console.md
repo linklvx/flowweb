@@ -1,4 +1,4 @@
-# 管理后台运维看板 Implementation Plan
+# 管理后台运维看板 Implementation Plan（v4）
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
@@ -9,6 +9,15 @@
 **Tech Stack:** NestJS controller+service；antd `Descriptions`/`Tabs`/`Form` + `PageContainer`（`ProLayout` 已是管理后台外壳，不用 `ProTable`）；vitest（api 单测 + web RTL）；node:test（巡检脚本）；`node:child_process.execFile`（API）/`execFileSync`（cron 脚本）。
 
 **Spec:** `docs/superpowers/specs/2026-12-01-admin-ops-console-design.md`（v4）
+
+## 版本史（plan 与 spec 同版号推进；只记改了什么，规则以正文为准）
+
+| 版 | 提交 | 改动 |
+|---|---|---|
+| v1 | `e4dae529` | 10 任务 TDD 初稿（采集六块/日志逃逸防线/单键设置/巡检改读表/env 白名单/前端三块/出口验证） |
+| v2 | `8c425503` | 首轮八处契约勘正：psql 环境继承保 `HOME`、复用 `COLLAB_HEALTH_BACKUP_DIR`、归档两条 SQL 分开、cron 整行全等、失败只用三句固定文案、心跳读 mtime、日志尾读、新键两道门 |
+| v3 | `25e6b1dd` | 第二轮七条：API 侧异步 `execFile`、非零退出码先于解析、psql argv 带 `-X`、围栏四键插在 `NODE_ENV`/`PORT` 之间（93→99）、尾读与整读两种模式（`statFn.size`）、runbook 断言搬到 Task 9、Task 7 的 `vi.hoisted` mock 与刷新按钮 |
+| v4 | `299f2df5` | 第三轮六处 + 两处小的：心跳夹具 `mtimeMs` 改 `999_999_999_000`（`ageSeconds` 真为 1）；尾读半行断言反转为「首行完整、行数 500、`endsWith('0799')`」；`readTail` 夹紧 `len = Math.min(tailBytes, size)` + 整读 1 MiB 先抛 `FILE_TOO_LARGE`；拆三个错误分类器（exec / 读文件 / 读目录）；抽 `settleExecFile` 纯函数并先判 `killed`；`Tabs` 只挂当前面板；`ops.service.spec.ts` 的 `ROOT` 改六层；巡检测试用 `assert.equal` |
 
 ## Global Constraints
 
