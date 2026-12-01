@@ -1,4 +1,4 @@
-<!-- doc-status: draft | created: 2026-12-01 | v3=2026-12-01 | 正文是唯一有效规则 -->
+<!-- doc-status: draft | created: 2026-12-01 | v4=2026-12-01 | 正文是唯一有效规则 -->
 
 # 管理后台运维看板 设计 spec
 
@@ -50,7 +50,7 @@ SELECT current_setting('archive_mode'), (SELECT setting FROM pg_settings WHERE n
 
 **psql 两侧共用同一组参数**：`['-X', '-tA', '-F', '|', '-c', sql]`。`-X` 保证 psql 不读 `~/.psqlrc`（否则 `fieldsep` 一改，归档拆列就错）；`HOME` 仍要保留，`.pgpass` 是 libpq 读的，不受 `-X` 影响。不加 `-1`——一条 `-c` 就是 autocommit。
 
-**备份目录复用 `COLLAB_HEALTH_BACKUP_DIR`**，不要为看板另立目录键——否则看板和 `backup-age` 各看一个目录。匹配规则与 `readBackupMtimes` 一致：`daily-` 前缀且以 `.dump` 结尾；`base-` 只看前缀，目录和文件都算，不按 `isDirectory()` 过滤。没有匹配是 `null`，**目录不可读才是采集失败**。
+**备份目录复用 `COLLAB_HEALTH_BACKUP_DIR`**，不要为看板另立目录键——否则看板和 `backup-age` 各看一个目录。匹配规则与 `readBackupMtimes` 一致：`daily-` 前缀且以 `.dump` 结尾；`base-` 只看前缀，目录和文件都算，不按 `isDirectory()` 过滤。**目录不存在（ENOENT）是「这台环境没有」；EACCES 和其他错误是「采集失败」；目录在但没有匹配文件，两个 mtime 都是 `null`。**
 
 **非零退出码在解析之前判定。** 空 stdout 再去 `split`，psql 认证失败会被误标成「采集结果无法解析」。
 
@@ -61,6 +61,12 @@ SELECT current_setting('archive_mode'), (SELECT setting FROM pg_settings WHERE n
 | 其他非零退出码、超时、其余异常 | 采集失败 |
 
 唯一例外：`crontab` 的 `status === 1` 且 stdout 去空白后为空，是空表（`ok: true`，三个布尔全 `false`）。
+
+**执行采集与读文件是两个分类器，不要合成一个。「采集失败」只属于子进程；读文件失败里只有 ENOENT 是「这台环境没有」。**
+
+- 执行采集：先 `await`；拒绝时 `code === 'ENOENT'` →「这台环境没有」，其余拒绝 →「采集失败」。resolve 后先看 `status`：非 0（crontab 空表例外）→「采集失败」；status 为 0 才进入解析，解析哨兵 →「采集结果无法解析」。
+- 读文件（charter）：ENOENT →「这台环境没有」；超过 1 MiB 上限（`FILE_TOO_LARGE`）、`SyntaxError`、`trafficTier` 不是字符串 →「采集结果无法解析」。
+- 读目录（备份）：ENOENT →「这台环境没有」；EACCES 及其余 →「采集失败」。
 
 **失败文案只有三句，不回传 `error.message`，也不回传 stderr。** psql 认证失败的原文带有 `password`，原样下发会撞上 §4 的「响应不得出现 password」——这条只有负向断言盖得住，成功路径的 JSON 断言盖不住。
 
@@ -84,11 +90,13 @@ SELECT current_setting('archive_mode'), (SELECT setting FROM pg_settings WHERE n
 
 1. **先判名字**。`name` 不在白名单时，任何 `fs` 调用之前就 `400「未知日志」`。
 2. **词法路径**必须落在 `<root>/.data/` 下且文件名等于白名单。
-3. **再 `realpath`**。`.data` 或文件 `ENOENT` → `{ content: '', missing: true, truncated: false }`；`realpath` 结果逃出 `.data/` → `400「日志路径逃逸」`。
+3. **再 `realpath`**。`.data` 或文件 `ENOENT` → `{ content: '', missing: true, truncated: false, truncatedBy: null }`；`realpath` 结果逃出 `.data/` → `400「日志路径逃逸」`。
 
-**日志只读末尾 256KB**：带 `tailBytes: 262144` 打开文件，只读窗口。文件大于窗口时，丢掉窗口开头第一个换行之前的半行；文件不超过窗口时保留首行。再留最后 500 行；仍超过 256KB 就从头部丢。`truncated = size > 262144`。**禁止 `readFileSync` 整文件**——巡检日志没有轮转，整读会顶满 `flowweb-pm2` 的 `MemoryMax`。
+**日志只读末尾 256KB**：带 `tailBytes: 262144` 打开文件，只读窗口。**窗口长度 `len = Math.min(tailBytes, size)`，从 `size - len` 读**——不夹紧时小于 256KB 的日志（新机就是这样）偏移为负，`readSync` 抛错，整条日志接口 500。文件大于窗口时，丢掉窗口开头第一个换行之前的半行；文件不超过窗口时保留首行。再留最后 500 行；仍超过 256KB 就从头部丢。**`truncated` 在两种情况下为真，文案分开**：文件大于 262144 字节 →「已截断（末尾 256KB）」；否则 500 行上限丢掉了更早的行 →「已截断（末尾 500 行）」。**禁止 `readFileSync` 整文件**——巡检日志没有轮转，整读会顶满 `flowweb-pm2` 的 `MemoryMax`。
 
-页面三个标签，**各带一个「刷新」按钮，只重拉当前标签**，不做轮询。状态区只在进入页面时请求一次。
+**不带 `tailBytes` 是整读模式**（charter 用）：`size > 1_048_576` 时在读内容之前抛 `FILE_TOO_LARGE`；否则从偏移 0 读全文件。`closeSync` 放 `finally`。
+
+页面三个标签，**只挂载当前标签的面板**（antd 5.22.5 默认保留未激活面板，三个「刷新」会让按角色查按钮的测试直接失败），**各带一个「刷新」按钮，只重拉当前标签**，不做轮询。当前标签第一次显示时拉一次，点「刷新」再拉一次，参数只有当前 name。状态区只在进入页面时请求一次。
 
 响应和日志正文里不回传 `DATABASE_URL`、`REDIS_URL`、`.pgpass`、短信密钥。本批不改日志格式；Y7 已经让 dump 不再把连接串放进命令行。
 
@@ -103,7 +111,7 @@ SELECT current_setting('archive_mode'), (SELECT setting FROM pg_settings WHERE n
 - `GET` 返回这个键的当前值和 `updatedAt`。没有行则值为空串。
 - **`ALERT_SMS_TO` 不进 `SettingsService` 的 `sms` 分组。** 那个分组是「库没有就读环境变量」；放进去会把刚收成单源的号码做回双源。
 
-巡检脚本 `scripts/check-collab-health.mjs` 的收件号只读这一行：`SELECT value FROM "SystemSetting" WHERE key = 'ALERT_SMS_TO'`——**一条 autocommit 的 `SELECT`，不是事务**。查不到、空串、只有空白都返回 `null`（不发短信），退出码规则不变。脚本不再读 `process.env.ALERT_SMS_TO`（注释里也不留这个串，`ENV_KEYS` 数组体里也不留）。密钥、模板、签名仍读环境变量。
+巡检脚本 `scripts/check-collab-health.mjs` 的收件号只读这一行：`SELECT value FROM "SystemSetting" WHERE key = 'ALERT_SMS_TO'`——**一条 autocommit 的 `SELECT`，不是事务**。查不到、空串、只有空白都返回 `null`（不发短信），退出码规则不变。**查询失败也返回 `null`，且不把异常写进日志**——巡检里归档查询的 catch 会把 `e.message` 打进日志，psql 认证失败的原文里有 `password`，而页面会尾随这份日志；新的收件号查询不要抄那个 catch。脚本不再读 `process.env.ALERT_SMS_TO`（注释里也不留这个串，`ENV_KEYS` 数组体里也不留）。密钥、模板、签名仍读环境变量。
 
 `flowweb_backup` 在 PostgreSQL 16 已有 `pg_read_all_data`，`SELECT "SystemSetting"` 现在就能读。不授新权限，不做迁移。
 
@@ -126,7 +134,7 @@ SELECT current_setting('archive_mode'), (SELECT setting FROM pg_settings WHERE n
 ## §5 实现边界
 
 - 新增 `apps/api/src/modules/admin/ops/`（controller + service）和 `apps/web/src/pages/admin/pages/OpsPage.tsx`。侧栏和 `router.tsx` 各加一项。
-- **API 侧采集一律异步 `execFile`**：`encoding: 'utf8'`、`timeout: 5000`、`maxBuffer: 1048576`、`env` 见下。回调里 `err.code === 'ENOENT'` → reject 一个只带 `code: 'ENOENT'` 的错误；超时（`killed` 或 `ETIMEDOUT`）→ reject 一个不含 stderr 的错误；其余情况一律 resolve `{ stdout, status }`，`status` 取数字退出码，没有则 0。`err.message` 和 `stderr` 不进入 reject 的 Error，也不进入返回值。服务里 `await` 该函数。
+- **API 侧采集一律异步 `execFile`**：`encoding: 'utf8'`、`timeout: 5000`、`maxBuffer: 1048576`、`env` 见下。回调收成一个纯函数 `settleExecFile(err, stdout)`（导出以便直测）：**先看 `killed`**——为真则 reject（超时，Node 24 上 `code` 是 null、`signal` 是 SIGTERM，超时不是字符串 `ETIMEDOUT`）；再看 `code === 'ENOENT'` → reject 一个只带 `code: 'ENOENT'` 的错误；其余情况一律 resolve `{ stdout, status }`，`status` 取数字退出码，没有则 0。`err.message` 和 `stderr` 不进入 reject 的 Error，也不进入返回值。服务里 `await` 该函数。
 - **巡检脚本是独立进程，维持 `execFileSync`，超时 10 秒**，参数数组写死、不经过 shell。
 - **psql 环境必须继承再补四个缺省**：`{ ...process.env, PGHOST: blankToDefault(process.env.PGHOST, '127.0.0.1'), PGPORT: …, PGDATABASE: …, PGUSER: … }`。这样 `HOME` 还在，psql 才能找到 `~/.pgpass`。**只传四个 `PG*` 会把 `HOME` 丢掉，库里有号码时短信仍发不出，而且失败被折成「不发」，退出码看起来正常。** `blankToDefault` 把未设、空串、纯空白都折成缺省——`??` 留不住空串，`FLOWWEB_ROOT=` 会把日志根解析到错误位置。schema 仍是 `z.string().optional()`，因为校验结果不会写回 `process.env`。
 - 新 env 键要过**两道门**，不是只登记 census：
@@ -155,10 +163,11 @@ SELECT current_setting('archive_mode'), (SELECT setting FROM pg_settings WHERE n
 - `status` 在采集函数被注入失败时，失败项只出现三句固定文案之一，其他项仍在；`psql` 返回 `{ stdout: '', status: 2 }` 时归档块是「采集失败」，整段 JSON 不含 `password`。
 - `df` 夹具带 GNU 表头（`Use%\n 42%\n`）——只喂 `42%` 会让「取第一行」的实现在 Ubuntu 上永远解析失败。
 - `lastArchivedAtMs` 接受小数（`Number.isFinite`）；`archiveTimeoutS`/`failedCount` 非整数是解析失败。
-- 日志：名字先判、`realpath` 逃逸、`ENOENT` missing、尾读半行丢弃、`truncated = size > 262144`、整读上限 1 MiB（charter 走整读）。
+- 日志：名字先判、`realpath` 逃逸、`ENOENT` missing、尾读半行丢弃、两种 `truncated` 文案、`tailBytes` 大于文件（10 字节文件 + `tailBytes: 262144` 不抛）、整读上限 1 MiB（charter 走整读）、charter 坏 JSON 是「采集结果无法解析」。
+- 工厂回调 `settleExecFile(err, stdout)` 是纯函数，三种实测形状各一测：`ENOENT` 拒绝且新错误上只有 `code`；退出码 2 → `{ stdout, status: 2 }`；`killed: true` 且 `code: null` 拒绝。**先看 `killed` 再看 `code`**——超时不是字符串 `ETIMEDOUT`，`code: null` 的 `typeof` 是 `object`，`??` 会把它当 0，超时就会被解析成成功。`err.message` 与 stderr 不进拒绝值也不进返回值。
 - `settings.service.ts` 的 `sms` 分组数组不含 `ALERT_SMS_TO`。
 - 巡检脚本：三条——收件号四面（有号码/空/空白/失败）、psql helper（argv 与 HOME）、源码断言（`ENV_KEYS` 数组体无该键）。
-- 页面测试：三块都渲染；保存时只提交 `ALERT_SMS_TO`；保存成功文案是「下一次巡检（最多 5 分钟）生效」；「刷新」只重拉当前标签；无轮询。
+- 页面测试：只挂当前面板（三个「刷新」不同时存在是断言前提）；三块都渲染；保存时只提交 `ALERT_SMS_TO`；保存成功文案是「下一次巡检（最多 5 分钟）生效」；「刷新」在点击后新增 1 次且参数是当前标签；`vi.spyOn(global, 'setInterval')` 断言未被调用；收件号旁显示 `updatedAt`，`null` 表示这行还没写过。
 
 ## §7 顺序与非目标
 
