@@ -1,0 +1,131 @@
+Y7 PITR 服务器窗口证据 — 2026-12-01（新机 43.142.181.215）
+
+环境
+- Linux 6.8.0-138-generic / 4 核 / Mem 3659MB（窗口时 available 2491MB）/ / 69G 已用 7.7G（12%）
+- PostgreSQL 16.15 (Ubuntu 16.15-0ubuntu0.24.04.1)
+- Node v22.23.5 / mc RELEASE.2025-07-21T05-28-08Z
+
+第 1 步 .data 与归档目录
+- mkdir -p /home/ubuntu/flowweb/.data → drwxrwxr-x ubuntu:ubuntu（此前不存在，三条 cron 会静默失败）
+- groupadd --system walarchive → walarchive:x:987:ubuntu
+- /var/lib/postgresql/wal-archive → drwxrws--- postgres:walarchive（2770，setgid）
+- postgres 写入探针：touch/rm .write-probe → OK
+- ubuntu 侧 sg walarchive -c 写入探针：touch/rm .ubuntu-probe → OK（无需重启 cron，会话组已生效）
+
+第 2 步 flowweb_backup 角色（口令 [A-Za-z0-9]×32，read -rs 读入变量，0600 文件经 ubuntu 侧 shell 重定向喂 psql stdin，执行后立刻删除）
+- CREATE ROLE flowweb_backup LOGIN REPLICATION PASSWORD '***' → CREATE ROLE
+- GRANT pg_read_all_data, pg_monitor TO flowweb_backup → GRANT ROLE
+- 角色属性：flowweb_backup rolcanlogin=t rolreplication=t，成员资格 pg_read_all_data + pg_monitor（2 项）
+- 应用角色未扩权：flowweb rolreplication=f，角色成员数 0
+- .pgpass：-rw------- ubuntu:ubuntu，内容 127.0.0.1:5432:*:flowweb_backup:<口令>（库名 * —— pg_basebackup 查口令的库名是 replication）
+- 探针 1 pg_basebackup -D /tmp/y7-bb-probe -Fp -X stream → OK（临时槽自建自删）
+- 探针 2 SELECT failed_count FROM pg_stat_archiver → 0
+- 探针 3 普通连接 SELECT 1 → 1（pg_hba 现有 host 行已覆盖，未新增行、未 reload）
+
+第 3 步 PITR 启用
+- 备份 /etc/postgresql/16/main/postgresql.conf → /home/ubuntu/backups/postgresql.conf.bak-<ts>
+- 安装 /etc/postgresql/16/main/conf.d/99-y7-pitr.conf（0644 root:root）：
+  wal_level = replica
+  archive_mode = on
+  archive_timeout = 300
+  archive_command = 'F="/var/lib/postgresql/wal-archive/%f"; if [ -f "$F" ]; then /usr/bin/cmp -s "%p" "$F"; else /bin/cp "%p" "$F.tmp" && /bin/sync "$F.tmp" && /bin/mv "$F.tmp" "$F"; fi && /bin/sync /var/lib/postgresql/wal-archive'
+- systemctl restart postgresql → active
+- SHOW（给人看，原样落档）：archive_mode=on / archive_timeout=5min / checkpoint_timeout=5min / wal_level=replica / synchronous_commit=on / fsync=on / full_page_writes=on / data_directory=/var/lib/postgresql/16/main
+- pg_settings.setting（算术口径，纯秒）：archive_timeout=300 unit=s / checkpoint_timeout=300 unit=s
+- 重启后 /api/ready={"ready":true,"redis":"up","epoch":"8",...}，CollabLease scope=primary 仍持有
+
+第 3 步不一致探针（五步，打在即将归档的当前段）
+- 1) pg_walfile_name(pg_current_wal_lsn()) → 000000010000000000000005
+- 2) postgres 用户预放同名坏文件 16 字节内容 → -rw-rw-r-- postgres:walarchive（属主必须是 postgres，cmp 才读得到）
+- 3) pg_switch_wal() → 0/5001AF8；failed_count 0 → 3（STEP3 OK：failed_count 增加）
+- 4) 移走坏文件 → 归档器自行重试，归档目录出现 16777216 字节完整段（STEP4 OK：正确段替换）；pg_stat_archiver last_archived_wal=000000010000000000000005 last_archived_time=2026-12-01 15:24:44.742029+08
+- 5) failed_count 3 → 3（STEP5 OK：不再增加）
+- 清场后归档目录：000000010000000000000007 / 000000010000000000000007.00000028.backup / 000000010000000000000008 / 000000010000000000000009 / 00000001000000000000000A
+- pg_stat_archiver 终值：archived_count=7 failed_count=3 last_archived_wal=00000001000000000000000A last_archived_time=2026-12-01 15:31:22.607437+08
+
+第 4 步 首份备份与三条 cron
+- 手工 daily：pg-dump-daily.sh → /home/ubuntu/backups/daily-20261201152510.dump（228751 bytes），水位 12%<=85% 通过
+- 手工 base：sg walarchive -c 'bash scripts/pg-basebackup-daily.sh' → /home/ubuntu/backups/base-20261201152510（起始段 000000010000000000000007），done OK；证据中无 "WARNING pg_archivecleanup" 行
+- crontab 备份：/home/ubuntu/backups/crontab.bak-20261201152531（原表为空，crontab -l 退出 1 已用 || true 容忍）
+- 装三条 cron（crontab -l 恰三行）：
+  */5 * * * * cd /home/ubuntu/flowweb && /usr/bin/node scripts/check-collab-health.mjs >> .data/collab-health.log 2>&1
+  17 3 * * * cd /home/ubuntu/flowweb && PATH=/usr/bin:/bin /usr/bin/bash scripts/pg-dump-daily.sh >> .data/pg-dump-daily.log 2>&1
+  47 3 * * * cd /home/ubuntu/flowweb && PATH=/usr/bin:/bin /usr/bin/bash scripts/pg-basebackup-daily.sh >> .data/pg-basebackup-daily.log 2>&1
+
+第 5 步 PITR 演练（55432，pause，不 promote）
+- 时序：base 转正（base-20261201152510）之后在生产库插探针
+  CREATE TABLE y7_pitr_probe(id int primary key, at timestamptz not null)
+  INSERT ... VALUES (1, clock_timestamp()) ON CONFLICT DO UPDATE SET at=excluded.at
+- 探针值 probe_at=2026-12-01 15:25:41.953791+08
+- 首次尝试失败（记录在案）：取「提交后下一拍」15:25:41.995897+08 作 target，但目标时刻之后没有任何 WAL 记录，恢复走到 WAL 末尾后报
+  FATAL: recovery ended before configured recovery target was reached
+  结论：target 之后必须有 WAL 才能验证「停在目标时刻」——spec §3.8 的时序判据需补这一步（已在证据记录，非实现缺陷）
+- 补做：target 之后制造 WAL（建表/插入/删表 + pg_switch_wal），段 000000010000000000000009 进归档
+- 新 target=2026-12-01 15:25:42.453791+08（探针提交后 0.5s，有 009 段覆盖其后 WAL），recovery_target_inclusive=on
+- 临时实例：/tmp/y7-pitr-drill-20261201152633/{conf,data}；data 从 base-20261201152510 复制；删 postmaster.pid、保留 backup_label；data 内 touch recovery.signal
+- 配置：data_directory/hba_file/ident_file 均指向 /tmp 下；port=55432；listen_addresses=127.0.0.1；unix_socket_directories=/tmp；shared_buffers=64MB；hot_standby=on；restore_command='cp /var/lib/postgresql/wal-archive/%f %p'；recovery_target_time=<上值>；recovery_target_inclusive=on；recovery_target_action=pause
+- 自带 pg_hba.conf 两行：local all postgres peer / host all postgres 127.0.0.1/32 trust；pg_ident.conf 空文件
+- pg_ctl start → server started；等 pause → PAUSED after 1s；pg_is_in_recovery()=t，pg_get_wal_replay_pause_state()=paused
+- 断言 A：55432 上能读到探针行 → 2026-12-01 07:25:41.953791+00（与 probe_at 一致）
+- 断言 B：目标时刻之后的表不存在 → to_regclass('public.y7_post_probe') is null = t（证明真停在目标时刻）
+- 断言 C：生产 SHOW data_directory 仍 /var/lib/postgresql/16/main；演练实例 data_directory=/tmp/y7-pitr-drill-20261201152633/data
+- 断言 D：恢复后还原脚本恢复期错误恢复说明：见上文首次失败记录
+- 未 promote（recovery_target_action=pause 保持）；停止实例、删目录、DROP 生产库 y7_pitr_probe；55432 释放
+- 生产库未碰：演练期间仅在生产库做「插探针行 + 制造 WAL + 删探针表」三件事，均不在恢复窗内
+
+第 6 步 dump 演练（55433，initdb 空集群）
+- initdb -D <dir>/data -E UTF8 --locale=en_US.UTF-8 --lc-collate=en_US.UTF-8 --lc-ctype=en_US.UTF-8 → OK
+- 自带 postgresql.conf（data_directory/hba_file/ident_file 指向 /tmp 下、port=55433、listen=127.0.0.1、socket=/tmp、shared_buffers=64MB）+ 两行 pg_hba.conf
+- 自建角色：口令从 apps/api/.env 的 DATABASE_URL 提取到 0600 文件后喂 psql stdin（不进 shell 历史）→ CREATE ROLE flowweb
+- createdb -O flowweb flowweb；pg_restore -d flowweb daily-20261201152510.dump（postgres 执行、保留属主）→ exit 0
+- 六对象断言：CanvasProject=t / CanvasDoc=t / CanvasDocSnapshot=t / CanvasDocUpdate=t / CollabLease=t / SystemHistory=t
+- SystemHistory.historyId 非空 → t
+- 属主保留：CanvasDoc|flowweb、SystemHistory|flowweb
+- dropdb + pg_ctl stop + rm -rf；55433 释放
+
+第 9 步 unit MemoryMax
+- 备份 /etc/systemd/system/flowweb-pm2.service → /home/ubuntu/backups/flowweb-pm2.service.bak-<ts>
+- scp deploy/flowweb-pm2.service → install 0644 root:root → daemon-reload → restart flowweb-pm2
+- systemctl show：MemoryMax=2306867200（=2200M）、MemorySwapMax=134217728（=128M）、ActiveState=active
+- ready after 1s={"ready":true,"redis":"up","epoch":"9",...}；CollabLease primary 持有
+
+第 10 步 事故工序预演（四段）
+段 A 停止证明（生产 unit）
+- crontab -l > crontab.bak-20261201152834（|| true）；有内容 → crontab -r
+- systemctl stop flowweb-pm2 → 立刻写 restore.lock（/home/ubuntu/flowweb-data/collab-spool/restore.lock）
+- 连续 30 秒：ActiveState 每次均为 inactive，且 ps 行首锚检查每轮为空 → 输出 inactive-30s-no-process OK
+- 删锁 → systemctl start → ready after 4s → crontab 装回（3 行）
+段 B 锁探针（不 bump）
+- epochStartedAt(ms)=1795982388743；current historyId=f9327a44-9ad7-4ffb-8fe7-1b7a6ea138f8
+- spool 顶层无当前代段（仅有 owner 子目录，无段文件）→ 无 lastWriteAtMs > epochStartedAt 的对象
+- 结论：第二闸本次无对象 —— 本段到此结束，不写锁、不 bump、不清生产队列、不换数据目录（按 spec 不得伪造通过）
+段 C SQL（55432 另起可写实例）
+- 起前 ss -tln 确认 55432 空 → 空 OK
+- 复制 base-20261201152510；删 postmaster.pid 与 recovery.signal（若存在）；保留 backup_label；postgresql.auto.conf 无 restore_command/recovery_target_*
+- 自带 conf（port=55432、listen=127.0.0.1、socket=/tmp、shared_buffers=64MB）+ 两行 pg_hba.conf；chown postgres
+- 可写性核对：pg_is_in_recovery()=f，data_directory=/tmp/y7-do-drill-20261201152937/data
+- SQL①原文 DO → DO，exit=0；historyId f9327a44… → 10ec1347-2d0e-489e-bebc-e43e12a108da（已变）；owner is null=t
+- SQL② WHERE id=2 → ERROR: system history bump affected 0 rows（psql exit=3）；historyId 未变
+- SQL③ 先写 owner='drill-holder' + expiresAt=now()+1h；去掉 SET owner=NULL 只留 EXISTS 的 DO → ERROR: primary lease still held（psql exit=3）；historyId 未变；再跑原文 DO → DO，exit=0；owner is null=t、expiresAt is null=t
+- 反例：flowweb_backup 跑 UPDATE "SystemHistory" → ERROR: permission denied for table SystemHistory
+- 停实例、删目录；55432 释放
+段 D 清队列（服务器 Redis，unit inactive）
+- systemctl stop flowweb-pm2 → ActiveState=inactive，ps 行首锚无残留
+- REDIS_URL=redis://127.0.0.1:6379/0 node scripts/clear-bull-prefix.mjs → scan round 42 keys total 42；第二轮 0 keys → "clear-bull-prefix: 删除 42 键，bull:* = 0" exit=0
+- 再跑一次 → 48 键（段 D 期间 worker 又写入）→ 仍清到 0，exit=0
+- systemctl start → ready after 4s；epoch=12
+- 说明：服务器 apps/api/.env 只有 REDIS_HOST/REDIS_PORT，无 REDIS_URL 键（env.ts 默认 redis://localhost:6379/0）——段 D 用显式 REDIS_URL 传默认值，未改 .env
+
+第 11 步 两轮巡检
+- 第 1 轮：check-collab-health: OK（exit 0）
+- 第 2 轮：check-collab-health: OK（exit 0）
+- 结论：backup-age / base-backup-age / pg-archiver-failed / pg-archiver-stalled 四条均未出现
+
+窗口收尾状态
+- crontab -l 恰三行；.data 在位
+- archive_mode=on、archive_timeout=5min（设置口径 300s）、归档目录有 5 个段 + 1 个 .backup
+- 一份普通格式 base-20261201152510（backup_label 可解析，起始段 000000010000000000000007）+ 一份 daily-20261201152510.dump
+- flowweb_backup 四权齐（LOGIN/REPLICATION/pg_read_all_data/pg_monitor）+ 口令在 .pgpass（库名 *）
+- flowweb 仍 rolreplication=false 且无 pg_monitor
+- systemctl show flowweb-pm2 -p MemoryMax = 2306867200
+- /api/ready 为 ready；CollabLease primary 持有

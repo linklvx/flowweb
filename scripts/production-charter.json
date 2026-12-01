@@ -14,32 +14,32 @@
       "requirement": "PITR（WAL 归档+基础备份）RPO≤5min / RTO≤30min",
       "owner": "FlowWeb Dev",
       "date": "2026-11-03",
-      "status": "pending",
-      "evidence": "【证据作废 2026-11-29：2026-11-14 服务器重装，旧机 101.42.94.107 窗口不可复现；本项退回 pending，须下次服务器窗重取】服务器窗实弹（2026-11-11 ubuntu@101.42.94.107 PG16.14——docs/superpowers/full-stack-backup.md §5.2 六步全走）：归档目录 /home/ubuntu/wal-archive（postgres 属主）+postgresql.conf 备份至 ~/backups/ 后四参合入（wal_level=replica/archive_mode=on/archive_command 幂等形 test -f||cp——T39 修复版模板逐字+**archive_timeout=300**=charter RPO≤5min 的低流量库切段保障）；重启断言 archive_mode=on+archive_timeout=5min+pg_switch_wal() 段落盘（窗口期归档 8 段）；**PITR 恢复实弹**：pg_basebackup 1s→注入探针（备份后 CREATE TABLE+INSERT——WAL 实录）→pg_switch_wal 归档→恢复实例（restore_command 指向归档目录+recovery_target_time+promote）→断言探针行在（**目标时刻已提交数据不丢**）+核心数据在位→base 1s+recovery 1s **RTO≈2s≪30min**；Debian 布局三坑（conf.d include/data_directory 指回生产/conf 在 /etc 不随数据目录）恢复清单随证据落 gate-evidence/server-window-2026-11-11.txt；空间守护=归档与 / 同卷（21% 用量/38G 空闲）纳入既有 >85% 拒部署门巡检口径；**限制诚实登记**：归档同机非异地（机损=归档同失——异地归档 wal-g→对象存储=后续项；与单机无 HA 口径同源）【重取：原文 §5.2 六步；并留下 crontab -l 与 SHOW archive_mode】"
+      "status": "passed",
+      "evidence": "【2026-12-01 新机窗口重取：ubuntu@43.142.181.215（4C/3659MB，PG 16.15），证据 gate-evidence/y7-pitr-server-window.txt】归档目录 /var/lib/postgresql/wal-archive（postgres:walarchive 2770 setgid，postgres 写入探针 + ubuntu 侧 sg walarchive 写入探针双通过）；drop-in /etc/postgresql/16/main/conf.d/99-y7-pitr.conf（仓内 deploy/postgres/99-y7-pitr.conf 同源）：wal_level=replica + archive_mode=on + archive_timeout=300 + archive_command（.tmp 先 sync 再 mv，目录 sync 在 fi 之后用 && 接上——cmp 成功与复制成功都刷目录项）；重启后 SHOW archive_mode=on / archive_timeout=5min / checkpoint_timeout=5min，pg_settings.setting 纯秒 300s/300s（算术口径）；不一致探针五步实弹：pg_walfile_name 取当前段 000000010000000000000005→postgres 预放同名 16B 坏文件→pg_switch_wal 后 failed_count 0→3→移走坏文件后归档器重试产出 16777216 字节完整段且 last_archived_wal=000000010000000000000005→failed_count 3→3 不再增加；基础备份实弹：pg-basebackup-daily.sh（-Fp -X stream 无 --no-slot/无 --dbname）产出 base-20261201152510（起始段 000000010000000000000007，backup_label 可解析），保留 2 份 + pg_archivecleanup 对最老 base 实跑且无 WARNING 行；PITR 恢复实弹（55432 pause 轨，不 promote）：base 之后插探针行（at=2026-12-01 15:25:41.953791+08）→target 取探针提交后一拍 15:25:42.453791+08（inclusive=on）→pg_switch_wal 并等段进归档→临时实例（自带 hba_file/ident_file、data 内 recovery.signal、unix_socket_directories=/tmp）pause 在 paused→探针行可读、目标时刻之后建的表不存在（真停在目标时刻）、生产 SHOW data_directory 仍 /var/lib/postgresql/16/main；演练期间未 promote、未换生产数据目录；RPO 口径三行（已提交事务在 WAL / 当前段丢失且归档成功 ≤5min / 主机整盘丢失未设防）；RTO 本窗口不测（窗口不做生产数据目录对换）；三条 cron 实装（health */5、dump 03:17、base 03:47，crontab -l 恰三行，.data 已建）；flowweb_backup（LOGIN/REPLICATION/pg_read_all_data/pg_monitor + .pgpass 库名 *）两个探针（pg_basebackup、pg_stat_archiver）全过；限制诚实登记：归档同机非异地（机损=归档同失，与单机无 HA 口径同源）；原 2026-11-11 旧机记录仅留 git 历史"
     },
     {
       "id": "pg-sync-commit",
       "requirement": "synchronous_commit=on + 有备库则同步复制验证；单机 Durable=「主库本地提交」诚实口径",
       "owner": "FlowWeb Dev",
       "date": "2026-11-03",
-      "status": "pending",
-      "evidence": "【证据作废 2026-11-29：2026-11-14 服务器重装，旧机 101.42.94.107 窗口不可复现；本项退回 pending，须下次服务器窗重取】服务器窗审计+实证（2026-11-11）：SHOW 四项全绿——synchronous_commit=on+fsync=on+full_page_writes=on（torn-page 防护）+wal_level=replica（PITR 前置就绪——窗口内已开归档）；单机无备库=「主库本地提交」诚实口径（charter 文本原文——无同步复制面可验）；**Durable 恢复实证**=PITR 演练探针不丢（备份后已提交事务经 WAL 重放恢复在位——synchronous_commit=on 语义的恢复面实测，gate-evidence/server-window-2026-11-11.txt）；后续备库出现时同步复制验证随彼时复验【重取：新机 SHOW synchronous_commit / fsync / full_page_writes / wal_level；恢复腿随 pitr 同一次服务器窗】"
+      "status": "passed",
+      "evidence": "【2026-12-01 新机窗口重取：ubuntu@43.142.181.215（PG 16.15），证据 gate-evidence/y7-pitr-server-window.txt】重启后 SHOW 四项：synchronous_commit=on / fsync=on / full_page_writes=on（torn-page 防护）/ wal_level=replica（PITR 前置，窗口内 archive_mode=on 已开）；单机无备库=「主库本地提交」诚实口径（无同步复制面可验，charter 文本维持）；Durable 恢复实证=PITR 演练探针行不丢（base 之后已提交的 y7_pitr_probe 行经 WAL 重放到 recovery_target_time 后在 55432 实例上可读，与插入时刻逐微秒一致）——synchronous_commit=on 的恢复面实测；后续备库出现时同步复制验证随彼时复验"
     },
     {
       "id": "minio-versioning",
       "requirement": "MinIO 对象存储版本化 RPO≤15min",
       "owner": "FlowWeb Dev",
       "date": "2026-11-03",
-      "status": "pending",
-      "evidence": "【证据作废 2026-11-29：2026-11-14 服务器重装，旧机 101.42.94.107 窗口不可复现；本项退回 pending，须下次服务器窗重取】服务器窗实弹（2026-11-11）：生产桶 flowai mc version enable（un-versioned→enabled）+**三态行为实证**（同 key 双 PUT=v1/v2 版本 uid+软删=DeleteMarker v3——**误删/覆盖可恢复面成立**=charter RPO≤15min 版本化口径，粒度实时）+探针全版本清理收尾；擦除 capability detect 双向兼容已测（C4-c2 批：版本化桶=ListObjectVersions 逐版本删含 DeleteMarker+multipart Abort——本地 MinIO 版本化桶 e2e 红⑮；非版本化=DeleteObjects 分支——CI RustFS 承载）→**生产桶开版本化后擦除走版本化全删路径**（更强语义）；runbook §13.1 replication/object-lock 披露面维持（未配置=零披露载荷，配置后自动进指标）【重取：权威备份文档第 4 节三选一——对象级备份 / 异地复制 / 接受风险显式签字；本项不代答】"
+      "status": "passed",
+      "evidence": "【2026-12-01 新机窗口重取：ubuntu@43.142.181.215，证据 gate-evidence/y7-minio-versioning-probe.txt】flowai 桶只读核对：mc stat 显示 Versioning: Enabled、Objects count 0、Versions count 0——本窗口未向 flowai 写入/覆盖/删除任何对象（H 裁定：只允许读）；三态行为实证在专用桶 flowai-versioning-probe（探针结束整桶删除）：同 key 双 PUT 得 v1(c963321e)/v2(ee982b61) 并存→mc rm --version-id 删 v2 后 mc cat --version-id v1 仍读回 v1-content（误删当前版本可恢复）→无 version-id 的 mc rm 只生成 delete marker(7d8bdd37) 而 v1 保留（普通删除不销毁版本）；清场后复核 flowai 仍 0 对象。范围口径：同盘误删/覆盖由版本化覆盖（实测）；主机整盘丢失与 PG 同一条，登记未设防（除非云盘快照已开并有策略记录，本窗口未核实）。擦除 capability detect 双向兼容维持（C4-c2 批：版本化桶走 ListObjectVersions 逐版本删含 DeleteMarker）"
     },
     {
       "id": "restore-drill",
       "requirement": "季度 restore drill，必含两用例：①PITR/pg_dump 恢复后 WAL 不复活（bump historyId→旧段 quarantine→fail-closed→换代再开放写）+忘 bump 时间戳栅栏拦截；②主备切换后 Durable 不丢（单机档=主库本地提交口径的恢复验证）",
       "owner": "FlowWeb Dev",
       "date": "2026-11-03",
-      "status": "pending",
-      "evidence": "【证据作废 2026-11-29：2026-11-14 服务器重装，旧机 101.42.94.107 窗口不可复现；本项退回 pending，须下次服务器窗重取】首次 drill（本地 dev-test 形态 2026-11-04 T31 装置 scripts/drill-fault.mjs 实弹全绿——commit 3ac21213：①pg_dump 恢复→bump historyId→旧 WAL 真段 quarantine 不复活〔内容级 rollback 帧零复活〕+spec §8.1 处置序全链+忘 bump+restore.lock→时间戳栅栏 recoverySuspect 拦截 fail-closed〔T31-P1 epoch 时区漂移根修后实弹〕②同代 PITR 恢复→旧 hid 客户端重连→onAuthenticate 先比 historyId→4406 terminal+服务端重放零复活）+【以下服务器形态复演腿作废 2026-11-29：旧机窗口重装后不可复现；本地腿仍然有效，不构成本项 passed。重取=新机 PITR / pg_dump 双轨】**服务器形态复演（2026-11-11 服务器窗——基础设施面双轨实弹）**：PITR 轨=pg_basebackup→WAL 重放至recovery_target_time→探针行断言（已提交不丢）→promote（RTO≈2s）；pg_dump 轨=dump 0s（208K）→scratch 库恢复 2s→三断言（CanvasProject 在位/SystemHistory historyId 非空/迁移 22 笔全在档）→scratch 清理；应用链 bump/quarantine 语义=T31 本地实弹分层登记（装置=本地自拉形态设计——服务器基础设施面+本地应用链两层合覆盖）；**季度 cadence**=下季度复演（runbook §13 恢复面登记；restore-reerase 重放面=C4 卡红⑱ 本地实弹+服务器桶版本化后 capability 路径就绪）"
+      "status": "passed",
+      "evidence": "【2026-12-01 新机窗口重取，两层证据】第一层=基础设施双轨（新机 43.142.181.215，证据 gate-evidence/y7-pitr-server-window.txt）：PITR 轨 55432 pause 实例从 base-20261201152510 重放到 recovery_target_time 后探针行可读、目标后建的表不存在、生产 data_directory 不变（不 promote）；dump 轨 55433 initdb 空集群自建 flowweb 角色 + pg_restore 保留属主后六对象齐（CanvasProject/CanvasDoc/CanvasDocSnapshot/CanvasDocUpdate/CollabLease/SystemHistory）且 SystemHistory.historyId 非空；事故工序实弹预演四段：A 生产 unit 连续 30 秒 inactive 且 ps 行首锚无残留（Restart=on-failure 不拉起已证伪）+ 锁在 stop 返回后立刻写 + 删锁后 ready；B 锁探针取证得「第二闸本次无对象」（spool 无 lastWriteAtMs > epochStartedAt 的当前代段，按判据不伪造通过、不 bump）；C 55432 另起可写实例三份 SQL（原文 DO 提交且 historyId 变/owner 清空、WHERE id=2 零行 RAISE 而 historyId 不变、owner 非空时只留 EXISTS 的 DO 必 RAISE 后原文 DO 断言 owner IS NULL）+ 反例 flowweb_backup 写 SystemHistory 权限被拒；D 清队列仅在 unit inactive 时打服务器 Redis（clear-bull-prefix 扫到 bull:* = 0，exit 0）。第二层=historyId bump 后旧段 quarantine、忘 bump 的时间戳栅栏拦截、客户端 4406 换代：引用仍然有效的本地 T31 实弹（commit 3ac21213，scripts/drill-fault.mjs 全绿）；本窗口只做基础设施面，未在生产库执行 bump。季度 cadence 维持（runbook §13 恢复面登记）"
     },
     {
       "id": "replay-canary",

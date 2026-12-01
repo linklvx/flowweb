@@ -221,3 +221,33 @@ test('spec §1 快照表已按 Y7 实现树重锚（deploy.sh 现行行号与文
   // changelog 历史值明确保留（§16 表里的 148/163 是历史记录，不被上文断言误伤）
   assert.match(spec, /^\| 2026-11-30 \|.*deploy\.sh:148.*\|$/m, '§16 changelog 的历史值 148 保留不动');
 });
+
+test('charter 四项 evidence 整段换新且不含作废标记', () => {
+  const c = JSON.parse(readFileSync(path.join(ROOT, 'scripts/production-charter.json'), 'utf8'));
+  for (const id of ['pitr', 'pg-sync-commit', 'minio-versioning', 'restore-drill']) {
+    const it = c.items.find((x) => x.id === id);
+    assert.ok(it, `${id} 必须存在`);
+    assert.equal(it.status, 'passed', `${id} 窗口后应为 passed`);
+    assert.ok(!it.evidence.includes('证据作废'), `${id} evidence 不得含作废标记`);
+    assert.match(it.evidence, /gate-evidence\/y7-/, `${id} 引用 y7 证据文件`);
+  }
+  assert.equal(c.trafficTier, 'dev-test');
+});
+
+test('两份 y7 证据文件在位且不含作废/RTO 实测宣称', () => {
+  for (const f of ['gate-evidence/y7-pitr-server-window.txt', 'gate-evidence/y7-minio-versioning-probe.txt']) {
+    const p = path.join(ROOT, f);
+    assert.ok(existsSync(p), `${f} 必须在盘`);
+    const s = readFileSync(p, 'utf8');
+    assert.ok(!s.includes('证据作废'), `${f} 不得含作废标记`);
+    assert.ok(!s.includes('RTO ≤ 30 分钟已实测'), `${f} 不得宣称 RTO 实测（本窗口不做生产数据目录对换）`);
+  }
+  const win = readFileSync(path.join(ROOT, 'gate-evidence/y7-pitr-server-window.txt'), 'utf8');
+  assert.match(win, /archive_mode=on/, '窗口证据含 archive_mode=on');
+  assert.match(win, /recovery_target_action=pause|pause 轨/, '窗口证据含 pause 轨');
+  assert.match(win, /第二闸本次无对象/, '窗口证据含锁探针判据');
+  assert.match(win, /删除 42 键|bull:\* = 0/, '窗口证据含清队列结果');
+  const minio = readFileSync(path.join(ROOT, 'gate-evidence/y7-minio-versioning-probe.txt'), 'utf8');
+  assert.match(minio, /Versioning: Enabled/, 'MinIO 证据含版本化已启用');
+  assert.match(minio, /未设防/, 'MinIO 证据含主机丢失未设防口径');
+});

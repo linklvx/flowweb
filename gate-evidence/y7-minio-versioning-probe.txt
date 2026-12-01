@@ -1,0 +1,29 @@
+Y7 MinIO 版本化探针证据 — 2026-12-01（新机 43.142.181.215）
+
+环境
+- MinIO 客户端 mc RELEASE.2025-07-21T05-28-08Z（/usr/local/bin/mc）
+- alias：fw → http://127.0.0.1:9000（s3v4，path=auto）
+
+flowai 桶只读核对（未写入）
+- mc stat fw/flowai：
+  Name: flowai / Type: folder / Versioning: Enabled / Location: us-east-1 / Anonymous: Disabled
+  Objects count: 0 / Versions count: 0
+- 结论：flowai 版本化已启用；本窗口未向 flowai 写入、覆盖或删除任何对象（H 裁定：只允许 mc version info）
+
+三态探针（专用桶 fw/flowai-versioning-probe，探针结束整桶删除）
+- 建桶 + mc version enable → "fw/flowai-versioning-probe versioning is enabled"
+- 态 1：写入 obj.txt（v1-content，11B）→ versionId c963321e-2f27-4e81-9ec5-2f5b492fd5fd，versionOrdinal 1
+- 态 2：同键覆盖写（v2-overwrite，13B）→ versionId ee982b61-1e73-487c-867a-5d3642f3cb9b，versionOrdinal 2
+  mc ls --versions 同时列出两版本 ⇒ 覆盖不销毁旧版本（同盘误删/覆盖可由版本恢复）
+- 态 3a：mc rm --version-id ee982b61-… → "Removed (versionId=ee982b61-…)"；删除后 --versions 只剩 c963321e-…
+- 态 3b：mc cat --version-id c963321e-… → "v1-content" ⇒ 误删当前版本后旧版本可原样读回
+- 态 4：mc rm <无 version-id> → "Created delete marker (versionId=7d8bdd37-…)"；--versions 显示 v2 DEL 标记 + v1 PUT 仍在 ⇒ 普通删除只加 delete marker，底层版本保留
+
+清场
+- mc rb --force fw/flowai-versioning-probe → Removed
+- mc ls fw → 只剩 flowai/
+- mc stat fw/flowai 复核：Objects count: 0 / Versions count: 0（未被本次探针污染）
+
+两句口径（本证据的边界）
+- 版本化覆盖范围：同盘（同一 MinIO 实例/同一磁盘卷）上的误删与覆盖——按对象键查历史版本可恢复；本窗口三态探针已实证。
+- 主机丢失 / 整盘丢失：VERSIONING 不构成保护——WAL、dump、base 与 MinIO 数据同机同盘；此面与 PostgreSQL 同一条，登记为「未设防」，除非腾讯云磁盘快照已开启并有策略记录（本窗口未核实快照策略，按未设防登记）。
