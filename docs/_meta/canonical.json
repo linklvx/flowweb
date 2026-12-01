@@ -26,9 +26,9 @@
           "text": "// 人读面/操作序=docs/superpowers/collab-ops-runbook.md §15。"
         },
         {
-          "src": "scripts/deploy-sh-pgrestore.test.mjs",
-          "line": 102,
-          "text": "const runbook = readFileSync(path.join(ROOT, 'docs/superpowers/collab-ops-runbook.md'), 'utf8');"
+          "src": "scripts/clear-bull-prefix.test.mjs",
+          "line": 116,
+          "text": "'docs/superpowers/collab-ops-runbook.md': readFileSync(path.join(ROOT, 'docs/superpowers/collab-ops-runbook.md'), 'utf8'"
         }
       ]
     },
@@ -55,18 +55,18 @@
       "criteria": "C1",
       "evidence": [
         {
+          "src": "scripts/clear-bull-prefix.test.mjs",
+          "line": 115,
+          "text": "'docs/superpowers/full-stack-backup.md': readFileSync(path.join(ROOT, 'docs/superpowers/full-stack-backup.md'), 'utf8'),"
+        },
+        {
+          "src": "scripts/clear-bull-prefix.test.mjs",
+          "line": 115,
+          "text": "'docs/superpowers/full-stack-backup.md': readFileSync(path.join(ROOT, 'docs/superpowers/full-stack-backup.md'), 'utf8'),"
+        },
+        {
           "src": "scripts/deploy-sh-pgrestore.test.mjs",
           "line": 132,
-          "text": "const bk = readFileSync(path.join(ROOT, 'docs/superpowers/full-stack-backup.md'), 'utf8');"
-        },
-        {
-          "src": "scripts/deploy-sh-pgrestore.test.mjs",
-          "line": 160,
-          "text": "const bk = readFileSync(path.join(ROOT, 'docs/superpowers/full-stack-backup.md'), 'utf8');"
-        },
-        {
-          "src": "scripts/deploy-sh-pgrestore.test.mjs",
-          "line": 256,
           "text": "const bk = readFileSync(path.join(ROOT, 'docs/superpowers/full-stack-backup.md'), 'utf8');"
         }
       ]
@@ -457,6 +457,16 @@
       "path": "docs/superpowers/specs/2026-11-30-y7-pre-launch-ops-design.md",
       "criteria": "C1",
       "evidence": [
+        {
+          "src": "scripts/clear-bull-prefix.test.mjs",
+          "line": 117,
+          "text": "'docs/superpowers/specs/2026-11-30-y7-pre-launch-ops-design.md': readFileSync(path.join(ROOT, 'docs/superpowers/specs/20"
+        },
+        {
+          "src": "scripts/clear-bull-prefix.test.mjs",
+          "line": 117,
+          "text": "'docs/superpowers/specs/2026-11-30-y7-pre-launch-ops-design.md': readFileSync(path.join(ROOT, 'docs/superpowers/specs/20"
+        },
         {
           "src": "scripts/deploy-sh-pgrestore.test.mjs",
           "line": 205,

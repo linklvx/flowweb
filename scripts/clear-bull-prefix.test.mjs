@@ -107,6 +107,23 @@ test('脚本源不含 flush，且只按前缀 scan', () => {
   assert.match(src, /MATCH.*bull:/, '必须按 bull 前缀 MATCH');
 });
 
+// 2026-12-01 本机 dev Redis 误清事故（137 个 bull:* 键、dump.rdb 已成空快照、无 AOF）：
+// 该禁令此前只在被 .gitignore 忽略的 .superpowers 台账里，仓库文档接不住——下个会话照抄 runbook 就会再犯。
+// 三处仓库文档必须同时写明「只许单测夹具或临时端口 ≥16399」，且必须是 unit inactive 之外的另一道互斥。
+test('仓库文档红线：禁对 localhost:6379 / 真实 Redis 跑 clear-bull-prefix，只许夹具或临时端口 ≥16399', () => {
+  const docs = {
+    'docs/superpowers/full-stack-backup.md': readFileSync(path.join(ROOT, 'docs/superpowers/full-stack-backup.md'), 'utf8'),
+    'docs/superpowers/collab-ops-runbook.md': readFileSync(path.join(ROOT, 'docs/superpowers/collab-ops-runbook.md'), 'utf8'),
+    'docs/superpowers/specs/2026-11-30-y7-pre-launch-ops-design.md': readFileSync(path.join(ROOT, 'docs/superpowers/specs/2026-11-30-y7-pre-launch-ops-design.md'), 'utf8'),
+  };
+  for (const [name, doc] of Object.entries(docs)) {
+    assert.match(doc, /16399/, `${name} 必须写明临时端口下界 16399`);
+    assert.match(doc, /localhost:6379/, `${name} 必须点名 localhost:6379 这一具体误清目标`);
+    assert.match(doc, /真实 Redis|任何真实实例/, `${name} 必须把禁令范围写到「任何真实 Redis 实例」而不是只点名 localhost`);
+    assert.match(doc, /单测夹具|单元测试夹具/, `${name} 必须写明唯一合法执行面是单测夹具`);
+  }
+});
+
 test('resolveRedisUrl：环境已有用环境；环境没有读 apps/api/.env；两处都没有报错——不打印口令', () => {
   const line = 'REDIS_URL=redis://:s3cret@127.0.0.1:6379/2';
   const envOnly = resolveRedisUrl({ env: { REDIS_URL: 'redis://h:6379/1' }, readEnvFile: () => { throw new Error('不应读文件'); } });

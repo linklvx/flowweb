@@ -405,6 +405,7 @@ pg_dump -h localhost -U flowweb -d flowweb --no-owner --no-acl \
    - **只在 unit `inactive` 时跑**：unit 还在跑时 worker 会继续写入，循环也停不下来。
    - **不要按 `queue.constants.ts` 点名删**：`execution-daemon.module.ts:63-64` 还有 `subscription-expire` 与 `subscription-grant-credit`，`team.module.ts:24-25` 还有 `team-recharge-close-expired`/`team-recharge-active-query`，`storyboard.constants.ts:5` 还有 `stitch`。前缀 `bull` 是 `app.module.ts:57` 与 `worker.module.ts:141` 写死的——**按前缀清才覆盖得全**。
    - **禁止 `FLUSHDB`**：同一 URL 上还有认证用的键。
+   - **红线（2026-12-01 本机误清事故）：禁止对 `localhost:6379` 或任何真实 Redis 实例运行 `clear-bull-prefix.mjs`。** 只允许单测夹具（注入 `scan`/`del`）或临时端口（**≥16399**）的 Redis。当日复审者按本工序在开发机上对 `localhost:6379` 实跑，删掉 137 个 `bull:*` 键，`dump.rdb` 已被 95 字节空快照覆盖且无 AOF，不可恢复（只伤本机 dev，生产无影响）。本工序第 9 步的落点只有服务器 `127.0.0.1:6379`，且 unit 必须已 `inactive`——开发机上没有「事故第 9 步」这个场景，不跑这个脚本。
 
    `repeatable`（订阅两条、`temp-cleanup`）在 `onModuleInit` 重建（`subscription-scheduler.service.ts:12-29`、`temp-cleanup.scheduler.service.ts:13-22`），清掉只丢被打断的一次窗口。**清掉的一次性 job 不重投；执行类意图以恢复后的 PG 行为准。**
 
