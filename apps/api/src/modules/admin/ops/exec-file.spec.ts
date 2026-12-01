@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { it, expect } from 'vitest';
 import { blankToDefault, settleExecFile } from './exec-file';
 
 it('ENOENT：拒绝且新错误上只有 code', async () => {
@@ -16,6 +16,10 @@ it('退出码 2：resolve { stdout, status: 2 }', async () => {
 it('超时：killed=true 且 code=null → 拒绝（不是 ETIMEDOUT 字符串；?? 会把 null 当 0）', async () => {
   const err = Object.assign(new Error('Command failed'), { code: null, killed: true, signal: 'SIGTERM' });
   await expect(settleExecFile(err as any, 'late out')).rejects.toMatchObject({ code: 'ETIMEDOUT' });
+});
+
+it('非数字 code（EACCES）：没有数字退出码 → status 0', async () => {
+  await expect(settleExecFile(Object.assign(new Error('spawn EACCES'), { code: 'EACCES' }), '')).resolves.toEqual({ stdout: '', status: 0 });
 });
 
 it('成功：err 为 null → status 0', async () => {

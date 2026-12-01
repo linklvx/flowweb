@@ -21,7 +21,7 @@ it('路由 metadata：@Controller("api/admin/ops") + 四方法', () => {
 it('AdminGuard 三路径三档：未登录 401、USER/OWNER 403、ADMIN 放行', async () => {
   const guard = new AdminGuard();
   for (const p of ['/api/admin/ops/status', '/api/admin/ops/logs', '/api/admin/ops/settings']) {
-    await expect(guard.canActivate(ctx(p, undefined))).rejects.toThrow();
+    await expect(guard.canActivate(ctx(p, undefined))).rejects.toThrow('未登录');
     await expect(guard.canActivate(ctx(p, { role: 'USER' }))).rejects.toThrow('需要管理员权限');
     await expect(guard.canActivate(ctx(p, { role: 'OWNER' }))).rejects.toThrow('需要管理员权限');
     await expect(guard.canActivate(ctx(p, { role: 'ADMIN' }))).resolves.toBe(true);
@@ -32,8 +32,12 @@ it('控制器只透传，不吞错；@Body() 参数类型是 unknown（body-para
   const service = { collectStatus: vi.fn().mockResolvedValue({}), readLog: vi.fn().mockRejectedValue(new BadRequestException('未知日志')), readAlertSmsTo: vi.fn(), writeAlertSmsTo: vi.fn() };
   const c = new OpsController(service as any);
   await c.status();
+  expect(service.collectStatus).toHaveBeenCalledTimes(1);
   await expect(c.logs('../.env')).rejects.toThrow('未知日志');
   expect(service.readLog).toHaveBeenCalledWith('../.env');
+  // 读面同样只透传：getSettings 直落 readAlertSmsTo
+  await c.getSettings();
+  expect(service.readAlertSmsTo).toHaveBeenCalledTimes(1);
   // 类型面：注入的 unknown 原样下发（运行时透传 + 类型注解由 tsc 校验）
   const payload: unknown = { key: 'ALERT_SMS_TO', value: '' };
   await c.putSettings(payload);

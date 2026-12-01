@@ -5,6 +5,6 @@ export function settleExecFile(err: (Error & { code?: unknown; killed?: boolean 
   if (!err) return Promise.resolve({ stdout, status: 0 });
   if (err.killed) return Promise.reject(Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' }));
   if (err.code === 'ENOENT') return Promise.reject(Object.assign(new Error('enoent'), { code: 'ENOENT' }));
-  const status = typeof err.code === 'number' ? err.code : 1;
+  const status = typeof err.code === 'number' ? err.code : 0;
   return Promise.resolve({ stdout, status });
 }
