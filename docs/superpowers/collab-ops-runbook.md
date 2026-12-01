@@ -224,12 +224,15 @@ Y0a 数据完整性设计与 Y0b 客户端感知必须同批上线（spec `2026-
 ### 3.7 Y0b-5 部署清单（2026-10-12 落档——七步可执行；plan=2026-10-12-y0b-5-terminal-and-observability.md T18 Step 3）
 
 1. **前置核对**：Y0b-4 部署（api+web 同批 csv=2）已执行？否=先执行或与本批同窗（§3.6 同批纪律同源）。
-2. **`.env` 新键**：`ALERT_SMS_TO`（可选——未设 SMS 跳过）、`SENTRY_DSN`（可选）、`PROMETHEUS_TOKEN`（★必设——/metrics 生产 fail-closed 403，巡检与外部抓取的消费前提）；零新必填键；web 零新依赖（离线副本=自研 IDB 适配器）。
+2. **`.env` 新键**：`SENTRY_DSN`（可选）、`PROMETHEUS_TOKEN`（★必设——/metrics 生产 fail-closed 403，巡检与外部抓取的消费前提）；零新必填键；web 零新依赖（离线副本=自研 IDB 适配器）。
 3. **迁移**：T12 后常规 `migrate dev --create-only` 产物+`prisma migrate deploy`+fresh-replay 门禁绿+T12-0a「先清后传」生效（Y0b-4 偏离 52 pricing 索引 drift 残留形态由 dump-schema-objects 双向比对一并核对）。
 4. **crontab 巡检**（§6 T15 节复制即用）：`*/5` 巡检+日志追加+心跳文件外层判据+第二机/uptime 外部探测行；★先于 crontab 装巡检启动自证——服务器本机 `curl -H "x-prometheus-token: $PROMETHEUS_TOKEN" http://localhost:3000/metrics` 期望 200、无 token 期望 403（fail-closed 生效双断言；token 缺失=巡检全 P1 insufficient）。⚠️ metrics 面不经公网暴露——nginx 无 /metrics 路由（公网该路径落前端 SPA 兜底页，2026-10-13 部署实测）；巡检/collab-ready token 视图（header 同名 `x-prometheus-token`，判定 `COLLAB_ADMIN_TOKEN ?? PROMETHEUS_TOKEN`）均走本机。
 5. **deploy post**：exec-smoke 资金链冒烟进链（哨兵 moonshot+独立 NodeType `smoke:y0b5:text`——首跑观察）。
 6. **部署后验证**：/api/ready token 视图 degraded 四键+/metrics 新指标族（带 PROMETHEUS_TOKEN 头——`yjs_doc_bytes` 直方图/`awareness_states`/`collab_pg_breaker_state`/`collab_telemetry_*`）+巡检 exit 0+浏览器手验：断网编辑→刷新→本地副本→恢复复合。
 7. **回滚说明**：T8 回滚后浏览器残留 IDB 库**无害的前提=terminal 清副本已生效**（残留窗口=terminal 到达前；清库后无残留读者）；`maxDelay` pin=30_000（=库默认——声明与代码一致）。
+
+**收件号改动（2026-12-01 起）**：收件号在运维看板写入 `SystemSetting`，巡检脚本只读该行。
+部署后到运维看板保存一次号码，巡检脚本只读 `SystemSetting`。（服务器 `.env` 里的旧值上线后不再被读。）
 
 **soak 两数（T15 正式档——4 docs×8 conns，soak 修复 fd8a5711 后绿）**：
 
@@ -360,7 +363,7 @@ systemctl is-enabled flowweb-pm2
 **Y0b-5 T15 巡检（`scripts/check-collab-health.mjs`——cron */5+SMS+心跳自证）**：crontab 行（复制即用；禁提交 crontab 文件——日志与状态都在树外 `.data/` 不进 git）：
 
 ```bash
-*/5 * * * * cd /home/ubuntu/flowweb && node scripts/check-collab-health.mjs >> .data/collab-health.log 2>&1
+*/5 * * * * cd /home/ubuntu/flowweb && /usr/bin/node scripts/check-collab-health.mjs >> .data/collab-health.log 2>&1
 ```
 
 - 退出码：0=健康；1=P1（ready=false 任何 reason/stuck 增量连续 2 轮=10min/zero_conn 不回落〔Y0c T20 口径=仅 WS 零且无 direct 持有——常驻会话持有的 doc 不计〕/auth bucket 高增/doc 超阈增量/degraded 四键越阈/awareness>8 持续/ws_close 4410+4404 占比；**Y0c T20 常驻重标（Z73/Z126①）**：overload tripped 连续——常驻集=预期态，冷 doc 拒绝期 tripped=1 是设计降级非静默故障，原 P0 重标 P1；**四稳态（Z122④）**：`yjs_shutdown_direct_leak_total`〔destroy_timeout 面〕/`collab_doc_vacuum_total{result="quiesce-timeout"}`/`collab_vacuum_autotrigger_stacked_total` 增量、`yjs_release_with_pending_total` 连续 2 轮增量〔refCount>0 瞬态 tick≠三出口病理——交织窗排除〕；**Z92 配对**：`yjs_resident_bytes` 超限而 over_limit/evicted 皆零〔连续 2 轮=字节约束死键〕或上限内 over_limit 连续 2 轮增量）；2=P0（not-serving>1min/资金不变量增量/spool 容量熔断+满仓）。P0/P1 清单与阈值单源=`scripts/collab-health-thresholds.mjs`（THRESHOLDS 键=实际注册指标名——`check-collab-health.test.mjs` 机器断言禁手抄）。**首跑（无上次采样）恒 exit 1**（增量类全 insufficient-samples）——装 crontab 后第一个周期属预期，勿当故障；api 进程重启（部署）后同样一轮重基线。
@@ -371,7 +374,7 @@ find /home/ubuntu/flowweb/.data/collab-health-heartbeat.txt -mmin +15 2>/dev/nul
 ```
 
 - **外部整机可达性探测**（巡检与 api 同机同死——无法自证整机死亡）：第二机 `curl https://www.flow123.com/api/health`（或第三方 uptime 服务）——第二机也哑=整机级事故（云平台/网络层），仅巡检哑=进程级（pm2/cron 面）。
-- **SMS**：腾讯云 SDK（`tencentcloud-sdk-nodejs-sms`，脚本经 createRequire 锚 apps/api 解析——独立于 api 部署树）；`ALERT_SMS_TO` 未设→SMS 跳过 exit 不变（最小可用降级）；只发 P0、per-check 节流 15min/条（`.data/collab-health-sms-throttle.json`——新 P0 不被旧 P0 吞）；模板单参短键（`[P0]<check>`），明细看日志。
+- **SMS**：腾讯云 SDK（`tencentcloud-sdk-nodejs-sms`，脚本经 createRequire 锚 apps/api 解析——独立于 api 部署树）；`SystemSetting` 无号码→SMS 跳过 exit 不变（最小可用降级）；只发 P0、per-check 节流 15min/条（`.data/collab-health-sms-throttle.json`——新 P0 不被旧 P0 吞）；模板单参短键（`[P0]<check>`），明细看日志。
 - **stuck 手工出口行**（`yjs_doc_stuck_total` 增量连续 2 轮=10min 时）：分诊=查库卸载守卫为何不满足（pendingQueues 残留/连接计数非零——pm2 日志 grep `doc_stuck`），**禁用驱逐器掩盖**；出口=POST /api/drain → `pm2 startOrReload ecosystem.config.cjs --update-env` → 观察 `yjs_zero_conn_docs` 回落。
 - **SLO 数据侧**（Y0b-5 T2 两条直方图——`collab_telemetry_hydration_ms`/`collab_telemetry_reconnect_ms`，p95=桶累计 0.95 分位）：hydration p95 ≤2s；重连〔事件触发〕p95 ≤2s。
 - **1012 部署窗恢复时长 ≤60s**（30s 计划内重启静默窗+1~3s 短退避重连——超 60s 即部署窗异常，查 /api/ready 与 pm2 日志）。
@@ -382,7 +385,7 @@ find /home/ubuntu/flowweb/.data/collab-health-heartbeat.txt -mmin +15 2>/dev/nul
 - **审计判据**（聚合域=(projectId,generation) 行 `seq>stateSeq`——purge 延迟窗旧行不参与零假阳性）：a) 行内密度 `frameCount==seq−firstWalSeq+1`；b) 行间衔接 `next.firstWalSeq==cur.lastWalSeq+1` ∨ 断点区间全在 `CanvasDocCoalesced`；c) 边界 `min(first)==stateSeq+1 ∧ max(last)==pgSeq`——**两端侧表豁免**（首端 `[stateSeq+1, min(first)−1]`/尾端 `[max(last)+1, pgSeq]` 全在侧表即豁免：M-1 重启窗首吞行/I-2 尾吞行形态；区间空〔号位越过水位〕无豁免面=真违例）。每 tick 项目数预算 200 分批轮转（`CollabJobCursor.lastKey` 按 projectId 轮转——尾部项目饿死根除）；advisory xact 单飞防双实例边沿双计。
 - **P0 分诊**（`doc_append_gap_total` 窗口增量——行集断链=装载尾静默丢数据前兆）：①worker 日志 grep `doc append gap 审计违例` 取结构化输出 `{projectId,generation,snapshotFloor,pgSeq,violations:[{kind,rowSeq,missingCount,missingSample,note}]}`（snapshotFloor=指针快照水位〔契约 10 别名列〕；kind=a-density/b-link/c-head/c-tail；missingSample=缺失 seq 样本〔≤20〕，missingCount=区间全量计数）；②按 projectId 查库对拍：`SELECT seq,"firstWalSeq","frameCount" FROM "CanvasDocUpdate" WHERE … ORDER BY seq` 对照 `CanvasDoc.pgSeq` 与指针快照 stateSeq+侧表覆盖；③修复=人工补 `CanvasDocCoalesced` 覆盖记录（若吞行侧表丢失）或回灌缺帧行——**禁以调水位/删行掩盖**；④`collab_doc_append_gap_current` 回落 0 即闭环（Sentry 事件 reason=`doc-append-gap-audit` 同步在场）。
 - **红⑥ worker 停跑处置**：进程死（3002 不可达）＝既有 `worker-metrics-unreachable` P0（exit 2+SMS）；**进程活而审计 tick 死**＝巡检样本年龄判定（`collab_append_audit_last_run_unix_seconds` 年龄>15min ⇒ P1 `collab-append-audit-stale`——error tick 不推进样本即升龄）——分诊：pm2 worker 日志 grep `append 审计 tick 失败`＋`collab_append_audit_tick_total{result="error"}` 增量；**族整体缺席**（audit worker 未装配/未注册）＝P1 缺样本 unobservable（`…-unobservable`）——查 worker.module `CollabAppendAuditWorker` 平铺注册与部署版本。红② purge 义务年龄（`collab_append_audit_purge_stale_total` 窗口增量 P1）：查 compact poller `resumePurges` 连续失败原因（pg 日志/锁竞争），义务由 `purgeBelowSeq` 持久承载恢复即自愈。
-- **红⑦ SMS 实弹（测试号码+演练标签）**：真实链路演练步骤——①`.env` `ALERT_SMS_TO`=测试号码（TENCENT_SMS_* 凭据同套）；②构造 `doc_append_gap_total` 窗口增量（演练环境注入违例行集后跑 worker tick，或直改 worker 侧样本）；③`node scripts/check-collab-health.mjs` ⇒ exit 2＋SMS 恰一条（短键 `[P0]doc_append_gap_total`——per-check 节流 15min）；④测试手机收到短信=实弹验证留档（收件截图/发送回执 RequestId 归档 `gate-evidence/`，标注**演练**非生产告警）；⑤验证毕恢复 `ALERT_SMS_TO` 生产值。counter 回落（worker 重启）重基线不误报已由 `check-collab-health.test.mjs` 机器钉死（测试内 SMS 发送面为注入桩——实弹走本步骤手工链）。
+- **红⑦ SMS 实弹（测试号码+演练标签）**：真实链路演练步骤——①运维看板页保存测试号码（TENCENT_SMS_* 凭据同套）；②构造 `doc_append_gap_total` 窗口增量（演练环境注入违例行集后跑 worker tick，或直改 worker 侧样本）；③`node scripts/check-collab-health.mjs` ⇒ exit 2＋SMS 恰一条（短键 `[P0]doc_append_gap_total`——per-check 节流 15min）；④测试手机收到短信=实弹验证留档（收件截图/发送回执 RequestId 归档 `gate-evidence/`，标注**演练**非生产告警）；⑤验证毕在运维看板页恢复生产号码。counter 回落（worker 重启）重基线不误报已由 `check-collab-health.test.mjs` 机器钉死（测试内 SMS 发送面为注入桩——实弹走本步骤手工链）。
 
 ## §7 容量三数初始值
 

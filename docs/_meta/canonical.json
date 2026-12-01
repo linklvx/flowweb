@@ -21,14 +21,14 @@
           "text": "const runbook = fs.readFileSync(path.join(ROOT, 'docs/superpowers/collab-ops-runbook.md'), 'utf8');"
         },
         {
+          "src": "scripts/check-collab-health.test.mjs",
+          "line": 1084,
+          "text": "const rb = readFileSync(path.join(ROOT, 'docs/superpowers/collab-ops-runbook.md'), 'utf8');"
+        },
+        {
           "src": "scripts/check-production-charter.mjs",
           "line": 3,
           "text": "// 人读面/操作序=docs/superpowers/collab-ops-runbook.md §15。"
-        },
-        {
-          "src": "scripts/clear-bull-prefix.test.mjs",
-          "line": 116,
-          "text": "'docs/superpowers/collab-ops-runbook.md': readFileSync(path.join(ROOT, 'docs/superpowers/collab-ops-runbook.md'), 'utf8'"
         }
       ]
     },

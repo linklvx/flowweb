@@ -1079,3 +1079,16 @@ test('源码断言：ENV_KEYS 数组体不含该键；禁两种 env 读法；SQL
   assert.match(src, /SystemSetting 表无号码/, '头注口径');
   assert.match(src, /SELECT value FROM "SystemSetting" WHERE key = 'ALERT_SMS_TO'/, '收件号查询 SQL 原文（单条 autocommit SELECT——键名保留）');
 });
+
+test('runbook：号码在运维看板写入；.env 与 ALERT_SMS_TO 不得同行', () => {
+  const rb = readFileSync(path.join(ROOT, 'docs/superpowers/collab-ops-runbook.md'), 'utf8');
+  assert.match(rb, /SystemSetting|运维看板/, '新来源必须写进 runbook');
+  for (const line of rb.split('\n')) {
+    assert.ok(!(line.includes('.env') && line.includes('ALERT_SMS_TO')), `同行出现 .env 与 ALERT_SMS_TO：${line}`);
+  }
+  // 看板按整行全等比对 cron：runbook 的「复制即用」行必须与现网/Y7 §2.1 那一行逐字相同
+  assert.ok(rb.includes('*/5 * * * * cd /home/ubuntu/flowweb && /usr/bin/node scripts/check-collab-health.mjs >> .data/collab-health.log 2>&1'),
+    'runbook 的 cron 复制行必须带 /usr/bin/node（与 CRON_HEALTH 全等）');
+  assert.ok(!rb.includes('cd /home/ubuntu/flowweb && node scripts/check-collab-health.mjs'),
+    '不得留裸 node 版本（按 runbook 重装后看板会一直显示不在）');
+});
