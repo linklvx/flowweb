@@ -644,7 +644,7 @@ ssh -i ~/.ssh/flowweb_server ubuntu@43.142.181.215 \
   ```
   **文件 `sync` 在 `mv` 前；目录 `sync` 只有一处、在 `fi` 之后用 `&&` 接上**（`cmp` 成功和复制成功都会刷目录；放进 `else` 时 `mv` 成功而目录 `sync` 失败会让这段永久不再归档）。`archive_mode` 只在 `systemctl restart postgresql` 后生效。
 - **`scripts/pg-basebackup-daily.sh`**（crontab `47 3 * * *`，与 dump 错开 30 分钟）：`pg_basebackup -Fp -X stream` → `~/backups/.base-<ts>.partial` → 从 `backup_label` 解析 24 位段名 → `mv` 转正成 `base-<ts>`；保留 2 份、`pg_archivecleanup` 按最老 base 起始段删旧 WAL；开头先删上次的 `.partial` 再探 85% 水位；连接只走 `PGHOST`/`PGPORT`/`PGDATABASE`/`PGUSER=flowweb_backup` + `.pgpass`。手工跑用 `sg walarchive -c 'bash /home/ubuntu/flowweb/scripts/pg-basebackup-daily.sh'`（`usermod -aG` 不刷新当前 SSH 会话的组）。
-- **`scripts/clear-bull-prefix.mjs`**（**不是** cron；只在事故工序第 9 步、**unit `inactive`** 时手工跑）：环境里的 `REDIS_URL` 优先，没有则自读 `apps/api/.env`（不打印口令），两处都没有退出 2；按前缀 `bull` 循环 `SCAN`+`DEL` **扫到空**（不能一边 SCAN 一边 DEL——扩容会漏键），末次复查走回游标 `'0'` 的一整轮；只 `SCAN`/`DEL`，**禁 flush**（同库还有认证键），也**不按 `queue.constants.ts` 点名删**（另有 subscription/team/storyboard 队列不在那清单里）。用法：`cd /home/ubuntu/flowweb && node scripts/clear-bull-prefix.mjs`。清掉的一次性 job 不重投、repeatable 在 `onModuleInit` 重建——详见权威文档 §7 第 9 步。
+- **`scripts/clear-bull-prefix.mjs`**（**不是** cron；只在事故工序第 9 步、**unit `inactive`** 时手工跑）：环境里的 `REDIS_URL` 优先，没有则自读 `apps/api/.env`（不打印口令），两处都没有退出 2；按前缀 `bull` 循环 `SCAN`+`DEL` **扫到空**（不能一边 SCAN 一边 DEL——扩容会漏键），末次复查走回游标 `'0'` 的一整轮；只 `SCAN`/`DEL`，**禁 flush**（同库还有认证键），也**不按 `queue.constants.ts` 点名删**（另有 subscription/team/storyboard 队列不在那清单里）。用法：`cd /home/ubuntu/flowweb && node scripts/clear-bull-prefix.mjs`，但服务器 `apps/api/.env` 没有 `REDIS_URL=` 键（只有 `REDIS_HOST`/`REDIS_PORT`），照抄会 exit 2——事故窗必须显式传 `REDIS_URL=redis://127.0.0.1:6379/0 node scripts/clear-bull-prefix.mjs`。清掉的一次性 job 不重投、repeatable 在 `onModuleInit` 重建——详见权威文档 §7 第 9 步。
 
 **演练记录**（2026-10-16；两形态原始输出=会话产物未入仓，关键输出已内联本节、全量摘要见 commit `46bfc195` 消息——T39 指针自足化）：
 - R3 手动全链（cron 同款调用）：exit 0+`daily-20261016230621.dump`（154606 bytes）+`pg_restore --list` 可读（TOC 352 条/dbname flowweb）+日志落 `.data/pg-dump-daily.log`+既有备份零变化（ls 前后对照）。日志末行（T39 ssh tail 复核原文）：`[2026-10-16 23:06:21] done OK：/home/ubuntu/backups/daily-20261016230621.dump`。
@@ -1151,7 +1151,7 @@ C1-1 起新 init 含 `set_updated_at()` 触发器（每 updatedAt 表）——�
    PITR 只倒 PG；worker 的画布写入不走 spool 回放，走 `CollabWritePort.withDoc`（`collab-write.port.ts:40`）进 API 上正在服务的 Hocuspocus 文档，并记成新 `historyId` 下的新帧。队列里若还留着目标时刻之后的 job，worker 一起来就会把那次事故重新写进刚恢复的库。`intent-reconcile` 的权威是**恢复后的 PG 行**，不是 Redis 里的 job 状态。
 
    ```bash
-   # 本机 apps/api/.env 没有 REDIS_URL= 键（只有 REDIS_HOST/REDIS_PORT，应用走 env.ts 默认值），
+   # 服务器 apps/api/.env 没有 REDIS_URL= 键（只有 REDIS_HOST/REDIS_PORT，应用走 env.ts 默认值），
    # 事故窗必须显式传：REDIS_URL=redis://127.0.0.1:6379/0 node scripts/clear-bull-prefix.mjs
    # （脚本自身仍保持「环境与 .env 都没有就 exit 2」的 fail-closed）
    cd /home/ubuntu/flowweb && REDIS_URL=redis://127.0.0.1:6379/0 node scripts/clear-bull-prefix.mjs

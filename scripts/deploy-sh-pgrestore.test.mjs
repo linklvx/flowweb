@@ -283,14 +283,19 @@ test('批末五条：在线库 pg_restore 禁形态 / 第 9 步显式 REDIS_URL 
   assert.match(bk6, /§7 第 3[–-]7 步|§7 第 3-7 步|§7 第 3–7 步/, 'backup §6 指向 §7 事故工序的临时集群做法');
   assert.match(bk6, /createdb[^\n]*55433/, 'backup §6 保留 createdb 到临时集群的恢复示例');
   assert.match(bk6, /pg_restore[^\n]*-p 55433/, 'backup §6 保留 pg_restore 打 55433 的安全形态');
+  // 方式 B（纯文本 SQL）同样不得留在线形态：可执行行（非 # 行）出现 `psql -h localhost … flowweb_plain.sql` 即红。
+  const psqlOnline = bk6.split('\n').filter((l) => !l.trimStart().startsWith('#')
+    && /psql\s+-h\s+localhost[^\n]*flowweb_plain\.sql/.test(l));
+  assert.deepEqual(psqlOnline, [], `backup §6 方式 B 不得留在线形态（必须 -h /tmp -p 55433）：\n${psqlOnline.join('\n')}`);
 
-  // M3：两文档第 9 步都含显式 REDIS_URL（事故窗 apps/api/.env 没有 REDIS_URL= 键）。
-  const explicitRedis = 'REDIS_URL=redis://127.0.0.1:6379/0 node scripts/clear-bull-prefix.mjs';
+  // M3：两文档第 9 步都含显式 REDIS_URL 的**可执行命令行**（不是只在注释里）——事故窗 apps/api/.env 没有 REDIS_URL= 键。
+  const redisCmd = /REDIS_URL=redis:\/\/127\.0\.0\.1:6379\/0\s+node\s+scripts\/clear-bull-prefix\.mjs/;
   const bk9 = bk.split('9. **清掉 `REDIS_URL`')[1]?.split('10. **删锁')[0] ?? '';
   const rb9 = rb.split('9. **清掉 `REDIS_URL`')[1]?.split('10. **删锁')[0] ?? '';
   for (const [name, s9] of [['full-stack-backup.md', bk9], ['collab-ops-runbook.md', rb9]]) {
     assert.ok(s9.length > 0, `${name} 第 9 步段落可定位`);
-    assert.ok(s9.includes(explicitRedis), `${name} 第 9 步必须含显式 REDIS_URL 调用`);
+    const cmdLine = s9.split('\n').find((l) => !l.trimStart().startsWith('#') && redisCmd.test(l));
+    assert.ok(cmdLine, `${name} 第 9 步必须有显式 REDIS_URL 的可执行命令行（不是只在注释里）`);
     assert.match(s9, /只有 `?REDIS_HOST`?\/`?REDIS_PORT`?/, `${name} 第 9 步写明窗口实证形态（只有 REDIS_HOST/REDIS_PORT）`);
     assert.match(s9, /exit 2/, `${name} 第 9 步保留脚本 fail-closed 口径`);
   }

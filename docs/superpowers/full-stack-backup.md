@@ -220,8 +220,10 @@ pg_dump -h localhost -U flowweb -d flowweb --no-owner --no-acl \
   ```bash
   createdb -h /tmp -p 55433 -O flowweb flowweb
   pg_restore -h /tmp -p 55433 -d flowweb backups/vX.X/db/flowweb.dump
+  # 方式 B（纯文本 SQL）同方式 A：只打进临时集群，不打在线库
+  psql -h /tmp -p 55433 -U flowweb -d flowweb -f backups/vX.X/db/flowweb_plain.sql
   ```
-  核对后按 §7 第 7 步 bump、第 8–12 步收尾。方式 B `psql -h localhost -U flowweb -d flowweb -f backups/vX.X/db/flowweb_plain.sql` 同样**只打临时集群，不打在线库**。恢复后走 §3 恢复语义（collab 三表覆盖 + bump `SystemHistory.historyId`，见 §3.3）。
+  核对后按 §7 第 7 步 bump、第 8–12 步收尾。恢复后走 §3 恢复语义（collab 三表覆盖 + bump `SystemHistory.historyId`，见 §3.3）。
 - **MinIO**：`cp -r backups/vX.X/minio/main_data/* .data/minio/` + `cp -r backups/vX.X/minio/shadow_data/* flowweb.data/minio/`
 - **Redis**：`cp backups/vX.X/redis/dump.rdb "C:\Program Files\Redis\dump.rdb"`（Redis 恢复语义见 §3.1——禁手工重投）
 - **代码**：`git checkout vX.X`（或 unzip 源码包）+ `cp backups/vX.X/code/config-files/api.env apps/api/.env` + `pnpm install`
@@ -392,7 +394,7 @@ pg_dump -h localhost -U flowweb -d flowweb --no-owner --no-acl \
    PITR 只倒 PG；worker 的画布写入不走 spool 回放，走 `CollabWritePort.withDoc`（`collab-write.port.ts:40`）进 API 上正在服务的 Hocuspocus 文档，并记成新 `historyId` 下的新帧。队列里若还留着目标时刻之后的 job，worker 一起来就会把那次事故重新写进刚恢复的库。`intent-reconcile` 的权威是**恢复后的 PG 行**，不是 Redis 里的 job 状态。
 
    ```bash
-   # 本机 apps/api/.env 没有 REDIS_URL= 键（只有 REDIS_HOST/REDIS_PORT，应用走 env.ts 默认值），
+   # 服务器 apps/api/.env 没有 REDIS_URL= 键（只有 REDIS_HOST/REDIS_PORT，应用走 env.ts 默认值），
    # 事故窗必须显式传：REDIS_URL=redis://127.0.0.1:6379/0 node scripts/clear-bull-prefix.mjs
    # （脚本自身仍保持「环境与 .env 都没有就 exit 2」的 fail-closed）
    cd /home/ubuntu/flowweb && REDIS_URL=redis://127.0.0.1:6379/0 node scripts/clear-bull-prefix.mjs
