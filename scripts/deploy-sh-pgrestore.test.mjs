@@ -155,3 +155,41 @@ test('权威文档事故工序：十二步锚 + postgres DO 块 + 集合全等 +
   assert.match(rb, /purgePidDbFamily/);   // 无差分才清库这一档
   assert.match(bk, /未设防/);   // RPO 第三行
 });
+
+test('T11 fix round 1：两文档补 api) 分派一行/绝对路径/竖线转义/临时集群端口/pg_ctl 全路径', () => {
+  const bk = readFileSync(path.join(ROOT, 'docs/superpowers/full-stack-backup.md'), 'utf8');
+  const rb = readFileSync(path.join(ROOT, 'docs/superpowers/collab-ops-runbook.md'), 'utf8');
+  for (const doc of [bk, rb]) {
+    // C1：--bits-only 两条准入要点（api) 分派一行 + case 只改 api 支）
+    assert.match(doc, /`api\)`/, 'api) 分派一行必须写进准入段');
+    assert.match(doc, /check-ecosystem\.mjs:198/, 'api) 不能拆两行的理由（[^\\n] 不跨行）必须可见');
+    assert.match(doc, /case.*只改.*`api\)`|只改 `api\)`/, 'case 只改 api 这一支必须写明');
+    // C2：--bits-src 绝对路径 + 缺省
+    assert.match(doc, /--bits-src <绝对路径>/, '绝对路径形态必须写明');
+    assert.match(doc, /缺省=脚本所在仓|缺省是脚本所在仓/, '缺省值必须写明');
+    assert.match(doc, /相对路径会被拒|只认 \/ 开头|必须是绝对路径/, '相对路径被拒必须写明理由');
+    // I2：逻辑恢复打临时集群端口
+    assert.match(doc, /-p 55433|PGPORT=55433/, '逻辑恢复必须指定临时集群端口');
+    // I4：pg_ctl 全路径 + psql socket
+    assert.ok(!/sudo -u postgres pg_ctl/.test(doc), 'pg_ctl 必须用 /usr/lib/postgresql/16/bin 全路径');
+    assert.match(doc, /\/usr\/lib\/postgresql\/16\/bin\/pg_ctl/, 'pg_ctl 全路径必须在文档里');
+    assert.match(doc, /psql -d flowweb -h \/tmp -p|psql -h \/tmp -p/, 'psql 演练实例补 -h /tmp');
+    // I5：禁句里不得出现 RTO 实测结论原文
+    assert.ok(!doc.includes('RTO ≤ 30 分钟已实测'), '禁止句不得字面包含被禁结论串');
+    // I1：四段表 C 行竖线转义
+    assert.match(doc, /ss -tln \\\| grep -q ':55432 '/, '段 C 的 ss 竖线必须转义（裸 | 会把 C 行切成 7 列）');
+    // I3：行锚
+    assert.ok(!doc.includes('deploy.sh:148'), 'prisma migrate deploy 行锚过期（真实 172）');
+    assert.ok(!doc.includes(':163-165'), 'pm2 startOrReload 行锚过期（真实 187/189）');
+    assert.ok(!doc.includes('`:254`'), 'src 上线行锚过期（真实 354）');
+    assert.ok(!doc.includes('`:263`'), 'prisma 清空替换行锚过期（真实 363）');
+    assert.ok(!doc.includes('deploy.sh:267-276'), 'bits-only 条件 install 行锚过期（真实 311-320）');
+    assert.match(doc, /deploy\.sh:172/, 'prisma migrate deploy 行锚 172');
+    assert.match(doc, /deploy\.sh:187/, 'pm2 --only flowweb-api 行锚 187');
+    assert.match(doc, /deploy\.sh:189/, 'pm2 --only flowweb-worker 行锚 189');
+    assert.match(doc, /deploy\.sh:354/, 'deploy_api src 上线行锚 354');
+    assert.match(doc, /deploy\.sh:363/, 'prisma 清空替换行锚 363');
+    assert.match(doc, /deploy\.sh:309-320/, 'bits-only 条件 install 行锚 309-320（LOCK_LOCAL 起）');
+    assert.match(doc, /deploy\.sh:367-376/, 'deploy_api 条件 install 行锚 367-376');
+  }
+});

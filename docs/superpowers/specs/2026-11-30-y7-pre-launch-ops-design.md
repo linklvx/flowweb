@@ -425,9 +425,9 @@ PGHOST=127.0.0.1 PGPORT=5432 PGDATABASE=flowweb PGUSER=flowweb_backup \
 
    ```bash
    # 临时实例 recovery_target_action = promote
-   sudo -u postgres psql -p 55432 -tAc "SELECT pg_is_in_recovery();"   # 等到 false
-   sudo -u postgres psql -p 55432 -c "CHECKPOINT;"
-   sudo -u postgres pg_ctl -D /tmp/y7-pitr-drill-<ts>/data -m fast stop
+   sudo -u postgres psql -h /tmp -p 55432 -tAc "SELECT pg_is_in_recovery();"   # 等到 false
+   sudo -u postgres psql -h /tmp -p 55432 -c "CHECKPOINT;"
+   sudo -u postgres /usr/lib/postgresql/16/bin/pg_ctl -D /tmp/y7-pitr-drill-<ts>/data -m fast stop
    rm -f /tmp/y7-pitr-drill-<ts>/data/recovery.signal
    # 去掉 postgresql.auto.conf 里的 restore_command 与 recovery_target_*
    ```
@@ -441,14 +441,14 @@ PGHOST=127.0.0.1 PGPORT=5432 PGDATABASE=flowweb PGUSER=flowweb_backup \
 7. **用 postgres 跑一段会自己打回事务的 DO 块。** 执行前先核对目标，对不上就退出，DO 块不跑：
 
    ```bash
-   sudo -u postgres psql -d flowweb -p "$TARGET_PORT" -v ON_ERROR_STOP=1 -c \
+   sudo -u postgres psql -h /tmp -d flowweb -p "$TARGET_PORT" -v ON_ERROR_STOP=1 -c \
      "SELECT inet_server_port(), current_setting('data_directory');"
    ```
 
    演练端口不是 5432，`data_directory` 在 `/tmp/y7-pitr-drill-<ts>/data`。真事故端口是 5432，`data_directory` 是已经换上的 `/var/lib/postgresql/16/main`。
 
    ```bash
-   sudo -u postgres psql -d flowweb -p "$TARGET_PORT" -v ON_ERROR_STOP=1 <<'SQL'
+   sudo -u postgres psql -h /tmp -d flowweb -p "$TARGET_PORT" -v ON_ERROR_STOP=1 <<'SQL'
    DO $$
    DECLARE
      n int;
@@ -598,7 +598,7 @@ SELECT at FROM y7_pitr_probe WHERE id = 1;     -- 记下来做断言比对
 ```
 
 4. `SELECT pg_switch_wal();`，**等切换前那一段的文件出现在归档目录里**——以文件在盘为准，不是只看 `pg_stat_archiver` 的计数器。
-5. 临时实例：目录结构 `/tmp/y7-pitr-drill-<ts>/conf/postgresql.conf` + 同级 `conf/pg_hba.conf` + 同级 `conf/pg_ident.conf` + 同级 `data/`；`pg_ctl` 用 `-c config_file=...` 指向它。数据目录从某份 `base-*` 复制；**删 `postmaster.pid`，保留 `backup_label`**（实例自己消费掉它）。
+5. 临时实例：目录结构 `/tmp/y7-pitr-drill-<ts>/conf/postgresql.conf` + 同级 `conf/pg_hba.conf` + 同级 `conf/pg_ident.conf` + 同级 `data/`；`/usr/lib/postgresql/16/bin/pg_ctl` 用 `-c config_file=...` 指向它（Debian 的 `pg_ctl` 不在 sudo 的 `secure_path` 上）。数据目录从某份 `base-*` 复制；**删 `postmaster.pid`，保留 `backup_label`**（实例自己消费掉它）。
 6. **数据目录里必须有 `recovery.signal`。** PG 12 起没有这个文件就只做 backup 一致性恢复：用 base 里自带的 WAL 走到备份结束点就对外服务，`restore_command` 和目标时间都不会生效，**备份之后插入的探针行会不在**。**这一条只约束 pause 轨。段 C 按 §14 第 11 步的表，不放 `recovery.signal`**。
 7. 配置项（逐条）：
 
@@ -627,17 +627,17 @@ host all postgres 127.0.0.1/32 trust
 演练 SQL 走 `sudo -u postgres`。
 
 8. **不 include `/etc/postgresql`**——Debian 上「配置不随数据目录走、`data_directory` 指回生产、`hba_file` 在 `/etc`」这三个坑。
-9. `chown -R postgres:postgres` 后 `pg_ctl` 启动。
-10. 断言两件事：**在 55432 上能读到探针行**；**生产 `SHOW data_directory` 仍是 `/var/lib/postgresql/16/main`**。
+9. `chown -R postgres:postgres` 后 `/usr/lib/postgresql/16/bin/pg_ctl` 启动（Debian 的 `pg_ctl` 不在 sudo 的 `secure_path` 上，`sudo -u postgres pg_ctl` 会 command not found）。
+10. 断言两件事：**在 55432 上能读到探针行**（`sudo -u postgres psql -h /tmp -p 55432`——实例 socket 在 `/tmp`）；**生产 `SHOW data_directory` 仍是 `/var/lib/postgresql/16/main`**。
 11. 演练**不断开生产、不 bump 生产库的 `historyId`、不把临时目录换回生产**；`recovery_target_action` 保持 `pause`，读完探针就停、删目录，**不 promote**。
-12. `pg_ctl stop` → `rm -rf` 临时目录 → `DROP` 生产库上的探针表。
+12. `/usr/lib/postgresql/16/bin/pg_ctl stop` → `rm -rf` 临时目录 → `DROP` 生产库上的探针表。
 
-**真事故是另一条结尾**：临时实例用 `recovery_target_action = promote`。等到 `pg_is_in_recovery()` 为假，执行 `CHECKPOINT`，再 `pg_ctl stop -m fast`。停稳后删掉数据目录里的 `recovery.signal`，并去掉 `postgresql.auto.conf` 里的 `restore_command` 和 `recovery_target_*`。然后才停生产库、把这份目录换上（§3.7 第 4-5 步）。
+**真事故是另一条结尾**：临时实例用 `recovery_target_action = promote`。等到 `pg_is_in_recovery()` 为假，执行 `CHECKPOINT`，再 `/usr/lib/postgresql/16/bin/pg_ctl stop -m fast`。停稳后删掉数据目录里的 `recovery.signal`，并去掉 `postgresql.auto.conf` 里的 `restore_command` 和 `recovery_target_*`。然后才停生产库、把这份目录换上（§3.7 第 4-5 步）。
 
 **dump 轨（55433，在 PITR 实例停掉之后另起一份库）**：
 
 1. **`initdb` 一个空集群**，编码和 `lc_collate` 从生产抄（实测 `UTF8` / `en_US.UTF-8` / `en_US.UTF-8`）；
-2. `pg_ctl` 监听 `127.0.0.1:55433`，socket 放 `/tmp`；同样自带 `pg_hba.conf`（两行同款，端口不同）；
+2. `/usr/lib/postgresql/16/bin/pg_ctl` 监听 `127.0.0.1:55433`，socket 放 `/tmp`（`unix_socket_directories = '/tmp'`——`psql`/`pg_restore` 都带 `-h /tmp`）；同样自带 `pg_hba.conf`（两行同款，端口不同）；
 3. **自己建角色**：`CREATE ROLE flowweb LOGIN PASSWORD '<apps/api/.env 里的当前口令>'`——单库 dump 里**没有角色口令**，不建角色 `pg_restore` 会因属主缺失失败。口令从 `apps/api/.env` 读进 0600 文件再喂给 psql，**不进 shell 历史**；
 4. `createdb`，再 `pg_restore` **保留属主**（`pg_restore` 用 postgres 执行）；
 5. 断言这些对象在，且 `SystemHistory.historyId` 非空：**`CanvasProject`、`CanvasDoc`、`CanvasDocSnapshot`、`CanvasDocUpdate`、`CollabLease`、`SystemHistory`**。网关没有 `SystemHistory` 单行会拒绝服务。**不要把迁移笔数写死。**
@@ -856,7 +856,7 @@ decideGateEvidence(tier, violations) →
 | **临时实例 `pg_hba`** | 不带 `hba_file` 起 55432 → 起不来（证伪）；带两行 `pg_hba` → `sudo -u postgres` 能连 | ①缺 `hba_file`→实例无法启动；②`host all postgres 127.0.0.1/32 trust` 只对演练实例；③可达（`pg_isready -p 55432`） |
 | **备份时序（探针在 base 之后）** | 演练前先查 `pg_walfile_name`/归档目录有那段再做；反向：用插在 base 之前的行做 target → 断言读不到 | ①时序不对→演练恒假绿；②按 §3.8 第 4 步轮询文件在盘；③可达 |
 | **target 取提交后下一拍** | 用插入语句里的 `clock_timestamp()` 做 target → 断言读不到探针行；改用提交后那一拍 + `recovery_target_inclusive=on` → 能读到 | ①用插入时刻→恢复停在提交前；②`inclusive` 缺省 off 时边界同秒亦可能漏；③可达（探针行有无） |
-| **真事故 promote 收尾** | 演练不 promote；真事故在临时实例上等到 `pg_is_in_recovery()=false`、`CHECKPOINT`、`pg_ctl stop -m fast`、删 `recovery.signal`、剥 `postgresql.auto.conf` | ①暂停态目录直接换生产→起不来；②漏清 `restore_command`→生产再次进恢复；③可达（`pg_is_in_recovery`+启动日志） |
+| **真事故 promote 收尾** | 演练不 promote；真事故在临时实例上等到 `pg_is_in_recovery()=false`、`CHECKPOINT`、`/usr/lib/postgresql/16/bin/pg_ctl stop -m fast`、删 `recovery.signal`、剥 `postgresql.auto.conf` | ①暂停态目录直接换生产→起不来；②漏清 `restore_command`→生产再次进恢复；③可达（`pg_is_in_recovery`+启动日志） |
 | `backup_label` 解析 | 对 `base-*` 取 `START WAL LOCATION`，打印 24 hex | ①缺失→`die`（不猜段名、不删 WAL）；②解析失败→`die`；③可达 |
 | `pg_archivecleanup` | 对最老 base 起始段跑一次 | ①**二进制缺失（cron `PATH=/usr/bin:/bin` 上没有）→die、不开始备份**（裸调用失败会让 WAL 按约 4.6GB/天无声涨到盘满）；②段不存在→只留多余 WAL，不 die；③权限不足→同；④可达（`command -v` + `/usr/lib/postgresql/16/bin` 兜底） |
 | **systemd 拉起** | `systemctl show -p ActiveState`=inactive **且** `ps` 行首锚（§3.7 第 1 步那一条，行首单列 `^(PM2\|pm2) `——God 进程的标题是 `PM2 v…: God Daemon`）连续 30 秒无 `PM2`/`pm2-runtime`/`dist/main.js`/`dist/main-worker.js`（`Restart=on-failure`+`RestartSec=5` 面已证伪）；**停 → 立刻写锁 → 30 秒证明 →（失败则锁留着停在这里）→ 删锁**，删锁只放在 `systemctl start` 上一行；演练只在生产 unit 上做这一段 | ①只 `kill`→5s 后 unit 拉起→写回；②`stop` 后仍拉起→unit 未接管（查 `pm2 list` 残留）；③`pgrep` 自匹配→证明恒假红（v6 形态，禁用）；④只锚 node 路径→God 进程漏过去；⑤30 秒内跑了 `pm2 list`→假红；⑥可达（unit 状态+进程表） |
@@ -971,7 +971,7 @@ decideGateEvidence(tier, violations) →
     |---|---|---|---|
     | A 停止证明 | 生产 unit | 摘 cron（空表 `\|\| true`，有内容才 `crontab -r`）→ `systemctl stop flowweb-pm2` → 立刻写 `restore.lock` → 连续 30 秒 `ActiveState=inactive`，且下面那条进程检查为空 → 删锁 → `systemctl start` → ready → 装回 cron | unit 在跑，锁已删 |
     | B 锁探针 | 生产 unit，不 bump | 先看 spool。没有当前代、且 `lastWriteAtMs` 严格大于 `epochStartedAt` 的段：记「第二闸本次无对象」，本段到此结束。有对象：先 `systemctl stop`，再写锁，再 `systemctl start`，断言 `/api/ready` 非 ready 且日志有 `wal_recovery_blocked`，再 `systemctl stop`、删锁、`systemctl start`、ready。不 bump、不清生产队列、不换数据目录 | unit 在跑，未改 historyId，未清队列 |
-    | C SQL | 55432 另起的可写实例（§14 第 7 步的 pause 实例停掉并删目录**之后**另起；**起之前确认 `ss -tln | grep -q ':55432 '` 为空**） | 复制一份已转正的 `base-*`，**删 `postmaster.pid`，保留 `backup_label`**；**不放 `recovery.signal`，不写 `restore_command` 和 `recovery_target_*`**（备份一致性恢复结束后实例自己可写——`pause` 态的 55432 是只读 hot standby，DO 块的 UPDATE 会报 `25006`）；自带 `hba_file`/`ident_file`，端口 55432，只听 `127.0.0.1`。只用 postgres 跑 DO 块（`target_port` ≠ 5432），**三份 SQL**：①原文 DO——提交后断言 `historyId` 已变、`scope='primary'` 的 `owner` 为空；②把 `WHERE id = 1` 改成 `WHERE id = 2` 跑一份——必须 RAISE、`historyId` 与执行前相同（零行回滚）；③先把 `owner` 写成非空、`expiresAt` 拨到未来，再跑一份去掉 `SET owner = NULL`、只留 EXISTS 检查的 DO——必须 RAISE、`historyId` 不变，然后再跑原文 DO、断言 `owner IS NULL`。第 8 步的迁移集合比对在这里只做只读 SELECT；`--bits-only` 只做文本锚与测试，不在生产产物上覆盖。生产库不碰，生产 `DATABASE_URL` 不指向 55432。做完停实例、删目录 | 生产库未碰，实例目录已删 |
+    | C SQL | 55432 另起的可写实例（§14 第 7 步的 pause 实例停掉并删目录**之后**另起；**起之前确认 `ss -tln \| grep -q ':55432 '` 为空**） | 复制一份已转正的 `base-*`，**删 `postmaster.pid`，保留 `backup_label`**；**不放 `recovery.signal`，不写 `restore_command` 和 `recovery_target_*`**（备份一致性恢复结束后实例自己可写——`pause` 态的 55432 是只读 hot standby，DO 块的 UPDATE 会报 `25006`）；自带 `hba_file`/`ident_file`，端口 55432，**`unix_socket_directories = '/tmp'`（psql 用 `-h /tmp`）**，只听 `127.0.0.1`。只用 postgres 跑 DO 块（`target_port` ≠ 5432），**三份 SQL**：①原文 DO——提交后断言 `historyId` 已变、`scope='primary'` 的 `owner` 为空；②把 `WHERE id = 1` 改成 `WHERE id = 2` 跑一份——必须 RAISE、`historyId` 与执行前相同（零行回滚）；③先把 `owner` 写成非空、`expiresAt` 拨到未来，再跑一份去掉 `SET owner = NULL`、只留 EXISTS 检查的 DO——必须 RAISE、`historyId` 不变，然后再跑原文 DO、断言 `owner IS NULL`。第 8 步的迁移集合比对在这里只做只读 SELECT；`--bits-only` 只做文本锚与测试，不在生产产物上覆盖。生产库不碰，生产 `DATABASE_URL` 不指向 55432。做完停实例、删目录 | 生产库未碰，实例目录已删 |
     | D 清队列 | 服务器 Redis | 先 `systemctl stop flowweb-pm2` 并确认 `inactive`。跑 `clear-bull-prefix.mjs`（脚本测试先绿才允许这一步；这台机是 `dev-test`、无用户数据）直到 `bull:*` 为 0。再 `systemctl start`，等 ready。不重投 job | unit 在跑，队列已空 |
 
     段 A 的进程检查只有这一条命令（§3.7 第 1 步同一句）：
