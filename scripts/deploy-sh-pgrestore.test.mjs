@@ -127,3 +127,31 @@ test('99-y7-pitr.conf：archive_mode/timeout；文件 sync 在 mv 前、目录 s
   assert.ok(!/\/bin\/mv "\$F\.tmp" "\$F" && \/bin\/sync/.test(cmd), '目录 sync 不许挂在 mv 的 && 链上（那是 else 里的旧形态）');
   assert.ok(!existsSync(path.join(ROOT, 'deploy/postgres/pitr-template.conf')), '旧模板删除');
 });
+
+test('权威文档事故工序：十二步锚 + postgres DO 块 + 集合全等 + 不 bump 锁探针 + 客户端三档', () => {
+  const bk = readFileSync(path.join(ROOT, 'docs/superpowers/full-stack-backup.md'), 'utf8');
+  const rb = readFileSync(path.join(ROOT, 'docs/superpowers/collab-ops-runbook.md'), 'utf8');
+  for (const doc of [bk, rb]) {
+    assert.match(doc, /restore\.lock/);
+    assert.match(doc, /sudo -u postgres psql/, 'bump 走 postgres，不是 flowweb_backup');
+    assert.ok(!/flowweb_backup[\s\S]{0,200}DO \$\$/.test(doc), 'flowweb_backup 不得出现在 DO 块上下文');
+    assert.match(doc, /_prisma_migrations/, '迁移集合比对');
+    assert.match(doc, /--bits-only --migration-head/);
+    assert.match(doc, /--bits-src/, '产物源参数必须进权威文档（deploy.sh:16 的 cd 锚）');
+    assert.match(doc, /clear-bull-prefix\.mjs/);
+    assert.match(doc, /ActiveState/);
+    assert.match(doc, /第二闸本次无对象/, '锁探针的代码前提必须写进文档');
+    assert.match(doc, /rm -rf [A-Za-z./]*\.prev/, '换目录正向三步在文档里（发布方向）');
+    assert.match(doc, /回滚形态|中途回滚/, '回滚方向有显式标注，不和发布方向混写');
+    assert.match(doc, /pnpm install --frozen-lockfile/, 'bits-only 带条件 install（旧 dist 不配新依赖）');
+    assert.match(doc, /--bits-src/, 'bits-only 产物源参数必须在文档里（deploy.sh:16 的 cd 锚）');
+    assert.match(doc, /\^\(PM2\|pm2\) /, '进程检查正则行首单列 PM2 God 进程');
+    assert.match(doc, /fi && \/bin\/sync \/var\/lib\/postgresql\/wal-archive/, 'archive_command 目录 sync 在 fi 之后');
+    assert.match(doc, /只在 unit `inactive` 时跑/, '清队列只在 unit inactive 时跑');
+    assert.match(doc, /\| B 锁探针 \|/, '预演四段表逐字进文档（spec §14 第 11 步）');
+    assert.match(doc, /recovery\.signal/, '段 C 可写实例的前提必须可见（不放 recovery.signal——pause 态只读）');
+  }
+  assert.match(rb, /handleClientOutdatedRecovery|4406/);
+  assert.match(rb, /purgePidDbFamily/);   // 无差分才清库这一档
+  assert.match(bk, /未设防/);   // RPO 第三行
+});

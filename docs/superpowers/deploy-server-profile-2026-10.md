@@ -242,7 +242,7 @@ Ver Cluster Port Status Owner    Data directory              Log file
 | nginx | sites-enabled 仅 `flowweb` 1 文件；`location /api/` 计数 **1**（RN6：.bak 重复块 flowweb.bak-1791457973 备份至 ~/backups 后删除+reload 复验）；cert/*.bak-expired-20260823 与 flowweb.pre-y0b2-nginx.bak 历史备份仍在**非加载路径**（nginx 不 include，无生效面——T39 复核如实记录） | T36 RN6；T39 复核 |
 | Redis | AOF 三件：`aof_enabled:1 / aof_last_write_status:ok / loading:0`；CONFIG `appendonly yes / appendfsync everysec / maxmemory 134217728 / maxmemory-policy noeviction`；/etc/redis/redis.conf md5=`a7c8bf56e264563ba2d67736cfcb6431` ≡ 仓内副本头注登记值（T37 后零漂移）；仓内权威=`deploy/redis/server-redis.conf` | T37；runbook §12；T39 INFO/CONFIG/md5 复核 |
 | 备份日常面 | crontab `17 3 * * *` pg-dump-daily.sh 在位（check-collab-health `*/5` 巡检旁）；手动全链首记录（cron 同款调用）done OK：`daily-20261016230621.dump` 154606B+pg_restore TOC 352 条；水位守护双形态演练绿（R4）；**自动首跑=2026-10-17 03:17**（核对 `.data/pg-dump-daily.log` 新增 done OK 行——归片 B 执行窗首日顺手项） | T38；runbook §13；T39 crontab/日志/备份目录复核 |
-| 备份文档面 | `full-stack-backup.md`=备份/恢复单一权威（三轨合一表+保留分层表+恢复语义 Z16③④+MinIO 缺口 Y7 门槛项+PITR 六步执行清单）；`deploy/postgres/pitr-template.conf` 模板入仓（**服务器零动作**，PITR 挂 Y7） | T38 |
+| 备份文档面 | `full-stack-backup.md`=备份/恢复单一权威（三轨合一表+保留分层表+恢复语义 Z16③④+MinIO 版本化与主机丢失面+§5 PITR 三件+§7 事故恢复十二步/RPO 三行）；`deploy/postgres/99-y7-pitr.conf` drop-in 入仓（**服务器零动作**，PITR 挂 Y7） | T38；Y7 T9/T11 |
 | 巡检 | `node scripts/check-collab-health.mjs` 服务器本地 **exit 0**（T39 复核现值；cron 日志尾三条全 OK） | T39 |
 | 代际 | dist/build-info.json=`{"git":"1daca1a2","builtAt":"2026-10-16T13:54:07Z"}`（T36 绑定面收窄轮） | T39 复核 |
 
