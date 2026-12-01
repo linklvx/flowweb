@@ -9,7 +9,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -92,4 +92,23 @@ test('pg-basebackup-daily.sh 契约：-Fp -X stream、无 --no-slot、.partial �
   assert.match(s, /mv "\$PARTIAL" "\$FINAL"/, '发布动作必须存在（.partial → base-<ts>）');
   assert.match(s, /\.partial/);
   execFileSync('bash', ['-n', p]);
+});
+
+test('99-y7-pitr.conf：archive_mode/timeout；文件 sync 在 mv 前、目录 sync 只有一处且在 fi 之后；旧模板已退役', () => {
+  const p = path.join(ROOT, 'deploy/postgres/99-y7-pitr.conf');
+  const s = readFileSync(p, 'utf8');
+  assert.match(s, /^wal_level = replica$/m);
+  assert.match(s, /^archive_mode = on$/m);
+  assert.match(s, /^archive_timeout = 300$/m);
+  const cmd = s.split('\n').find((l) => l.startsWith('archive_command ='));
+  assert.ok(cmd, 'archive_command 必须在');
+  const fileSyncAt = cmd.indexOf('/bin/sync "$F.tmp"');
+  const mvAt = cmd.indexOf('/bin/mv "$F.tmp" "$F"');
+  const fiAt = cmd.indexOf('; fi && ');
+  const dirSyncAt = cmd.indexOf('/bin/sync /var/lib/postgresql/wal-archive');
+  assert.ok(fileSyncAt > 0 && mvAt > fileSyncAt, '文件 sync 必须早于 mv');
+  assert.ok(fiAt > mvAt && dirSyncAt > fiAt, '目录 sync 必须在 fi 之后（cmp 成功也刷目录）');
+  assert.equal(cmd.split('/bin/sync /var/lib/postgresql/wal-archive').length - 1, 1, '目录 sync 只有一处');
+  assert.ok(!/\/bin\/mv "\$F\.tmp" "\$F" && \/bin\/sync/.test(cmd), '目录 sync 不许挂在 mv 的 && 链上（那是 else 里的旧形态）');
+  assert.ok(!existsSync(path.join(ROOT, 'deploy/postgres/pitr-template.conf')), '旧模板删除');
 });
