@@ -9,7 +9,7 @@
 //   · 首跑（无 last）增量类全标 insufficient-samples 且按 plan 字面计 P1 → exit 1（装 crontab 后第一个周期属预期）；
 //   · counter 进程重启回落=重基线不误报（部署每重启一次即一轮重基线——部署窗告警归 deploy-guard 域）；
 //   · SMS=P0 且 per-check 节流 15min（.data/collab-health-sms-throttle.json——新 P0 不被旧 P0 吞）；
-//     ALERT_SMS_TO 未设→SMS 跳过 exit 不变（最小可用降级）；SDK=tencentcloud-sdk-nodejs-sms 经
+//     SystemSetting 表无号码→SMS 跳过 exit 不变（最小可用降级）；SDK=tencentcloud-sdk-nodejs-sms 经
 //     createRequire 锚 apps/api 解析（独立于 api 部署树——server 侧 cron 在仓根可解析）；
 //   · 心跳自证：每次运行先写 .data/collab-health-heartbeat.txt——外层停更>15min=P0 判据（runbook §6）。
 import fs from 'node:fs';
@@ -22,7 +22,7 @@ import { readEnvFile } from './lib/env-file.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ENV_KEYS = [
-  'PROMETHEUS_TOKEN', 'ALERT_SMS_TO', 'ALERT_SMS_TEMPLATE_ID',
+  'PROMETHEUS_TOKEN', 'ALERT_SMS_TEMPLATE_ID',
   'COLLAB_ADMIN_TOKEN',          // Y0c T29-II（C-1）：/api/ready 授权档 token（controller 回退链 COLLAB_ADMIN_TOKEN ?? PROMETHEUS_TOKEN——admin 已设时 ready 只认它）
   'TENCENT_SMS_SECRET_ID', 'TENCENT_SMS_SECRET_KEY', 'TENCENT_SMS_SDK_APP_ID', 'TENCENT_SMS_TEMPLATE_ID', 'TENCENT_SMS_SIGN_NAME',
   'COLLAB_SPOOL_CAPACITY_BYTES', 'COLLAB_HEALTH_API_URL', 'COLLAB_HEALTH_STATE_DIR',
@@ -457,9 +457,37 @@ export function evaluate(sample, last, now, env) {
   return { findings, nextLast };
 }
 
-/** 腾讯云 SMS 发送器（SDK 经 createRequire 锚 apps/api——独立于 api 部署树；凭据缺=构造失败降级 null）。 */
-export function makeSmsSender(env, reqFromApi = null) {
-  if (!env.ALERT_SMS_TO) return null;
+/** 环境值缺省判定（api 侧 exec-file.ts blankToDefault 同款语义——未设/空串/纯空白折缺省；本脚本零依赖不引 api）。 */
+const blankToDefault = (v, d) => (v == null || v.trim() === '' ? d : v.trim());
+
+/** psql 执行器工厂（-X 不读 .psqlrc；HOME 随 process.env 继承——libpq .pgpass 由它定位；10s 超时）。 */
+export function makePsqlRunner({ execFileFn = execFileSync } = {}) {
+  return (sql) => String(execFileFn('/usr/bin/psql', ['-X', '-tA', '-F', '|', '-c', sql], {
+    encoding: 'utf8',
+    timeout: 10_000,
+    env: {
+      ...process.env,
+      PGHOST: blankToDefault(process.env.PGHOST, '127.0.0.1'),
+      PGPORT: blankToDefault(process.env.PGPORT, '5432'),
+      PGDATABASE: blankToDefault(process.env.PGDATABASE, 'flowweb'),
+      PGUSER: blankToDefault(process.env.PGUSER, 'flowweb_backup'),
+    },
+  })).trim();
+}
+
+/** 收件号读 SystemSetting（单条 autocommit SELECT）；无号码→null；查询失败→一行固定日志+null。 */
+export function readAlertSmsToFromDb(runPsql = makePsqlRunner()) {
+  try {
+    return runPsql("SELECT value FROM \"SystemSetting\" WHERE key = 'ALERT_SMS_TO'").trim() || null;
+  } catch {
+    console.error('check-collab-health: sms recipient lookup failed');
+    return null;
+  }
+}
+
+/** 腾讯云 SMS 发送器（SDK 经 createRequire 锚 apps/api——独立于 api 部署树；无收件号=降级 null）。 */
+export function makeSmsSender(env, reqFromApi = null, alertTo = null) {
+  if (!alertTo) return null;
   const req = reqFromApi ?? createRequire(path.join(ROOT, 'apps', 'api', 'package.json'));
   return async (check, text) => {
     const { sms } = req('tencentcloud-sdk-nodejs-sms');
@@ -468,7 +496,7 @@ export function makeSmsSender(env, reqFromApi = null) {
       region: 'ap-guangzhou',
     });
     const resp = await client.SendSms({
-      PhoneNumberSet: [env.ALERT_SMS_TO],
+      PhoneNumberSet: [alertTo],
       SmsSdkAppId: env.TENCENT_SMS_SDK_APP_ID,
       TemplateId: env.ALERT_SMS_TEMPLATE_ID ?? env.TENCENT_SMS_TEMPLATE_ID,
       TemplateParamSet: [text],
@@ -546,9 +574,8 @@ export async function runCheck(opts) {
     // 阈值读 pg_settings.setting（纯秒整数）；SHOW 返回 '5min' 形态不能直接参与算术。
     // last_archived_time 为 NULL 时 -tA 输出空字段（尾部分隔符仍在）——不要 COALESCE 成 ''：
     // unknown 字面量会被计划期强转 numeric 而报 invalid input syntax，使采集恒失败。
-    const out = execFileSync('/usr/bin/psql', ['-tA', '-F', '|', '-c',
-      "SELECT (SELECT setting FROM pg_settings WHERE name='archive_timeout'), (SELECT setting FROM pg_settings WHERE name='checkpoint_timeout'), failed_count, extract(epoch from last_archived_time)*1000 FROM pg_stat_archiver"],
-      { encoding: 'utf8', env: { ...process.env, PGHOST: process.env.PGHOST ?? '127.0.0.1', PGPORT: process.env.PGPORT ?? '5432', PGDATABASE: process.env.PGDATABASE ?? 'flowweb', PGUSER: process.env.PGUSER ?? 'flowweb_backup' }, timeout: 10_000 }).trim();
+    const out = makePsqlRunner()(
+      "SELECT (SELECT setting FROM pg_settings WHERE name='archive_timeout'), (SELECT setting FROM pg_settings WHERE name='checkpoint_timeout'), failed_count, extract(epoch from last_archived_time)*1000 FROM pg_stat_archiver");
     const [aT, cT, failed, lastMs] = out.split('|');
     return { failedCount: Number(failed), lastArchivedAtMs: lastMs ? Number(lastMs) : null, archiveTimeoutS: Number(aT), checkpointTimeoutS: Number(cT) };
   });
@@ -588,7 +615,7 @@ const isMain = process.argv[1] && import.meta.url === pathToFileURL(path.resolve
 if (isMain) {
   const env = { ...readEnvFile(path.join(ROOT, 'apps', 'api', '.env'), ENV_KEYS), ...process.env };   // 已设 process.env 优先（B12 不覆盖）
   const stateDir = env.COLLAB_HEALTH_STATE_DIR ?? path.join(ROOT, '.data');
-  runCheck({ stateDir, env, smsSender: makeSmsSender(env) })
+  runCheck({ stateDir, env, smsSender: makeSmsSender(env, null, readAlertSmsToFromDb()) })
     .then((r) => { console.log(`check-collab-health: ${r.exitCode === 0 ? 'OK' : r.exitCode === 1 ? 'P1' : 'P0'}（exit ${r.exitCode}）`); process.exitCode = r.exitCode; })
     .catch((e) => { console.error(`check-collab-health: 结构性错误（exit 2）——${e?.stack ?? e}`); process.exitCode = 2; });   // 用 exitCode 非 process.exit——Windows 下 undici 句柄收尾期硬 exit 会踩 libuv 断言吞退出码（实测 127）
 }

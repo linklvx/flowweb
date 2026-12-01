@@ -2,13 +2,13 @@
 // 消费形态：verify 链 scripts-node-test 步列举（node --test 非 glob——空 glob 假绿已修）。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
+import fs, { readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { collectMetricFiles, extractMetricNames } from './check-spec-consistency.mjs';
 import { THRESHOLDS, resolveSpoolCapacityBytes, AUDIT_WORKER_CHECKS, OPS_GATE_CHECKS, CANARY_CHECKS, WORKER_PRESENCE_CHECK, WORKER_METRIC_CHECKS } from './collab-health-thresholds.mjs';
-import { parsePromText, evaluate, runCheck as runCheckReal, readBackupMtimes } from './check-collab-health.mjs';
+import { parsePromText, evaluate, runCheck as runCheckReal, readBackupMtimes, makePsqlRunner, readAlertSmsToFromDb, makeSmsSender } from './check-collab-health.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -1025,4 +1025,49 @@ test('archiver 缺省 SQL 不做 COALESCE 空串强转（NULL 末列由 -tA 输�
     "archiver SQL 不得把 NULL 时间戳 COALESCE 成 ''（unknown→numeric 计划期 invalid input syntax；生产 archive 恒 null ⇒ 归档两条 finding 永不产出）");
   assert.match(src, /extract\(epoch from last_archived_time\)\*1000 FROM pg_stat_archiver/,
     'SQL 须直接取 epoch ms（NULL 时 -tA 输出空字段——末列尾分隔符 split 仍得 4 段）');
+});
+
+// ===== admin-ops-console Task 6：巡检收件号改读 SystemSetting（psql helper/收件号四面/源码断言） =====
+
+test('收件号四面：有号码/空/空白/查询失败（失败留一行固定日志，不带认证原文）', () => {
+  assert.equal(readAlertSmsToFromDb(() => '13800000000\n'), '13800000000');
+  assert.equal(readAlertSmsToFromDb(() => '\n'), null);
+  assert.equal(readAlertSmsToFromDb(() => '   \n'), null);
+  // 查询失败：返回 null + console.error 一行固定文案；不拼接异常对象/message/stderr
+  const logged = [];
+  const orig = console.error;
+  console.error = (...a) => logged.push(a.map(String).join(' '));
+  try {
+    assert.equal(readAlertSmsToFromDb(() => { throw new Error('psql: password authentication failed'); }), null);
+  } finally { console.error = orig; }
+  assert.equal(logged.length, 1);
+  assert.equal(logged[0], 'check-collab-health: sms recipient lookup failed');
+  assert.ok(!logged.join('\n').includes('password'), '日志不得带认证原文');
+  const req = () => ({ sms: { v20210111: { Client: class { SendSms = async () => ({ SendStatusSet: [{ Code: 'Ok' }] }); } } } });
+  const env = { TENCENT_SMS_SECRET_ID: 'a', TENCENT_SMS_SECRET_KEY: 'b', TENCENT_SMS_SDK_APP_ID: 'c', TENCENT_SMS_SIGN_NAME: 'd' };
+  assert.equal(makeSmsSender(env, req, null), null, 'alertTo 为空必须返回 null（不发短信）');
+  assert.notEqual(makeSmsSender(env, req, '13800000000'), null);
+});
+
+test('psql helper：argv 含 -X -tA -F |，环境继承 HOME，超时 10s', () => {
+  const calls = [];
+  const run = makePsqlRunner({ execFileFn: (cmd, args, opts) => { calls.push({ cmd, args, opts }); return 'x'; } });
+  run('SELECT 1');
+  assert.equal(calls[0].cmd, '/usr/bin/psql');
+  assert.deepEqual(calls[0].args, ['-X', '-tA', '-F', '|', '-c', 'SELECT 1']);
+  assert.equal(calls[0].opts.timeout, 10_000);
+  assert.equal(calls[0].opts.env.HOME, process.env.HOME, 'HOME 必须继承（.pgpass 由 libpq 读）');
+  assert.equal(calls[0].opts.env.PGHOST, process.env.PGHOST?.trim() || '127.0.0.1');
+  assert.equal(calls[0].opts.env.PGPORT, process.env.PGPORT?.trim() || '5432');
+  assert.equal(calls[0].opts.env.PGDATABASE, process.env.PGDATABASE?.trim() || 'flowweb');
+  assert.equal(calls[0].opts.env.PGUSER, process.env.PGUSER?.trim() || 'flowweb_backup');
+});
+
+test('源码断言：ENV_KEYS 数组体不含该键；禁两种 env 读法；SQL 键名保留', () => {
+  const src = readFileSync(path.join(ROOT, 'scripts/check-collab-health.mjs'), 'utf8');
+  const body = src.match(/const ENV_KEYS = \[([\s\S]*?)\];/)?.[1] ?? '';
+  assert.ok(!body.includes('ALERT_SMS_TO'), 'ENV_KEYS 数组体不得含 ALERT_SMS_TO');
+  assert.ok(!/env\.ALERT_SMS_TO|process\.env\.ALERT_SMS_TO/.test(src), '禁止两种 env 读法（含注释）');
+  assert.match(src, /SystemSetting 表无号码/, '头注口径');
+  assert.match(src, /'ALERT_SMS_TO'/, 'SQL 里的键名必须保留');
 });
