@@ -18,7 +18,7 @@
 | v2 | `8c425503` | 首轮八处契约勘正：psql 环境继承保 `HOME`、复用 `COLLAB_HEALTH_BACKUP_DIR`、归档两条 SQL 分开、cron 整行全等、失败只用三句固定文案、心跳读 mtime、日志尾读、新键两道门 |
 | v3 | `25e6b1dd` | 第二轮七条：API 侧异步 `execFile`、非零退出码先于解析、psql argv 带 `-X`、围栏四键插在 `NODE_ENV`/`PORT` 之间（93→99）、尾读与整读两种模式（`statFn.size`）、runbook 断言搬到 Task 9、Task 7 的 `vi.hoisted` mock 与刷新按钮 |
 | v4 | `299f2df5` | 第三轮六处 + 两处小的：心跳夹具 `mtimeMs` 改 `999_999_999_000`（`ageSeconds` 真为 1）；尾读半行断言反转为「首行完整、行数 500、`endsWith('0799')`」；`readTail` 夹紧 `len = Math.min(tailBytes, size)` + 整读 1 MiB 先抛 `FILE_TOO_LARGE`；拆三个错误分类器（exec / 读文件 / 读目录）；抽 `settleExecFile` 纯函数并先判 `killed`；`Tabs` 只挂当前面板；`ops.service.spec.ts` 的 `ROOT` 改六层；巡检测试用 `assert.equal` |
-| v5 | 本轮 | 第四轮六条 + 提要两处：整数字段先过 `/^\d+$/` 再 `Number`（`Number('')===0`）；`systemctl` 按键名取、每行只切第一个 `=`；收件号查询失败打一行固定日志（不拼异常）；控制器 `@Body()` 类型写死 `unknown`（避开 `body-param-ratchet`）；日志标签断言带 `hidden: true` 并补「未设置」；runbook 复制行改成 `/usr/bin/node`。提要修正：Review Focus 第 2 条 `readJsonProbe`→`readFileProbe`；Global Constraints 的「注释不许出现该键」收窄为禁止 `process.env.ALERT_SMS_TO` / `env.ALERT_SMS_TO` |
+| v5 | `f19d938a` | 第四轮六条 + 提要两处：整数字段先过 `/^\d+$/` 再 `Number`（`Number('')===0`）；`systemctl` 按键名取、每行只切第一个 `=`；收件号查询失败打一行固定日志（不拼异常）；控制器 `@Body()` 类型写死 `unknown`（避开 `body-param-ratchet`）；日志标签断言带 `hidden: true` 并补「未设置」；runbook 复制行改成 `/usr/bin/node`。提要修正：Review Focus 第 2 条 `readJsonProbe`→`readFileProbe`；Global Constraints 的「注释不许出现该键」收窄为禁止 `process.env.ALERT_SMS_TO` / `env.ALERT_SMS_TO` |
 
 ## Global Constraints
 
