@@ -1,4 +1,4 @@
-# 管理后台运维看板 Implementation Plan（v4）
+# 管理后台运维看板 Implementation Plan（v5）
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
@@ -8,7 +8,7 @@
 
 **Tech Stack:** NestJS controller+service；antd `Descriptions`/`Tabs`/`Form` + `PageContainer`（`ProLayout` 已是管理后台外壳，不用 `ProTable`）；vitest（api 单测 + web RTL）；node:test（巡检脚本）；`node:child_process.execFile`（API）/`execFileSync`（cron 脚本）。
 
-**Spec:** `docs/superpowers/specs/2026-12-01-admin-ops-console-design.md`（v4）
+**Spec:** `docs/superpowers/specs/2026-12-01-admin-ops-console-design.md`（v5）
 
 ## 版本史（plan 与 spec 同版号推进；只记改了什么，规则以正文为准）
 
@@ -18,6 +18,7 @@
 | v2 | `8c425503` | 首轮八处契约勘正：psql 环境继承保 `HOME`、复用 `COLLAB_HEALTH_BACKUP_DIR`、归档两条 SQL 分开、cron 整行全等、失败只用三句固定文案、心跳读 mtime、日志尾读、新键两道门 |
 | v3 | `25e6b1dd` | 第二轮七条：API 侧异步 `execFile`、非零退出码先于解析、psql argv 带 `-X`、围栏四键插在 `NODE_ENV`/`PORT` 之间（93→99）、尾读与整读两种模式（`statFn.size`）、runbook 断言搬到 Task 9、Task 7 的 `vi.hoisted` mock 与刷新按钮 |
 | v4 | `299f2df5` | 第三轮六处 + 两处小的：心跳夹具 `mtimeMs` 改 `999_999_999_000`（`ageSeconds` 真为 1）；尾读半行断言反转为「首行完整、行数 500、`endsWith('0799')`」；`readTail` 夹紧 `len = Math.min(tailBytes, size)` + 整读 1 MiB 先抛 `FILE_TOO_LARGE`；拆三个错误分类器（exec / 读文件 / 读目录）；抽 `settleExecFile` 纯函数并先判 `killed`；`Tabs` 只挂当前面板；`ops.service.spec.ts` 的 `ROOT` 改六层；巡检测试用 `assert.equal` |
+| v5 | 本轮 | 第四轮六条 + 提要两处：整数字段先过 `/^\d+$/` 再 `Number`（`Number('')===0`）；`systemctl` 按键名取、每行只切第一个 `=`；收件号查询失败打一行固定日志（不拼异常）；控制器 `@Body()` 类型写死 `unknown`（避开 `body-param-ratchet`）；日志标签断言带 `hidden: true` 并补「未设置」；runbook 复制行改成 `/usr/bin/node`。提要修正：Review Focus 第 2 条 `readJsonProbe`→`readFileProbe`；Global Constraints 的「注释不许出现该键」收窄为禁止 `process.env.ALERT_SMS_TO` / `env.ALERT_SMS_TO` |
 
 ## Global Constraints
 
@@ -31,21 +32,21 @@
 - 接口前缀 `/api/admin/ops/`；不在控制器上再挂守卫；控制器返回裸对象（`TransformInterceptor` 加壳）。
 - 日志先判名字（非法即 400，任何 fs 之前）→ 词法路径在 `<root>/.data/` 且文件名等于白名单 → `realpath`（ENOENT → missing；逃逸 → 400）。**尾读窗口 `len = Math.min(tailBytes, size)`，从 `size - len` 读**（不夹紧则小文件偏移为负、接口 500）；**charter 整读**：`size > 1 MiB` 在读内容之前抛 `FILE_TOO_LARGE`，`closeSync` 在 `finally`。`truncated` 两位：文件 > 262144 →「已截断（末尾 256KB）」；500 行上限丢行 →「已截断（末尾 500 行）」。
 - `ALERT_SMS_TO` 值域：空串或 `/^\+?[0-9]{6,20}$/`；`typeof !== 'string'`、缺 `value`、其他键、`null`、数组，**任何 Prisma 调用之前 400**。
-- 巡检脚本：一条 autocommit `SELECT`，不是事务；空串/空白/失败都 `null` 且失败不写日志（psql 认证原文带 `password`）；**`ENV_KEYS` 数组体与注释里都不许出现该键**。
+- 巡检脚本：一条 autocommit `SELECT`，不是事务；空串/空白/失败都 `null`；失败时 `console.error('check-collab-health: sms recipient lookup failed')` 一行固定文案，不拼异常对象/`message`/stderr。**代码与注释里禁止 `process.env.ALERT_SMS_TO` 和 `env.ALERT_SMS_TO` 两种读法**；SQL 字符串里的 `'ALERT_SMS_TO'` 保留（键名本身不是读法）。
 - `ALERT_SMS_TO` 不进 `SettingsService` 的 `sms` 分组。
 - 六个 env 键两道门：`env.ts` `z.string().optional()` + `2026-10-08-y0b-funds-and-access-design.md` 的 `<!-- y0b0:env-keys -->` 围栏（93→99 键）+ census ㉒ 各一次；读点只在 `admin.module.ts` 的 `useFactory`；不进 `ecosystem.config.cjs`。
-- 前端 `Tabs` **只挂当前标签的面板**（antd 5.22.5 默认保留未激活面板，三个「刷新」会让按角色查按钮失败）。
+- 前端 `Tabs` **面板只在 `activeKey` 等于该标签时渲染**，且拉取放在面板组件内部；rc-tabs 15.4.0 对切走过的面板默认 `removeOnLeave: false`，旧面板留在 DOM 里带 `aria-hidden`——所以测试量化节点数必须用 `hidden: true`。
 - 不改 `apps/api/src/modules/collab/*`；不加告警通道；页面不执行 `systemctl stop`/`pg_switch_wal`/清队列/`--bits-only`；不加迁移；不做日志脱敏、不做新审计类型、不做状态轮询。
 
 ## Review Focus
 
 1. **API 同步采集会卡住画布**：`CollabGateway` 在同一进程，`execFileSync`/`spawnSync` 最长停 20 秒。Task 1/4 用异步 `execFile`，服务里 `await`。
-2. **非零退出码先于解析**：空 stdout 再 `split` 会把 psql 认证失败标成「采集结果无法解析」。Task 1 的 `probe` 先判 status，再解析；读文件是另一个分类器（Task 1 的 `readJsonProbe`）。
+2. **非零退出码先于解析**：空 stdout 再 `split` 会把 psql 认证失败标成「采集结果无法解析」。Task 1 的 `probe` 先判 status，再解析；读文件是另一个分类器（Task 1 的 `readFileProbe`）。
 3. **`-X` 与 `HOME` 同时要**：不带 `-X` 时 `~/.psqlrc` 可改 `fieldsep`；只传四个 `PG*` 时 `HOME` 丢了 `~/.pgpass` 找不到。两处都由 Task 6 的 argv/环境断言钉死。
 4. **围栏插点字母序**：`PGDATABASE < PGHOST < PGPORT < PGUSER < PORT`（第二位 `G < O`），四键插在 `NODE_ENV` 与 `PORT` 之间；`check-spec-consistency` 只比集合不比顺序，插错也会绿。
 5. **两种读法**：日志尾读 `Math.min(tailBytes, size)`（禁整读、禁止负偏移），`production-charter.json` 22778 字节必须整段读（上限 1 MiB）。`statFn` 要返回 `size`，否则 `truncated` 判不实。
 6. **Node 24 的 `execFile` 超时不是 `ETIMEDOUT`**：`killed: true`、`code: null`、`signal: 'SIGTERM'`。回调必须先看 `killed`，否则 `typeof null === 'object'` 一路把超时当成功。Task 4 用三行实测形状测 `settleExecFile`。
-7. **antd 5.22.5 的 `Tabs` 默认挂载未激活面板**：三个「刷新」同时出现会让 `getByRole` 抛多匹配。Task 7 只挂当前面板，断言「点击后新增 1 次且参数是当前标签」。
+7. **rc-tabs 15.4.0 的面板保留语义**：没打开过的面板不挂载，但切走过一次后默认 `removeOnLeave: false`，旧面板留在 DOM 里带 `aria-hidden`。`getByRole` 默认忽略这类节点 →「刷新按钮只有一个」在默认 Tabs 下也会假绿。Task 7 的面板条件渲染 + `hidden: true` 断言。
 8. **`ops/` 下 spec 的仓库根是六层**：`__dirname` 在 `apps/api/src/modules/admin/ops`，`path.resolve(__dirname, '../../../../../..')`；`admin.module.ts` 自己仍是五层，不要跟着改。
 
 ---
@@ -211,6 +212,33 @@ describe('OpsService.collectStatus', () => {
     expect(frac.archive).toEqual({ ok: true, value: { archiveMode: 'on', archiveTimeoutS: 300, archiveCommand: 'cmd on', failedCount: 0, lastArchivedAtMs: 1_700_000_000_123.456 } });
   });
 
+  it('archive：整数字段先匹配 /^\\d+$/ 再 Number——空字段不得显示成 0', async () => {
+    // Number('') === 0 且 Number.isInteger(0) 为真：只查 isInteger 会把空字段读成 0
+    const emptyTimeout = await new OpsService(defaults({ execFileFn: vi.fn(async (cmd: string) => (cmd === '/usr/bin/psql' ? { stdout: 'on||cmd on|0|\n', status: 0 } : { stdout: 'Use%\n 1%\n', status: 0 })) })).collectStatus();
+    expect(emptyTimeout.archive).toEqual({ ok: false, error: OPS_ERROR.parse });
+    const emptyFailed = await new OpsService(defaults({ execFileFn: vi.fn(async (cmd: string) => (cmd === '/usr/bin/psql' ? { stdout: 'on|300|cmd on||\n', status: 0 } : { stdout: 'Use%\n 1%\n', status: 0 })) })).collectStatus();
+    expect(emptyFailed.archive).toEqual({ ok: false, error: OPS_ERROR.parse });
+    const negative = await new OpsService(defaults({ execFileFn: vi.fn(async (cmd: string) => (cmd === '/usr/bin/psql' ? { stdout: 'on|-1|cmd on|0|\n', status: 0 } : { stdout: 'Use%\n 1%\n', status: 0 })) })).collectStatus();
+    expect(negative.archive).toEqual({ ok: false, error: OPS_ERROR.parse });   // -1 不匹配 \d+
+    const zero = await new OpsService(defaults({ execFileFn: vi.fn(async (cmd: string) => (cmd === '/usr/bin/psql' ? { stdout: 'on|0|cmd on|0|\n', status: 0 } : { stdout: 'Use%\n 1%\n', status: 0 })) })).collectStatus();
+    expect(zero.archive).toEqual({ ok: true, value: { archiveMode: 'on', archiveTimeoutS: 0, archiveCommand: 'cmd on', failedCount: 0, lastArchivedAtMs: null } });   // 0 合法
+  });
+
+  it('process：按行序打乱仍按键名取；值里带 = 不截断；缺键是解析失败', async () => {
+    const shuffled = await new OpsService(defaults({ execFileFn: vi.fn(async (cmd: string) => (cmd === 'systemctl'
+      ? { stdout: 'MemoryMax=2306867200\nActiveState=active\n', status: 0 }                 // 行序与 -p 参数顺序相反
+      : { stdout: 'Use%\n 1%\n', status: 0 })) })).collectStatus();
+    expect(shuffled.process).toEqual({ ok: true, value: { activeState: 'active', memoryMax: '2306867200' } });
+    const withEquals = await new OpsService(defaults({ execFileFn: vi.fn(async (cmd: string) => (cmd === 'systemctl'
+      ? { stdout: 'ActiveState=active\nMemoryMax=1G=x\n', status: 0 }
+      : { stdout: 'Use%\n 1%\n', status: 0 })) })).collectStatus();
+    expect(withEquals.process).toEqual({ ok: true, value: { activeState: 'active', memoryMax: '1G=x' } });   // 只在第一个 = 处切
+    const missing = await new OpsService(defaults({ execFileFn: vi.fn(async (cmd: string) => (cmd === 'systemctl'
+      ? { stdout: 'ActiveState=active\n', status: 0 }                                        // 缺 MemoryMax
+      : { stdout: 'Use%\n 1%\n', status: 0 })) })).collectStatus();
+    expect(missing.process).toEqual({ ok: false, error: OPS_ERROR.parse });
+  });
+
   it('cron 整行全等：注释行不算；空表是 ok:true 三 false；ENOENT 是环境没有', async () => {
     const commented = await new OpsService(defaults({ execFileFn: vi.fn(async (c: string) => (c === 'crontab' ? { stdout: `# ${CRON_HEALTH}\n${CRON_DUMP}\n`, status: 0 } : { stdout: 'Use%\n 1%\n', status: 0 })) })).collectStatus();
     expect(commented.cron).toEqual({ ok: true, value: { health: false, dump: true, base: false } });
@@ -322,9 +350,9 @@ function maxMtime(entries: Array<{ name: string; mtimeMs: number }>, prefix: str
 **七个解析器**：
 
 1. `disk`：`execFileFn('df', ['--output=pcent', '/'])`；`stdout.split('\n').map(s => s.trim()).filter(Boolean).at(-1)` → 去 `%` → `Number`；`!Number.isInteger` 抛解析哨兵。
-2. `process`：`systemctl show flowweb-pm2 -p ActiveState -p MemoryMax`；按 `=` 拆两行；缺行抛解析哨兵。
+2. `process`：`systemctl show flowweb-pm2 -p ActiveState -p MemoryMax`；**按行建立 `键→值` 映射，只在每行第一个 `=` 处切**（值里再出现 `=` 不截断），然后按 `ActiveState`/`MemoryMax` 两个键名取——**不依赖行序**；缺任一键抛解析哨兵。
 3. `cron`：`execFileFn('crontab', ['-l'])`，`{ allowStatus1Empty: true }`；三个 `stdout.split('\n').map(trim)` 里**整行 `===`** 比对三条常量。
-4. `archive`：`execFileFn('/usr/bin/psql', ['-X', '-tA', '-F', '|', '-c', ARCHIVE_SQL])`；`split('|')` 长度 ≠ 5 抛解析哨兵；`archiveMode`/`archiveCommand` 取字符串，`archiveTimeoutS`/`failedCount` 必须 `Number.isInteger`，末列空串 → `null`，否则 `Number.isFinite`。
+4. `archive`：`execFileFn('/usr/bin/psql', ['-X', '-tA', '-F', '|', '-c', ARCHIVE_SQL])`；`split('|')` 长度 ≠ 5 抛解析哨兵；`archiveMode`/`archiveCommand` 取字符串；**`archiveTimeoutS`/`failedCount` 先测 `/^\d+$/` 再 `Number`**（`Number('')` 是 0、`Number.isInteger(0)` 为真，空字段会被读成 0）；末列空串 → `null`，否则 `Number` 后要求 `Number.isFinite`（可带小数）。
 5. `backups`：`readDirProbe(() => deps.readdirFn(backupDir), (rows) => ({ dailyMaxMtimeMs: maxMtime(rows, 'daily-', '.dump'), baseMaxMtimeMs: maxMtime(rows, 'base-', '') }))`；无匹配 `null`。
 6. `health`：`statFn(path.join(root, '.data/collab-health-heartbeat.txt'))`；`ageSeconds = Math.floor((now() - mtimeMs) / 1000)`。**`stat` 是本地短调用，不进 `probe`**：`try/catch` 里 ENOENT →「这台环境没有」，其余 →「采集失败」。
 7. `charter`：`readFileProbe(() => deps.readFileFn(path.join(root, 'scripts/production-charter.json')), (s) => { const j = JSON.parse(s); if (typeof j?.trafficTier !== 'string') throw parseFail(); return { trafficTier: j.trafficTier }; })`（**不带 tailBytes**）。
@@ -334,7 +362,7 @@ function maxMtime(entries: Array<{ name: string; mtimeMs: number }>, prefix: str
 - [ ] **Step 4: 跑测试确认绿**
 
 Run: `pnpm --filter @flowweb/api exec vitest run src/modules/admin/ops/ops.service.spec.ts`
-Expected: PASS（11 tests）
+Expected: PASS（13 tests）
 
 - [ ] **Step 5: Commit**
 
@@ -654,12 +682,16 @@ it('AdminGuard 三路径三档：未登录 401、USER/OWNER 403、ADMIN 放行',
   }
 });
 
-it('控制器只透传，不吞错', async () => {
+it('控制器只透传，不吞错；@Body() 参数类型是 unknown（body-param-ratchet 双桶不命中）', async () => {
   const service = { collectStatus: vi.fn().mockResolvedValue({}), readLog: vi.fn().mockRejectedValue(new BadRequestException('未知日志')), readAlertSmsTo: vi.fn(), writeAlertSmsTo: vi.fn() };
   const c = new OpsController(service as any);
   await c.status();
   await expect(c.logs('../.env')).rejects.toThrow('未知日志');
   expect(service.readLog).toHaveBeenCalledWith('../.env');
+  // 类型面：注入的 unknown 原样下发（运行时透传 + 类型注解由 tsc 校验）
+  const payload: unknown = { key: 'ALERT_SMS_TO', value: '' };
+  await c.putSettings(payload);
+  expect(service.writeAlertSmsTo).toHaveBeenCalledWith(payload);
 });
 ```
 
@@ -667,7 +699,28 @@ it('控制器只透传，不吞错', async () => {
 
 - [ ] **Step 3: 实现控制器 + 工厂**
 
-控制器四 handler 直接 `return this.service.xxx()`。
+控制器四 handler 直接 `return this.service.xxx()`。**签名固定写 `unknown` / `string`，不要加 DTO 或 `ValidationPipe`**：
+
+```ts
+@Controller('api/admin/ops')
+export class OpsController {
+  constructor(private readonly service: OpsService) {}
+
+  @Get('status')
+  status() { return this.service.collectStatus(); }
+
+  @Get('logs')
+  logs(@Query('name') name: string) { return this.service.readLog(name); }
+
+  @Get('settings')
+  getSettings() { return this.service.readAlertSmsTo(); }
+
+  @Put('settings')
+  putSettings(@Body() body: unknown) { return this.service.writeAlertSmsTo(body); }
+}
+```
+
+`@Body() body: unknown` 是硬要求：写成内联对象类型会被 `body-param-ratchet.spec.ts` 算作新增 inline body，`pnpm verify` 红；`unknown` 不进 `inline` 也不进 `dtoNoPipe`（既非 `any`/`{`/联合/数组，也不以大写字母开头）。
 
 `exec-file.ts`（新文件：纯函数，无 `child_process` 导入以保持可直测）：
 
@@ -826,11 +879,20 @@ git commit -m "feat(admin-ops): 六 env 键两道门（schema + y0b0 围栏 93�
 - [ ] **Step 1: 写失败测试（三条；既有 48 个不动。**本文件是 `node:test` + `node:assert/strict`，新用例用 `assert.*`，不要用 vitest 的 `expect`**）**
 
 ```js
-test('收件号四面：有号码/空/空白/查询失败', () => {
+test('收件号四面：有号码/空/空白/查询失败（失败留一行固定日志，不带认证原文）', () => {
   assert.equal(readAlertSmsToFromDb(() => '13800000000\n'), '13800000000');
   assert.equal(readAlertSmsToFromDb(() => '\n'), null);
   assert.equal(readAlertSmsToFromDb(() => '   \n'), null);
-  assert.equal(readAlertSmsToFromDb(() => { throw new Error('psql: password authentication failed'); }), null);
+  // 查询失败：返回 null + console.error 一行固定文案；不拼接异常对象/message/stderr
+  const logged = [];
+  const orig = console.error;
+  console.error = (...a) => logged.push(a.map(String).join(' '));
+  try {
+    assert.equal(readAlertSmsToFromDb(() => { throw new Error('psql: password authentication failed'); }), null);
+  } finally { console.error = orig; }
+  assert.equal(logged.length, 1);
+  assert.equal(logged[0], 'check-collab-health: sms recipient lookup failed');
+  assert.ok(!logged.join('\n').includes('password'), '日志不得带认证原文');
   const req = () => ({ sms: { v20210111: { Client: class { SendSms = async () => ({ SendStatusSet: [{ Code: 'Ok' }] }); } } } });
   const env = { TENCENT_SMS_SECRET_ID: 'a', TENCENT_SMS_SECRET_KEY: 'b', TENCENT_SMS_SDK_APP_ID: 'c', TENCENT_SMS_SIGN_NAME: 'd' };
   assert.equal(makeSmsSender(env, req, null), null, 'alertTo 为空必须返回 null（不发短信）');
@@ -851,11 +913,11 @@ test('psql helper：argv 含 -X -tA -F |，环境继承 HOME，超时 10s', () =
   assert.equal(calls[0].opts.env.PGUSER, process.env.PGUSER?.trim() || 'flowweb_backup');
 });
 
-test('源码断言：ENV_KEYS 数组体与注释都不含该键；SQL 里的键名保留', () => {
+test('源码断言：ENV_KEYS 数组体不含该键；禁两种 env 读法；SQL 键名保留', () => {
   const src = readFileSync(path.join(ROOT, 'scripts/check-collab-health.mjs'), 'utf8');
   const body = src.match(/const ENV_KEYS = \[([\s\S]*?)\];/)?.[1] ?? '';
   assert.ok(!body.includes('ALERT_SMS_TO'), 'ENV_KEYS 数组体不得含 ALERT_SMS_TO');
-  assert.ok(!/env\.ALERT_SMS_TO|process\.env\.ALERT_SMS_TO/.test(src), '注释/代码都不得有该键的 env 读法');
+  assert.ok(!/env\.ALERT_SMS_TO|process\.env\.ALERT_SMS_TO/.test(src), '禁止两种 env 读法（含注释）');
   assert.match(src, /SystemSetting 表无号码/, '头注口径');
   assert.match(src, /'ALERT_SMS_TO'/, 'SQL 里的键名必须保留');
 });
@@ -872,7 +934,16 @@ Expected: FAIL（`makePsqlRunner`/`readAlertSmsToFromDb` 未导出）
 
 1. `makePsqlRunner({ execFileFn = execFileSync } = {})`：返回 `(sql) => String(execFileFn('/usr/bin/psql', ['-X', '-tA', '-F', '|', '-c', sql], { encoding: 'utf8', timeout: 10_000, env: { ...process.env, PGHOST: ..., PGPORT: ..., PGDATABASE: ..., PGUSER: ... } })).trim()`。四个缺省用 `blankToDefault` 同款判定（未设/空串/纯空白）。
 2. 归档查询改用该 runner，**四列 SQL 原文不动**——既有 48 个测试全部注入 `archiver`、也不调用 `makeSmsSender`，保持它们的签名面即可继续绿。
-3. `readAlertSmsToFromDb(runPsql = makePsqlRunner())`：try 返回 trim；空 → `null`；catch → `null`。**catch 里不写日志、不带 `e.message`**——psql 认证失败原文带 `password`，页面会尾随巡检日志；归档查询那个 catch 是既有写法，别抄。
+3. `readAlertSmsToFromDb(runPsql = makePsqlRunner())`：try 返回 trim；空 → `null`；catch → **打一行固定日志再返回 `null`**，不拼接异常对象/`message`/stderr：
+
+```js
+catch {
+  console.error('check-collab-health: sms recipient lookup failed');
+  return null;
+}
+```
+
+   这样「没配号码」和「psql 没连上」在巡检日志里能分开，页面尾随日志时也不会带上认证原文。归档查询那个既有 catch 不动。
 4. `makeSmsSender(env, reqFromApi, alertTo)`：`if (!alertTo) return null`；`PhoneNumberSet: [alertTo]`；**删掉 `env.ALERT_SMS_TO` 读取**。
 5. `ENV_KEYS` 删该键；头注改「SystemSetting 表无号码→SMS 跳过」；`main` 调 `makeSmsSender(env, null, readAlertSmsToFromDb())`。
 6. **注释里也不许出现 `process.env.ALERT_SMS_TO` / `env.ALERT_SMS_TO`**；SQL 字符串里的 `'ALERT_SMS_TO'` 保留。
@@ -935,13 +1006,15 @@ import OpsPage from './OpsPage';
 
 beforeEach(() => vi.clearAllMocks());
 
-it('三块都渲染：状态七块、三个日志标签、收件号', async () => {
+it('三块都渲染：状态七块、三个日志标签、收件号（未设置）', async () => {
   render(<MemoryRouter><AntdApp><OpsPage /></AntdApp></MemoryRouter>);
   for (const t of ['巡检', '备份', '磁盘', '归档', '进程', 'cron', 'charter']) expect(await screen.findByText(t)).toBeTruthy();
   for (const t of ['巡检日志', 'dump 日志', 'base 备份日志']) expect(screen.getByText(t)).toBeTruthy();
   expect(screen.getByLabelText('收件号')).toBeTruthy();
-  // 只挂当前面板：三个「刷新」不能同时存在（antd 5.22.5 Tabs 默认保留未激活面板）
-  expect(screen.getAllByRole('button', { name: '刷新' })).toHaveLength(1);
+  // updatedAt === null（夹具里就是 null）→ 显示「未设置」：这一行还没写过
+  expect(await screen.findByText('未设置')).toBeTruthy();
+  // 面板只在 activeKey 等于该标签时渲染
+  expect(screen.getAllByRole('button', { name: '刷新', hidden: true })).toHaveLength(1);
 });
 
 it('保存只提交一个值 + 成功文案是「下一次巡检（最多 5 分钟）生效」', async () => {
@@ -987,11 +1060,12 @@ it('刷新只重拉当前标签；无轮询；非法号码前端拦截', async (
   await user.click(screen.getByRole('button', { name: '刷新' }));
   await waitFor(() => expect(fetchOpsLog).toHaveBeenCalledTimes(2));
   expect(vi.mocked(fetchOpsLog).mock.calls[1]).toEqual(['collab-health']);
-  // 切到「dump 日志」：只拉新标签一次；页面上的「刷新」仍只有一个
+  // 切到「dump 日志」：只拉新标签一次；rc-tabs 把旧面板留在 DOM（aria-hidden），
+  // 必须 hidden: true 才量得到真实节点——默认 getByRole 会忽略隐藏节点造成假绿
   await user.click(screen.getAllByRole('tab')[1]);
   await waitFor(() => expect(fetchOpsLog).toHaveBeenCalledTimes(3));
   expect(vi.mocked(fetchOpsLog).mock.calls[2]).toEqual(['pg-dump']);
-  expect(screen.getAllByRole('button', { name: '刷新' })).toHaveLength(1);
+  expect(screen.getAllByRole('button', { name: '刷新', hidden: true })).toHaveLength(1);
   expect(setIntervalSpy).not.toHaveBeenCalled();
   setIntervalSpy.mockRestore();
 
@@ -1068,17 +1142,24 @@ test('runbook：号码在运维看板写入；.env 与 ALERT_SMS_TO 不得同行
   for (const line of rb.split('\n')) {
     assert.ok(!(line.includes('.env') && line.includes('ALERT_SMS_TO')), `同行出现 .env 与 ALERT_SMS_TO：${line}`);
   }
+  // 看板按整行全等比对 cron：runbook 的「复制即用」行必须与现网/Y7 §2.1 那一行逐字相同
+  assert.ok(rb.includes('*/5 * * * * cd /home/ubuntu/flowweb && /usr/bin/node scripts/check-collab-health.mjs >> .data/collab-health.log 2>&1'),
+    'runbook 的 cron 复制行必须带 /usr/bin/node（与 CRON_HEALTH 全等）');
+  assert.ok(!rb.includes('cd /home/ubuntu/flowweb && node scripts/check-collab-health.mjs'),
+    '不得留裸 node 版本（按 runbook 重装后看板会一直显示不在）');
+});
 });
 ```
 
-- [ ] **Step 2: 跑测试确认红** — Run: `node --test scripts/check-collab-health.test.mjs`；Expected: FAIL（当前 line 227 与 line 385 两处同行）
+- [ ] **Step 2: 跑测试确认红** — Run: `node --test scripts/check-collab-health.test.mjs`；Expected: FAIL（现 line 227 与 line 385 同行；现 line 363 的 cron 复制行是裸 `node`）
 
-- [ ] **Step 3: 改三处**
+- [ ] **Step 3: 改四处**
 
 1. 新键清单那一行（现 line 227）：删 `ALERT_SMS_TO` 及其说明，并在文档里单起一句「收件号在运维看板写入 `SystemSetting`，巡检脚本只读该行」——**这一句不得包含 `.env`**。
 2. §6 SMS 段（现 line 374）：`ALERT_SMS_TO` 未设→SMS 跳过 → `SystemSetting` 无号码→SMS 跳过。
 3. 红⑦ SMS 实弹（现 line 385）：①`'.env' ALERT_SMS_TO=测试号码` →「运维看板页保存测试号码」；⑤「在运维看板页恢复生产号码」。这两处也**不得与 `.env` 同行**。
-4. 补一句单独的话：**部署后到运维看板保存一次号码，巡检脚本只读 `SystemSetting`。**（服务器 `.env` 里的旧值上线后不再被读。）
+4. §6 的 cron「复制即用」行（现 line 363）：`node scripts/check-collab-health.mjs` → **`/usr/bin/node scripts/check-collab-health.mjs`**，与 `CRON_HEALTH` 常量及 Y7 §2.1 逐字相同。看板按整行全等比对，若照旧行重装，「巡检」会一直显示不在。**2026-10-16 的短 bash 记录（现 line 499 等历史段）保持原样，不改**。
+5. 补一句单独的话：**部署后到运维看板保存一次号码，巡检脚本只读 `SystemSetting`。**（服务器 `.env` 里的旧值上线后不再被读。）
 
 `full-stack-backup.md` 无该键，不改；`2026-10-08` 历史 spec 不动。
 
@@ -1087,7 +1168,7 @@ test('runbook：号码在运维看板写入；.env 与 ALERT_SMS_TO 不得同行
 
 ```bash
 git add scripts/check-collab-health.test.mjs docs/superpowers/collab-ops-runbook.md
-git commit -m "docs(ops): 收件号唯一写入点改运维看板/SystemSetting（runbook 三处 + 同行禁令断言）"
+git commit -m "docs(ops): 收件号唯一写入点改运维看板/SystemSetting（runbook 四处含 cron 复制行 /usr/bin/node + 同行禁令断言）"
 ```
 
 ---
@@ -1105,7 +1186,7 @@ node scripts/check-spec-consistency.mjs
 node scripts/check-collab-census.mjs
 ```
 
-- [ ] **Step 3: 真实页面冒烟** — 起 api+web，平台 ADMIN 访问 `/admin/ops`：七块渲染、三日志各刷新、保存号码后 GET 读回、成功文案正确、「巡检」在 >900s 时红色。
+- [ ] **Step 3: 真实页面冒烟** — 起 api+web，平台 ADMIN 访问 `/admin/ops`：七块渲染（这台 Windows 开发机上 `df`/`systemctl`/`crontab`/`/usr/bin/psql` 会显示「这台环境没有」，属预期，页面其余部分必须照常打开）、三日志标签可切、非法号码被拦、保存号码后 GET 读回、成功文案正确。**`ageSeconds > 900` 的红色以 `OpsPage` 单测为准，不要改心跳文件去凑冒烟。**
 - [ ] **Step 4: 报告** — verify 结论、定向用例数、页面可见性、GET 读回值；不放宽判据。
 
 ---
@@ -1117,13 +1198,14 @@ node scripts/check-collab-census.mjs
 | spec 节 | 任务 |
 |---|---|
 | §2 路由/守卫/裸对象 | Task 4、Task 8 |
-| §3.1 七块 + 异步 + status 先判 + 三分类器 + df 末行 + cron 全等 + 五列 + 备份复用/不存在即环境没有 + 心跳 mtime + charter 整读 | Task 1 |
+| §3.1 七块 + 异步 + status 先判 + 三分类器 + df 末行 + cron 全等 + 五列 + 整数字段先正则 + systemctl 按键名 + 备份复用/不存在即环境没有 + 心跳 mtime + charter 整读 | Task 1 |
 | §3.2 名字先判/realpath/尾读夹紧 256KB/两种 truncated 文案/只挂当前面板/刷新按钮/不轮询 | Task 2、Task 7 |
 | §3.3 单键/值域/isRecord/不进 sms 分组/成功文案/updatedAt | Task 3、Task 7 |
-| §3.3 巡检单条 SELECT/argv -X/ENV_KEYS/失败不写日志 | Task 6 |
+| §3.3 巡检单条 SELECT/argv -X/ENV_KEYS/失败一行固定日志 | Task 6 |
 | §4 只读配置 + 键集合 | Task 1、Task 7 |
-| §5 异步 execFile/settleExecFile 先 killed/两档超时/六键两道门/读点唯一 | Task 1、Task 4、Task 5、Task 6 |
-| §6 鉴权 metadata/settleExecFile 三形状/df 表头/小数毫秒/日志尾读小文件/sms 数组/三测试/页面 | Task 1、Task 3、Task 4、Task 6、Task 7 |
+| §5 异步 execFile/settleExecFile 先 killed/两档超时/六键两道门/读点唯一/`@Body() unknown` | Task 1、Task 4、Task 5、Task 6 |
+| §6 鉴权 metadata/settleExecFile 三形状/df 表头/小数毫秒/整数字段空值/日志尾读小文件/隐藏面板/sms 数组/三测试/页面 | Task 1、Task 3、Task 4、Task 6、Task 7 |
+| runbook cron 复制行与 `CRON_HEALTH` 全等 | Task 9 |
 
 **2. Step scan**：代码步给签名+断言；`probe`/`readFileProbe`/`readDirProbe`/`readTail`/`settleExecFile` 是算法才给 body。无空步。
 
