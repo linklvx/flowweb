@@ -165,8 +165,8 @@ cutover_api() {
   echo "=== ①部署拒重启三步（guard 写 .deploy-guard-state.json——epoch 经状态文件交接+全退出路径含 degraded+放行点基线收口） ==="
   ssh -i "$KEY" "$SERVER" "cd $REMOTE_DIR && GIT_SHA=$GIT_SHA node scripts/deploy-guard.mjs $([[ $FORCE_RESTART == 1 ]] && echo --force) $([[ $ALLOW_LEGACY == 1 ]] && echo --allow-legacy)"
 
-  echo "=== ②迁移前备份（D6：migrate=链上唯一不可逆操作。pg_dump 走 libpq——DSN 去引号+剥 Prisma 参数；保留 5 份） ==="
-  ssh -i "$KEY" "$SERVER" 'DSN=$(grep -m1 "^DATABASE_URL=" '"$REMOTE_DIR"'/apps/api/.env | cut -d= -f2- | tr -d "\"" | sed "s/?.*$//"); mkdir -p ~/backups && pg_dump -Fc "$DSN" -f ~/backups/pre-migrate-$(date +%Y%m%d%H%M%S).dump && ls -t ~/backups/pre-migrate-*.dump | tail -n +6 | xargs -r rm'
+  echo "=== ②迁移前备份（D6：migrate=链上唯一不可逆操作。连接参数走环境变量（PGHOST/PGPORT/PGDATABASE/PGUSER=flowweb_backup），口令只走服务器 ~/.pgpass；保留 5 份） ==="
+  ssh -i "$KEY" "$SERVER" 'mkdir -p ~/backups && PGHOST=127.0.0.1 PGPORT=5432 PGDATABASE=flowweb PGUSER=flowweb_backup pg_dump -Fc -f ~/backups/pre-migrate-$(date +%Y%m%d%H%M%S).dump && ls -t ~/backups/pre-migrate-*.dump | tail -n +6 | xargs -r rm'
 
   echo "=== ③additive+immutability 双检+迁移（drain 只冻结 collab 写路径，HTTP 面继续打库——安全性由 additive 锚承担非由顺序承担；T12-0b 服务器档：迁移树 tamper 在 migrate 前红——单进 verify 本地载体可被 --skip-preflight 绕过） ==="
   ssh -i "$KEY" "$SERVER" "cd $REMOTE_DIR && node scripts/check-migration-immutability.mjs && node scripts/check-migration-additive.mjs && cd apps/api && npx prisma migrate deploy"

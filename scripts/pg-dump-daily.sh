@@ -12,21 +12,19 @@
 #   WATERMARK_PCT 水位阈值（默认 85）——df 口径对齐 deploy.sh deploy_api >85% 拒部署门
 set -euo pipefail
 
-REPO_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 BACKUP_DIR=${BACKUP_DIR:-$HOME/backups}
 WATERMARK_PCT=${WATERMARK_PCT:-85}
 KEEP_DAILY=14
-ENV_FILE=$REPO_DIR/apps/api/.env
 
 log() { echo "[$(date '+%F %T')] $*"; }
 die() { log "ERROR $*"; exit 1; }
 
-# ── 1. DSN 提取（deploy.sh ② 同款：去引号+剥 Prisma 参数走 libpq；DSN 永不落日志）──
-[[ -f $ENV_FILE ]] || die "缺 $ENV_FILE（须在仓根部署目录内运行）"
-# 键整体缺失时 grep exit 1 经 pipefail 会被 set -e 静默吞（下一行 die 不可达）——grep || true
-# 使空值落到下一行 die 断言（T39 修复；ERROR 日志可见性=失败不静默语义，零删除语义不变）。
-DSN=$( { grep -m1 '^DATABASE_URL=' "$ENV_FILE" || true; } | cut -d= -f2- | tr -d '"' | sed 's/?.*$//')
-[[ -n $DSN ]] || die "DATABASE_URL 提取为空——中止（零删除动作）"
+# ── 1. 连接参数（deploy.sh ② 同款）──
+# Y7：连接参数走环境变量（不进命令行、不读 DATABASE_URL），口令只走 ~/.pgpass（0600）。
+export PGHOST=${PGHOST:-127.0.0.1}
+export PGPORT=${PGPORT:-5432}
+export PGDATABASE=${PGDATABASE:-flowweb}
+export PGUSER=${PGUSER:-flowweb_backup}
 
 # ── 2. atomic dump：先写 .tmp，exit 0 且非空才 mv 转正（失败不删旧）──
 mkdir -p "$BACKUP_DIR"
@@ -35,7 +33,7 @@ TMP=$BACKUP_DIR/.daily-$TS.dump.tmp
 FINAL=$BACKUP_DIR/daily-$TS.dump
 log "start BACKUP_DIR=$BACKUP_DIR WATERMARK_PCT=$WATERMARK_PCT KEEP_DAILY=$KEEP_DAILY"
 log "pg_dump -Fc → $TMP（atomic：exit 0 且非空才 mv 为 daily-$TS.dump）"
-if ! pg_dump -Fc "$DSN" -f "$TMP"; then
+if ! pg_dump -Fc -f "$TMP"; then
   die "pg_dump 失败——零删除动作，现场保留 $TMP 排障"
 fi
 [[ -s $TMP ]] || die "pg_dump exit 0 但产物为空——零删除动作，现场保留 $TMP"

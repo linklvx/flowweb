@@ -42,6 +42,17 @@ test('③ deploy.sh 语法可解析（bash -n）', () => {
   execFileSync('bash', ['-n', path.join(ROOT, 'deploy.sh')]);   // 解析失败即抛=测试红
 });
 
+test('pg_dump 不使用 DATABASE_URL 命令行；dump 与迁移前备份走 PGUSER=flowweb_backup + .pgpass', () => {
+  const dump = readFileSync(path.join(ROOT, 'scripts/pg-dump-daily.sh'), 'utf8');
+  assert.ok(!dump.includes('pg_dump -Fc "$DSN"'), 'dump 脚本不得把 DSN 拼进命令行');
+  assert.ok(!/DATABASE_URL=/.test(dump), 'dump 脚本不再读 DATABASE_URL');
+  assert.match(dump, /PGUSER:-flowweb_backup/);
+  assert.match(dump, /PGHOST/);
+  const pre = SH.split('\n').find((l) => l.includes('pre-migrate-'));
+  assert.ok(pre && pre.includes('PGUSER=flowweb_backup'), 'deploy.sh ② 迁移前备份改用备份角色');
+  assert.ok(pre && !/pg_dump -Fc "\$DSN"/.test(pre), 'deploy.sh ② 不再拼 DSN');
+});
+
 test('gate-evidence 挂在 charter 门之后、gate-collab 之前，受 --skip-preflight 约束', () => {
   const charter = SH.indexOf('check-production-charter.mjs');
   const evid = SH.indexOf('check-gate-evidence.mjs');
