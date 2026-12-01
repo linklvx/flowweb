@@ -59,20 +59,20 @@ ssh -i ~/.ssh/flowweb_server ubuntu@43.142.181.215 \
 
 ### §1.1 systemd 托管 unit（flowweb-pm2.service——Y0c T31/Z115 P3+Z85）
 
-**形态唯一源=`deploy/flowweb-pm2.service`**（本节不复刻全文）：`pm2-runtime` 前台托管（`Type=simple`——无 PIDFile/forking 形态，日志直进 journal：`journalctl -u flowweb-pm2 -f`）+`User=ubuntu`+`Environment=PM2_HOME=/home/ubuntu/.pm2` 显式对齐**防第二 god**（root 的 pm2 daemon 与 ubuntu 的互不可见——systemctl/pm2 操作落空面）+`MemoryMax=1150M`+`MemorySwapMax=128M`+`Restart=on-failure`+`RestartSec=5`。
+**形态唯一源=`deploy/flowweb-pm2.service`**（本节不复刻全文）：`pm2-runtime` 前台托管（`Type=simple`——无 PIDFile/forking 形态，日志直进 journal：`journalctl -u flowweb-pm2 -f`）+`User=ubuntu`+`Environment=PM2_HOME=/home/ubuntu/.pm2` 显式对齐**防第二 god**（root 的 pm2 daemon 与 ubuntu 的互不可见——systemctl/pm2 操作落空面）+`MemoryMax=2200M`+`MemorySwapMax=128M`+`Restart=on-failure`+`RestartSec=5`。
 
 **分层防线（Z85 写死——各层各管各的，禁越权调参；关停时间轴层=T31 评审补）**：
 
 | 层 | 机制 | 现值 | 语义 |
 |----|------|------|------|
 | 第一层 per-process | PM2 `max_memory_restart`（ecosystem） | **1G×2 维持**（T32 实测判据达标但 560/480 下调与 heap 算术冲突无解——§9.2/§0.6 偏离 50；重设计归 Y7） | 单进程超限→pm2 只重启该 app（另一进程无感） |
-| 机器兜底 | cgroup `MemoryMax`（本 unit） | 1150M（算式=560+480+god 40.4+余量 70） | 双进程+god 总量超限→内核杀 RSS 最大者（=泄漏者），pm2 autorestart 拉起=**设计行为**非事故 |
+| 机器兜底 | cgroup `MemoryMax`（本 unit） | 2200M（稳态口径三句：p95 api 230.5+worker 树 197.4+pm2-runtime 77.3≈505MB；一次 4K ffmpeg 峰值 1411MB 合计约 1915<2200，旧值 1150M 会在机器还有空闲时杀掉这次 ffmpeg；两 Node 进程同时顶 1G 再叠 ffmpeg=第二层 cgroup 兜底杀 RSS 最大者） | 双进程+god 总量超限→内核杀 RSS 最大者（=泄漏者），pm2 autorestart 拉起=**设计行为**非事故 |
 | unit 级故障 | systemd `Restart=on-failure` | RestartSec=5 | god 崩溃（pm2 autorestart 管不了自己）→systemd 拉起整 unit |
 | 关停时间轴层（T31 评审补） | systemd `TimeoutStopSec`（本 unit） | 150s | `systemctl stop`/服务器重启→罩 worker `kill_timeout=120s` 排空（ffmpeg/4K 上界，Z10）+余量——防 systemd 缺省 DefaultTimeoutStopSec=90s 在排空完成前 SIGKILL 腰斩 |
 
 `MemorySwapMax=128M`：宁被杀不换页——换页拖垮协居 PG/Redis/MinIO（1.9GB 机 swap 增长=内存画像恶化先行指标，§6③）。**双 unit（api/worker 各自 cgroup）=可选探针登记（Z85），未采用**——单 unit 兜底+pm2 第一层的分工已覆盖设计动机。
 
-**Z10 worker nice:10 CPU 优先收益运行面未兑现（§0.6 偏离 45），处置=降口径登记（T32）**：pm2 7.0.3 不应用 ecosystem `nice` 字段（unit 拉起后 worker NI 实测=0）；ecosystem `nice:10`+check-ecosystem 断言**保留为结构意图**（pm2 升级/替代后自动兑现，禁删）；unit 级 CPUWeight/Nice 与双 unit 均不采（unit 级会连 api 一起降优先级/双 unit +40MB god 开销）；Y7 pm2 替代评估面携带（与方案 B 同窗）。
+**Z10 worker nice:10 CPU 优先收益（§0.6 偏离 45）最终处置（T32 降口径登记 → Y7 字段删除）**：pm2 7.0.3 不应用 `nice`，字段与断言已删除；**CPU 隔离未做**；方案 B 触发条件=媒体面真实流量。
 
 **方案 B（删 PM2，systemd 模板单元直管双进程）登记 Y7 评估（Z115）**——pm2-runtime 是过渡托管层非终态。
 
@@ -106,7 +106,7 @@ pm2 ls                                       # flowweb-api+flowweb-worker 双 on
 ps -o pid,ppid,cmd -p $(pm2 pid flowweb-api) $(pm2 pid flowweb-worker)   # ppid=unit Main PID
 cat /proc/$(pm2 pid flowweb-api)/cgroup      # 期望 0::/system.slice/flowweb-pm2.service
 curl -s http://127.0.0.1:3000/api/ready | grep '"ready":true'
-systemctl show flowweb-pm2 -p MemoryMax -p MemorySwapMax   # 期望 1205862400/134217728（=1150M/128M）
+systemctl show flowweb-pm2 -p MemoryMax -p MemorySwapMax   # 期望 2306867200/134217728（=2200M/128M）
 pm2 jlist | node -e "JSON.parse(require('fs').readFileSync(0,'utf8')).forEach(a=>console.log(a.name,a.pm2_env.pm_cwd,a.pm2_env.COLLAB_ROLE))"
 #    期望双 app pm_cwd=/home/ubuntu/flowweb+role 各自正确（全新条目从 ecosystem 建；遗留条目
 #    cwd 不随 startOrReload 更新——§0.6 偏离 45 的 ⑥.b cwd 断言捕获面）

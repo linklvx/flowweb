@@ -10,13 +10,15 @@
 #   第一层 per-process = PM2 max_memory_restart（ecosystem 现 1G×2 维持——T32 实测判据达标但
 #                        560/480 下调与 heap 算术冲突无解，runbook §9.2/§0.6 偏离 50）
 #                        ——单进程泄漏→只重启该 app
-#   机器兜底           = 本 unit cgroup MemoryMax=1150M（算式 560+480+god 40.4+余量 70；1G 制式维持下
-#                        本值先于 mmr 触发=机器兜底语义，pm2-runtime 实测 77.3MB——runbook §9.2/偏离 50）
+#   机器兜底           = 本 unit cgroup MemoryMax=2200M（2306867200 字节；稳态口径三句：p95 api 230.5+
+#                        worker 树 197.4+pm2-runtime 77.3≈505MB；一次 4K ffmpeg 峰值 1411MB 合计约 1915 < 2200
+#                        ——旧值 1150M 会在机器还有空闲时杀掉这次 ffmpeg；两 Node 进程同时顶 1G 再叠 ffmpeg
+#                        =第二层 cgroup 兜底杀 RSS 最大者，pm2 autorestart 拉起=设计行为非稳态预算）
 #                        ——总量超限→内核杀 RSS 最大者（=泄漏者），pm2 autorestart 拉起=设计行为；
 #                        MemorySwapMax=128M：宁被杀不换页（换页拖垮协居 PG/Redis/MinIO）
 #   unit 级故障        = Restart=on-failure+RestartSec=5（god 崩溃面——pm2 autorestart 管不了自己）
 #
-# 方案 B（删 PM2，systemd 模板单元直管双进程）登记 Y7 评估（Z115）——pm2-runtime 是过渡托管层非终态。
+# 方案 B（删 PM2，systemd 模板单元直管双进程）登记 Y7 评估（Z115）——触发条件=媒体面真实流量。
 
 [Unit]
 Description=FlowWeb pm2-runtime (flowweb-api + flowweb-worker)
@@ -32,7 +34,7 @@ Restart=on-failure
 RestartSec=5
 # 关停时间轴层：worker kill_timeout 120s+余量——防 systemd 默认 90s 腰斩排空
 TimeoutStopSec=150
-MemoryMax=1150M
+MemoryMax=2200M
 MemorySwapMax=128M
 
 [Install]

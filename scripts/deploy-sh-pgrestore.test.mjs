@@ -94,6 +94,21 @@ test('pg-basebackup-daily.sh 契约：-Fp -X stream、无 --no-slot、.partial �
   execFileSync('bash', ['-n', p]);
 });
 
+test('unit MemoryMax=2200M（2306867200）；nice 段不再是「禁删」；runbook 现行核对值同步', () => {
+  const unit = readFileSync(path.join(ROOT, 'deploy/flowweb-pm2.service'), 'utf8');
+  assert.match(unit, /^MemoryMax=2200M$/m);
+  assert.ok(!unit.includes('MemoryMax=1150M'));
+  assert.match(unit, /2306867200/);
+  const runbook = readFileSync(path.join(ROOT, 'docs/superpowers/collab-ops-runbook.md'), 'utf8');
+  assert.ok(!runbook.includes('禁删'), 'runbook 不再把 nice 写成禁删');
+  // 现行段=§1.1（T32 历史段 :461/:483 的 1150M 是旧机叙述、按 spec V5 保留不动——断言面只钉现行口径）
+  const current = runbook.split('### §1.1')[1]?.split('## §2')[0] ?? '';
+  assert.ok(!current.includes('MemoryMax=1150M'), '§1.1 现行段不得仍是 1150M');
+  assert.ok(current.includes('2306867200'), '§1.1 现行核对命令写本机 2306867200');
+  assert.ok(!runbook.includes('1205862400'), 'runbook 现行核对值不得仍是旧机 1150M 的字节数（旧机 1967MB 的 T32 段落是历史叙述，现行 §1.1 核对命令必须写本机的 2306867200）');
+  assert.ok(/2306867200/.test(runbook), 'runbook 的 systemctl show 期望值必须写 2306867200');
+});
+
 test('99-y7-pitr.conf：archive_mode/timeout；文件 sync 在 mv 前、目录 sync 只有一处且在 fi 之后；旧模板已退役', () => {
   const p = path.join(ROOT, 'deploy/postgres/99-y7-pitr.conf');
   const s = readFileSync(p, 'utf8');

@@ -26,9 +26,9 @@
           "text": "// 人读面/操作序=docs/superpowers/collab-ops-runbook.md §15。"
         },
         {
-          "src": "scripts/production-charter.json",
-          "line": 3,
-          "text": "\"charter\": \"Y1c T29 生产前置批 charter（spec 偏离 35 D10 + 偏离 38⑳——实体化非占位；数据单源=本文件，人读面=docs/superpowers/collab-ops-runbook.md §1"
+          "src": "scripts/deploy-sh-pgrestore.test.mjs",
+          "line": 102,
+          "text": "const runbook = readFileSync(path.join(ROOT, 'docs/superpowers/collab-ops-runbook.md'), 'utf8');"
         }
       ]
     },
