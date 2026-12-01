@@ -1,0 +1,165 @@
+import { describe, it, expect, vi } from 'vitest';
+import { OpsService, OPS_ERROR } from './ops.service';
+
+const CRON_HEALTH = '*/5 * * * * cd /home/ubuntu/flowweb && /usr/bin/node scripts/check-collab-health.mjs >> .data/collab-health.log 2>&1';
+const CRON_DUMP = '17 3 * * * cd /home/ubuntu/flowweb && PATH=/usr/bin:/bin /usr/bin/bash scripts/pg-dump-daily.sh >> .data/pg-dump-daily.log 2>&1';
+const CRON_BASE = '47 3 * * * cd /home/ubuntu/flowweb && PATH=/usr/bin:/bin /usr/bin/bash scripts/pg-basebackup-daily.sh >> .data/pg-basebackup-daily.log 2>&1';
+
+function defaults(over: Record<string, unknown> = {}) {
+  return {
+    prisma: {} as any,
+    root: '/repo',
+    backupDir: '/backups',
+    now: () => 1_000_000_000_000,
+    execFileFn: vi.fn(async (cmd: string) => {
+      if (cmd === 'df') return { stdout: 'Use%\n 42%\n', status: 0 };          // GNU 表头
+      if (cmd === 'systemctl') return { stdout: 'ActiveState=active\nMemoryMax=2306867200\n', status: 0 };
+      if (cmd === 'crontab') return { stdout: `${CRON_HEALTH}\n${CRON_DUMP}\n${CRON_BASE}\n`, status: 0 };
+      if (cmd === '/usr/bin/psql') return { stdout: 'on|300|/bin/true on|3|1700000000000\n', status: 0 };
+      throw Object.assign(new Error('unexpected'), { code: 'ENOENT' });
+    }),
+    readFileFn: vi.fn(() => JSON.stringify({ trafficTier: 'dev-test' })),
+    readdirFn: vi.fn(() => [
+      { name: 'daily-20261201.dump', isDirectory: () => false, mtimeMs: 900_000_000_000 },
+      { name: 'base-20261201', isDirectory: () => true, mtimeMs: 950_000_000_000 },
+      { name: 'daily-20261201.dump.tmp', isDirectory: () => false, mtimeMs: 999_000_000_000 },
+    ]),
+    realpathFn: vi.fn((p: string) => p),
+    statFn: vi.fn(() => ({ mtimeMs: 999_999_999_000, size: 10 })),   // now − mtime = 1_000ms ⇒ ageSeconds=1（1000 秒是 999_999_000_000，别写混）
+    ...over,
+  } as any;
+}
+
+describe('OpsService.collectStatus', () => {
+  it('七块全成功：值解析正确', async () => {
+    const s = await new OpsService(defaults()).collectStatus();
+    expect(s.disk).toEqual({ ok: true, value: { usedPct: 42 } });
+    expect(s.process).toEqual({ ok: true, value: { activeState: 'active', memoryMax: '2306867200' } });
+    expect(s.archive).toEqual({ ok: true, value: { archiveMode: 'on', archiveTimeoutS: 300, archiveCommand: '/bin/true on', failedCount: 3, lastArchivedAtMs: 1_700_000_000_000 } });
+    expect(s.backups).toEqual({ ok: true, value: { dailyMaxMtimeMs: 900_000_000_000, baseMaxMtimeMs: 950_000_000_000 } });
+    expect(s.health).toEqual({ ok: true, value: { mtimeMs: 999_999_999_000, ageSeconds: 1 } });
+    expect(s.cron).toEqual({ ok: true, value: { health: true, dump: true, base: true } });
+    expect(s.charter).toEqual({ ok: true, value: { trafficTier: 'dev-test' } });
+  });
+
+  it('psql 返回 { stdout: "", status: 2 } 时归档块是「采集失败」——非零码先于解析', async () => {
+    const s = await new OpsService(defaults({
+      execFileFn: vi.fn(async (cmd: string) => (cmd === '/usr/bin/psql'
+        ? { stdout: '', status: 2 }
+        : cmd === 'df' ? { stdout: '42%\n', status: 0 } : { stdout: '', status: 0 })),
+    })).collectStatus();
+    expect(s.archive).toEqual({ ok: false, error: OPS_ERROR.failed });
+    expect(JSON.stringify(s)).not.toContain('password');
+  });
+
+  it('df 取最后一行非空；非整数才是解析失败', async () => {
+    const ok = await new OpsService(defaults({ execFileFn: vi.fn(async () => ({ stdout: 'Use%\n 42%\n', status: 0 })) })).collectStatus();
+    expect(ok.disk).toEqual({ ok: true, value: { usedPct: 42 } });
+    const bad = await new OpsService(defaults({ execFileFn: vi.fn(async () => ({ stdout: 'Use%\nabc\n', status: 0 })) })).collectStatus();
+    expect(bad.disk).toEqual({ ok: false, error: OPS_ERROR.parse });
+  });
+
+  it('ENOENT 是「这台环境没有」；其他拒绝是「采集失败」；文案不含原文', async () => {
+    const s = await new OpsService(defaults({
+      execFileFn: vi.fn(async (cmd: string) => {
+        if (cmd === 'systemctl') throw Object.assign(new Error('systemctl: command not found'), { code: 'ENOENT' });
+        if (cmd === 'df') throw Object.assign(new Error('spawn df ETIMEDOUT'), { code: 'ETIMEDOUT' });
+        throw Object.assign(new Error('password authentication failed'), { code: 'ENOEXEC' });
+      }),
+    })).collectStatus();
+    expect(s.process).toEqual({ ok: false, error: OPS_ERROR.envMissing });
+    expect(s.disk).toEqual({ ok: false, error: OPS_ERROR.failed });
+    expect(s.archive).toEqual({ ok: false, error: OPS_ERROR.failed });
+    expect(JSON.stringify(s)).not.toContain('password');
+    expect(JSON.stringify(s)).not.toContain('command not found');
+  });
+
+  it('archive：列数不是 5 → 解析失败；NULL 末列 → null；小数毫秒接受', async () => {
+    const three = await new OpsService(defaults({ execFileFn: vi.fn(async () => ({ stdout: 'on|3|1700\n', status: 0 })) })).collectStatus();
+    expect(three.archive).toEqual({ ok: false, error: OPS_ERROR.parse });
+    const nullLast = await new OpsService(defaults({ execFileFn: vi.fn(async (cmd: string) => (cmd === '/usr/bin/psql' ? { stdout: 'on|300|cmd on|0|\n', status: 0 } : { stdout: 'Use%\n 1%\n', status: 0 })) })).collectStatus();
+    expect(nullLast.archive).toEqual({ ok: true, value: { archiveMode: 'on', archiveTimeoutS: 300, archiveCommand: 'cmd on', failedCount: 0, lastArchivedAtMs: null } });
+    const frac = await new OpsService(defaults({ execFileFn: vi.fn(async (cmd: string) => (cmd === '/usr/bin/psql' ? { stdout: 'on|300|cmd on|0|1700000000123.456\n', status: 0 } : { stdout: 'Use%\n 1%\n', status: 0 })) })).collectStatus();
+    expect(frac.archive).toEqual({ ok: true, value: { archiveMode: 'on', archiveTimeoutS: 300, archiveCommand: 'cmd on', failedCount: 0, lastArchivedAtMs: 1_700_000_000_123.456 } });
+  });
+
+  it('archive：整数字段先匹配 /^\\d+$/ 再 Number——空字段不得显示成 0', async () => {
+    // Number('') === 0 且 Number.isInteger(0) 为真：只查 isInteger 会把空字段读成 0
+    const emptyTimeout = await new OpsService(defaults({ execFileFn: vi.fn(async (cmd: string) => (cmd === '/usr/bin/psql' ? { stdout: 'on||cmd on|0|\n', status: 0 } : { stdout: 'Use%\n 1%\n', status: 0 })) })).collectStatus();
+    expect(emptyTimeout.archive).toEqual({ ok: false, error: OPS_ERROR.parse });
+    const emptyFailed = await new OpsService(defaults({ execFileFn: vi.fn(async (cmd: string) => (cmd === '/usr/bin/psql' ? { stdout: 'on|300|cmd on||\n', status: 0 } : { stdout: 'Use%\n 1%\n', status: 0 })) })).collectStatus();
+    expect(emptyFailed.archive).toEqual({ ok: false, error: OPS_ERROR.parse });
+    const negative = await new OpsService(defaults({ execFileFn: vi.fn(async (cmd: string) => (cmd === '/usr/bin/psql' ? { stdout: 'on|-1|cmd on|0|\n', status: 0 } : { stdout: 'Use%\n 1%\n', status: 0 })) })).collectStatus();
+    expect(negative.archive).toEqual({ ok: false, error: OPS_ERROR.parse });   // -1 不匹配 \d+
+    const zero = await new OpsService(defaults({ execFileFn: vi.fn(async (cmd: string) => (cmd === '/usr/bin/psql' ? { stdout: 'on|0|cmd on|0|\n', status: 0 } : { stdout: 'Use%\n 1%\n', status: 0 })) })).collectStatus();
+    expect(zero.archive).toEqual({ ok: true, value: { archiveMode: 'on', archiveTimeoutS: 0, archiveCommand: 'cmd on', failedCount: 0, lastArchivedAtMs: null } });   // 0 合法
+  });
+
+  it('process：按行序打乱仍按键名取；值里带 = 不截断；缺键是解析失败', async () => {
+    const shuffled = await new OpsService(defaults({ execFileFn: vi.fn(async (cmd: string) => (cmd === 'systemctl'
+      ? { stdout: 'MemoryMax=2306867200\nActiveState=active\n', status: 0 }                 // 行序与 -p 参数顺序相反
+      : { stdout: 'Use%\n 1%\n', status: 0 })) })).collectStatus();
+    expect(shuffled.process).toEqual({ ok: true, value: { activeState: 'active', memoryMax: '2306867200' } });
+    const withEquals = await new OpsService(defaults({ execFileFn: vi.fn(async (cmd: string) => (cmd === 'systemctl'
+      ? { stdout: 'ActiveState=active\nMemoryMax=1G=x\n', status: 0 }
+      : { stdout: 'Use%\n 1%\n', status: 0 })) })).collectStatus();
+    expect(withEquals.process).toEqual({ ok: true, value: { activeState: 'active', memoryMax: '1G=x' } });   // 只在第一个 = 处切
+    const missing = await new OpsService(defaults({ execFileFn: vi.fn(async (cmd: string) => (cmd === 'systemctl'
+      ? { stdout: 'ActiveState=active\n', status: 0 }                                        // 缺 MemoryMax
+      : { stdout: 'Use%\n 1%\n', status: 0 })) })).collectStatus();
+    expect(missing.process).toEqual({ ok: false, error: OPS_ERROR.parse });
+  });
+
+  it('cron 整行全等：注释行不算；空表是 ok:true 三 false；ENOENT 是环境没有', async () => {
+    const commented = await new OpsService(defaults({ execFileFn: vi.fn(async (c: string) => (c === 'crontab' ? { stdout: `# ${CRON_HEALTH}\n${CRON_DUMP}\n`, status: 0 } : { stdout: 'Use%\n 1%\n', status: 0 })) })).collectStatus();
+    expect(commented.cron).toEqual({ ok: true, value: { health: false, dump: true, base: false } });
+    const empty = await new OpsService(defaults({ execFileFn: vi.fn(async (c: string) => (c === 'crontab' ? { stdout: '', status: 1 } : { stdout: 'Use%\n 1%\n', status: 0 })) })).collectStatus();
+    expect(empty.cron).toEqual({ ok: true, value: { health: false, dump: false, base: false } });
+    const enoent = await new OpsService(defaults({ execFileFn: vi.fn(async (c: string) => { if (c === 'crontab') throw Object.assign(new Error('x'), { code: 'ENOENT' }); return { stdout: 'Use%\n 1%\n', status: 0 }; }) })).collectStatus();
+    expect(enoent.cron).toEqual({ ok: false, error: OPS_ERROR.envMissing });
+  });
+
+  it('备份：base- 目录也算；daily 必须 .dump 结尾；无匹配 null；目录不可读失败', async () => {
+    const s = await new OpsService(defaults()).collectStatus();
+    expect(s.backups).toEqual({ ok: true, value: { dailyMaxMtimeMs: 900_000_000_000, baseMaxMtimeMs: 950_000_000_000 } });
+    const none = await new OpsService(defaults({ readdirFn: vi.fn(() => []) })).collectStatus();
+    expect(none.backups).toEqual({ ok: true, value: { dailyMaxMtimeMs: null, baseMaxMtimeMs: null } });
+    const unreadable = await new OpsService(defaults({ readdirFn: vi.fn(() => { throw Object.assign(new Error('EACCES'), { code: 'EACCES' }); }) })).collectStatus();
+    expect(unreadable.backups).toEqual({ ok: false, error: OPS_ERROR.failed });
+  });
+
+  it('心跳用 mtime，不读内容；ENOENT → 环境没有', async () => {
+    const svc = new OpsService(defaults());
+    const s = await svc.collectStatus();
+    expect(s.health).toEqual({ ok: true, value: { mtimeMs: 999_999_999_000, ageSeconds: 1 } });
+    const deps = (svc as unknown as { deps: { readFileFn: ReturnType<typeof vi.fn> } }).deps;
+    expect(deps.readFileFn).not.toHaveBeenCalledWith(expect.stringContaining('heartbeat'));
+    const missing = await new OpsService(defaults({ statFn: vi.fn(() => { throw Object.assign(new Error('x'), { code: 'ENOENT' }); }) })).collectStatus();
+    expect(missing.health).toEqual({ ok: false, error: OPS_ERROR.envMissing });
+  });
+
+  it('备份目录不存在是「这台环境没有」；无匹配文件是两个 null', async () => {
+    const missingDir = await new OpsService(defaults({ readdirFn: vi.fn(() => { throw Object.assign(new Error('x'), { code: 'ENOENT' }); }) })).collectStatus();
+    expect(missingDir.backups).toEqual({ ok: false, error: OPS_ERROR.envMissing });
+    const emptyDir = await new OpsService(defaults({ readdirFn: vi.fn(() => []) })).collectStatus();
+    expect(emptyDir.backups).toEqual({ ok: true, value: { dailyMaxMtimeMs: null, baseMaxMtimeMs: null } });
+  });
+
+  it('charter 整段读（不带 tailBytes）；缺失/坏 JSON/超限分别折', async () => {
+    const readFileFn = vi.fn(() => JSON.stringify({ trafficTier: 'dev-test' }));
+    await new OpsService(defaults({ readFileFn })).collectStatus();
+    expect(readFileFn).toHaveBeenCalledWith(expect.stringContaining('production-charter.json'));
+    expect((readFileFn.mock.calls[0] as unknown[])[1]).toBeUndefined();   // 不带 tailBytes（cast：vi.fn() 是零参 mock，calls 元组为空）
+    const missing = await new OpsService(defaults({ readFileFn: vi.fn(() => { throw Object.assign(new Error('x'), { code: 'ENOENT' }); }) })).collectStatus();
+    expect(missing.charter).toEqual({ ok: false, error: OPS_ERROR.envMissing });
+    const broken = await new OpsService(defaults({ readFileFn: vi.fn(() => '{not json') })).collectStatus();
+    expect(broken.charter).toEqual({ ok: false, error: OPS_ERROR.parse });
+    const tooBig = await new OpsService(defaults({ readFileFn: vi.fn(() => { throw new Error('FILE_TOO_LARGE'); }) })).collectStatus();
+    expect(tooBig.charter).toEqual({ ok: false, error: OPS_ERROR.parse });
+  });
+
+  it('成功路径 JSON 不含敏感键名', async () => {
+    const text = JSON.stringify(await new OpsService(defaults()).collectStatus());
+    for (const bad of ['password', 'DATABASE_URL', 'REDIS_URL', 'pgpass', 'SECRET']) expect(text).not.toContain(bad);
+  });
+});
