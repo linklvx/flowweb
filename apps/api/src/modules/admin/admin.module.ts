@@ -1,4 +1,11 @@
 import { Module } from '@nestjs/common';
+import { execFile } from 'node:child_process';
+import { readdirSync, realpathSync, statSync } from 'node:fs';
+import path from 'node:path';
+import { PrismaService } from '../../prisma/prisma.service';
+import { blankToDefault, settleExecFile } from './ops/exec-file';
+import { OpsController } from './ops/ops.controller';
+import { readTail, OpsService } from './ops/ops.service';
 import { NodeTypeService } from './node-type/node-type.service';
 import { NodeTypeController } from './node-type/node-type.controller';
 import { ModelService } from './model/model.service';
@@ -24,7 +31,40 @@ import { AuditService } from '../../common/audit/audit.service';
 // TeamModule 注入（TeamModule 传递闭包=Recharge，无反向依赖 AdminModule，无环）；AuditService 直注册（team/subscription 同款先例）
 @Module({
   imports: [ExecutionCoreModule, TeamModule],
-  controllers: [NodeTypeController, ModelController, PricingController, PricingCoverageController, PublicController, SettingsController, AdminIntentController, CollabOpsUnfreezeController, AdminErasureController],
-  providers: [NodeTypeService, ModelService, PricingService, PublicService, SettingsService, AdminIntentService, AuditService],
+  controllers: [NodeTypeController, ModelController, PricingController, PricingCoverageController, PublicController, SettingsController, AdminIntentController, CollabOpsUnfreezeController, AdminErasureController, OpsController],
+  providers: [
+    NodeTypeService, ModelService, PricingService, PublicService, SettingsService, AdminIntentService, AuditService,
+    // admin 运维控制台：PrismaService 由 @Global PrismaModule 提供（AppModule 已导入），无需在 imports 再加。
+    {
+      provide: OpsService,
+      inject: [PrismaService],
+      useFactory: (prisma: PrismaService) => new OpsService({
+        prisma,
+        root: blankToDefault(process.env.FLOWWEB_ROOT, path.resolve(__dirname, '../../../../..')),   // admin.module.ts 自身：五层到仓根（src/modules/admin）
+        backupDir: blankToDefault(process.env.COLLAB_HEALTH_BACKUP_DIR, '/home/ubuntu/backups'),
+        now: () => Date.now(),
+        execFileFn: (cmd, args) => new Promise((resolve, reject) => {
+          execFile(cmd, args, {
+            encoding: 'utf8',
+            timeout: 5_000,
+            maxBuffer: 1_048_576,
+            env: {
+              ...process.env,   // HOME 等必须保留：psql 读 ~/.pgpass 依赖 HOME
+              PGHOST: blankToDefault(process.env.PGHOST, '127.0.0.1'),
+              PGPORT: blankToDefault(process.env.PGPORT, '5432'),
+              PGDATABASE: blankToDefault(process.env.PGDATABASE, 'flowweb'),
+              PGUSER: blankToDefault(process.env.PGUSER, 'flowweb_backup'),
+            },
+          }, (err, stdout) => {
+            settleExecFile(err, stdout ?? '').then(resolve, reject);   // 非零退出也走 err：settle 按 status 交回
+          });
+        }),
+        readFileFn: readTail,   // 带 tailBytes=尾读；不带=整读（1 MiB 上限）
+        readdirFn: (p) => readdirSync(p, { withFileTypes: true }).map((d) => ({ name: d.name, isDirectory: () => d.isDirectory(), mtimeMs: statSync(path.join(p, d.name)).mtimeMs })),
+        realpathFn: (p) => realpathSync(p),
+        statFn: (p) => { const s = statSync(p); return { mtimeMs: s.mtimeMs, size: s.size }; },
+      }),
+    },
+  ],
 })
 export class AdminModule {}
