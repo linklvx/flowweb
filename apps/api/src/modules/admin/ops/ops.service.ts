@@ -7,6 +7,13 @@ export type OpsProbe<T> = { ok: true; value: T } | { ok: false; error: string };
 
 export const OPS_ERROR = { envMissing: '这台环境没有', parse: '采集结果无法解析', failed: '采集失败' } as const;
 
+export const OPS_WRITABLE_SETTING_KEY = 'ALERT_SMS_TO' as const;
+export const ALERT_SMS_TO_RE = /^\+?[0-9]{6,20}$/;
+
+function isRecord(body: unknown): body is Record<string, unknown> {
+  return typeof body === 'object' && body !== null && !Array.isArray(body);
+}
+
 export const OPS_LOG_FILES = {
   'collab-health': '.data/collab-health.log',
   'pg-dump': '.data/pg-dump-daily.log',
@@ -180,6 +187,26 @@ export class OpsService {
     }
     content = lines.join('\n');
     return { name: logName, content, missing: false, truncated: truncatedBy !== null, truncatedBy };
+  }
+
+  async readAlertSmsTo(): Promise<{ value: string; updatedAt: string | null }> {
+    const row = await this.deps.prisma.systemSetting.findUnique({ where: { key: OPS_WRITABLE_SETTING_KEY } });
+    if (row === null) return { value: '', updatedAt: null };
+    return { value: row.value, updatedAt: row.updatedAt.toISOString() };
+  }
+
+  async writeAlertSmsTo(body: unknown): Promise<{ value: string; updatedAt: string }> {
+    // 校验全部在 Prisma 之前：空库或缺表时非法请求也必须是 400，不是 500。
+    if (!isRecord(body)) throw new BadRequestException('参数必须是对象');
+    if (body.key !== OPS_WRITABLE_SETTING_KEY) throw new BadRequestException('未知配置项');
+    if (typeof body.value !== 'string') throw new BadRequestException('号码必须是字符串');
+    if (body.value !== '' && !ALERT_SMS_TO_RE.test(body.value)) throw new BadRequestException('号码格式不对');
+    const row = await this.deps.prisma.systemSetting.upsert({
+      where: { key: OPS_WRITABLE_SETTING_KEY },
+      create: { key: OPS_WRITABLE_SETTING_KEY, value: body.value },
+      update: { value: body.value },
+    });
+    return { value: row.value, updatedAt: row.updatedAt.toISOString() };
   }
 
   private async health(): Promise<OpsProbe<{ mtimeMs: number; ageSeconds: number }>> {

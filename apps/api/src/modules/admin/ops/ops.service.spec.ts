@@ -1,8 +1,10 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, it, expect, vi } from 'vitest';
 import { FULL_READ_LIMIT_BYTES, LOG_TAIL_LINES, OpsService, OPS_ERROR, readTail } from './ops.service';
+
+const ROOT = path.resolve(__dirname, '../../../../../..');
 
 const CRON_HEALTH = '*/5 * * * * cd /home/ubuntu/flowweb && /usr/bin/node scripts/check-collab-health.mjs >> .data/collab-health.log 2>&1';
 const CRON_DUMP = '17 3 * * * cd /home/ubuntu/flowweb && PATH=/usr/bin:/bin /usr/bin/bash scripts/pg-dump-daily.sh >> .data/pg-dump-daily.log 2>&1';
@@ -258,5 +260,50 @@ describe('OpsService.collectStatus', () => {
       writeFileSync(huge, 'x'.repeat(FULL_READ_LIMIT_BYTES + 1));
       expect(() => readTail(huge)).toThrow(/FILE_TOO_LARGE/);   // 整读：读内容之前就抛
     } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+describe('OpsService.ALERT_SMS_TO', () => {
+  it('readAlertSmsTo：无行 → 空串 + null', async () => {
+    const prisma = { systemSetting: { findUnique: vi.fn().mockResolvedValue(null) } };
+    await expect(new OpsService(defaults({ prisma })).readAlertSmsTo()).resolves.toEqual({ value: '', updatedAt: null });
+  });
+
+  it('writeAlertSmsTo：合法值 upsert 一次并返回 ISO', async () => {
+    const updatedAt = new Date('2026-12-01T00:00:00.000Z');
+    const prisma = { systemSetting: { upsert: vi.fn().mockResolvedValue({ key: 'ALERT_SMS_TO', value: '+8613800000000', updatedAt }) } };
+    const r = await new OpsService(defaults({ prisma })).writeAlertSmsTo({ key: 'ALERT_SMS_TO', value: '+8613800000000' });
+    expect(r).toEqual({ value: '+8613800000000', updatedAt: '2026-12-01T00:00:00.000Z' });
+    expect(prisma.systemSetting.upsert).toHaveBeenCalledWith({ where: { key: 'ALERT_SMS_TO' }, create: { key: 'ALERT_SMS_TO', value: '+8613800000000' }, update: { value: '+8613800000000' } });
+  });
+
+  it('writeAlertSmsTo：非法键/值/缺 value/null/数组 全在 Prisma 之前 400', async () => {
+    const prisma = { systemSetting: { upsert: vi.fn() } };
+    const svc = new OpsService(defaults({ prisma }));
+    const bad = [
+      { key: 'archive_timeout', value: '300' },
+      { key: 'ALERT_SMS_TO', value: 'abc123' },
+      { key: 'ALERT_SMS_TO', value: '138' },
+      { key: 'ALERT_SMS_TO', value: '+861380000000000000000' },
+      { key: 'ALERT_SMS_TO', value: '138 0000 0000' },
+      { key: 'ALERT_SMS_TO', value: 13800000000 },
+      { key: 'ALERT_SMS_TO' },
+      null,
+      [],
+    ];
+    for (const b of bad) await expect(svc.writeAlertSmsTo(b)).rejects.toThrow();
+    expect(prisma.systemSetting.upsert).not.toHaveBeenCalled();
+  });
+
+  it('writeAlertSmsTo：空串合法（停发）', async () => {
+    const prisma = { systemSetting: { upsert: vi.fn().mockResolvedValue({ key: 'ALERT_SMS_TO', value: '', updatedAt: new Date('2026-12-01T00:00:00Z') }) } };
+    await expect(new OpsService(defaults({ prisma })).writeAlertSmsTo({ key: 'ALERT_SMS_TO', value: '' })).resolves.toMatchObject({ value: '' });
+  });
+
+  it('SettingsService 的 sms 分组不含 ALERT_SMS_TO（单源不被做回双源）', () => {
+    const src = readFileSync(path.join(ROOT, 'apps/api/src/modules/admin/settings/settings.service.ts'), 'utf8');
+    const smsBlock = src.match(/sms:\s*\[([\s\S]*?)\]/)?.[1] ?? '';
+    expect(smsBlock).not.toContain('ALERT_SMS_TO');
+    expect(smsBlock).toContain('TENCENT_SMS_SDK_APP_ID');
   });
 });
