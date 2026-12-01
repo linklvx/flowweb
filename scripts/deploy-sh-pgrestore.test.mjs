@@ -61,3 +61,27 @@ test('gate-evidence 挂在 charter 门之后、gate-collab 之前，受 --skip-p
   const line = SH.slice(SH.lastIndexOf('\n', evid) + 1, SH.indexOf('\n', evid));
   assert.match(line, /SKIP_PREFLIGHT.*==.*1.*\|\|.*check-gate-evidence/);
 });
+
+test('pg-basebackup-daily.sh 契约：-Fp -X stream、无 --no-slot、.partial 转正、24hex 解析、保留 2、archivecleanup、先清 .partial 再探水位、连接只走环境变量', () => {
+  const p = path.join(ROOT, 'scripts/pg-basebackup-daily.sh');
+  const s = readFileSync(p, 'utf8');
+  assert.match(s, /pg_basebackup -D "\$PARTIAL" -Fp -X stream/);
+  assert.ok(!s.includes('--no-slot'), '不加 --no-slot（wal_keep_size=0 会让长备份失败）');
+  assert.ok(!s.includes('--dbname'), '连接只走 PGHOST/PGPORT/PGDATABASE/PGUSER——不带 --dbname/URL');
+  assert.ok(!/DATABASE_URL/.test(s), '不读 DATABASE_URL');
+  assert.match(s, /PGUSER:-flowweb_backup/);
+  assert.match(s, /START WAL LOCATION/);
+  assert.match(s, /\^\[0-9A-F\]\{24\}|\[0-9A-F\]\{24\}/, '24 位段名解析');
+  assert.match(s, /KEEP_BASE=2|保留 2/);
+  assert.match(s, /pg_archivecleanup/);
+  assert.match(s, /ARCHIVECLEANUP/, 'archivecleanup 走变量+兜底路径（cron PATH=/usr/bin:/bin 上没有它）');
+  assert.match(s, /die "pg_archivecleanup 不在 PATH，也不在 \/usr\/lib\/postgresql\/16\/bin/, '二进制缺失即 die、不开始备份');
+  assert.match(s, /85/, '水位门');
+  const rmAt = s.indexOf('rm -rf "$BACKUP_DIR"/.base-*.partial');
+  const probeAt = s.indexOf('used=$(df --output=pcent');
+  assert.ok(rmAt >= 0 && probeAt >= 0 && rmAt < probeAt, '先 rm .partial 再探水位——失败的 plain 目录自己就能顶过 85%，先探测后删除会让下一次运行永远删不掉它');
+  assert.match(s, /\[\[ \$used =~ \^\[0-9\]\+\$ \]\] \|\| die/, 'used 不是整数就 die（探测失败不当成 0）');
+  assert.ok(!/used=0\b/.test(s), '不得把 used 设成 0 继续');
+  assert.match(s, /\.partial/);
+  execFileSync('bash', ['-n', p]);
+});
