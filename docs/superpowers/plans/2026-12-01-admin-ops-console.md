@@ -2,34 +2,36 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** 平台 `ADMIN` 在现有管理后台看这台单机的巡检/备份/归档/进程/cron 状态、尾随三份运维日志，并改 P0 短信收件号。
+**Goal:** 平台 `ADMIN` 在现有管理后台看这台单机的巡检/备份/归档/进程/cron/charter 状态、尾随三份运维日志，并改 P0 短信收件号。
 
-**Architecture:** 新增一个只读为主的 API 模块（`apps/api/src/modules/admin/ops/`）挂在既有 `AdminGuard` 前缀下，全部采集走固定参数的 `execFile`/`fs` 与已有的 `psql` 子进程通道（与 Y7 巡检同口径）；一个可写键 `ALERT_SMS_TO` 经 `SystemSetting` 表写入，并让 `scripts/check-collab-health.mjs` 改读该行。前端一页 `OpsPage.tsx` 三块（状态/日志/设置），侧栏与 `router.tsx` 各加一项。
+**Architecture:** 新增一个只读为主的 API 模块（`apps/api/src/modules/admin/ops/`）挂在既有 `AdminGuard` 前缀下，采集走固定参数的 `execFileSync`/`fs` 与 `psql` 子进程；一个可写键 `ALERT_SMS_TO` 经 `SystemSetting` 表写入，并让 `scripts/check-collab-health.mjs` 改读该行。前端一页 `OpsPage.tsx` 三块（状态/日志/设置），侧栏与 `router.tsx` 各加一项。
 
-**Tech Stack:** NestJS controller+service（注入 `PrismaService`）、antd ProLayout/ProTable（既有 admin 页模式）、vitest（api 单测 + web RTL）、node:test（巡检脚本）、`node:child_process.execFile`。
+**Tech Stack:** NestJS controller+service、antd ProLayout/ProTable（既有 admin 页模式）、vitest（api 单测 + web RTL）、node:test（巡检脚本）、`node:child_process.execFileSync`。
 
-**Spec:** `docs/superpowers/specs/2026-12-01-admin-ops-console-design.md`（commit `cc246a7a`）
+**Spec:** `docs/superpowers/specs/2026-12-01-admin-ops-console-design.md`（v2，八处契约勘正）
 
 ## Global Constraints
 
-- `execFile` 的命令与参数**写死**，不拼接任何用户输入；超时 **5 秒**（spec §5）。
-- 接口前缀 `/api/admin/ops/`；**不在控制器上再挂守卫**——靠全局 `AuthGuard` + `AdminGuard`（spec §2）。
-- 响应键集合固定，**不得出现** `password`、`DATABASE_URL`、`REDIS_URL`、`pgpass`、`SECRET`（spec §4）。
-- 日志路径校验：拼路径后 `realpath`，结果必须仍在 `<root>/.data/` 下且文件名等于白名单；其他 `name`、`..`、绝对路径一律 **400 且不读盘**（spec §3.2）。
-- 日志返回末尾最多 **500 行**、不超过 **256KB**；文件不存在返回空串 + `missing: true`（spec §3.2）。
-- `ALERT_SMS_TO` 值域：空串，或 `+?` 前缀 + 数字，长度 6–20；其他键一律 **400**（spec §3.3）。
-- 巡检脚本改读库后**不再读 `process.env.ALERT_SMS_TO`**；**不做**「库空则回退环境变量」（spec §3.3 末两段）。
-- 不改 `apps/api/src/modules/collab/*`；不加个人/团队两套看板；不新增告警通道；页面不执行 `systemctl stop`/`pg_switch_wal`/清队列/`--bits-only`（spec §5）。
-- 新增 env 键 `FLOWWEB_ROOT` 必须同时登记进 `scripts/check-collab-census.mjs` 的 `ENV_READ_WHITELIST`——verify 链 ㉒ 组禁止未登记的 `process.env` 直读。
-- 备份目录用 `OPS_BACKUP_DIR`（缺省 `/home/ubuntu/backups`），与 `FLOWWEB_ROOT` 一样要登记 census ㉒ 白名单（两键各一次读点）。
+- `execFileSync` 的命令与参数**写死**，不经过 shell。**API 侧超时 5 秒**；巡检脚本侧维持 **10 秒**。
+- psql 一律 `{ ...process.env, PGHOST: process.env.PGHOST ?? '127.0.0.1', PGPORT: … ?? '5432', PGDATABASE: … ?? 'flowweb', PGUSER: … ?? 'flowweb_backup' }`——**保留 `HOME`**，否则 `~/.pgpass` 找不到，短信静默发不出。
+- 接口前缀 `/api/admin/ops/`；**不在控制器上再挂守卫**——靠全局 `AuthGuard` + `AdminGuard`。
+- 成功响应走现有 `TransformInterceptor`（`{ code: 0, data }`），控制器返回裸对象；不加 `@NoTransform`。
+- 响应键集合固定，**不得出现** `password`、`DATABASE_URL`、`REDIS_URL`、`pgpass`、`SECRET`。
+- 失败文案**只有三句**：`这台环境没有`（ENOENT）/ `采集结果无法解析` / `采集失败`。**不回传 `error.message`**。
+- 日志：先判名字（非法即 400，任何 fs 之前）→ 词法路径必须在 `<root>/.data/` 且文件名等于白名单 → `realpath`（ENOENT → missing；逃逸 → 400）。**只读末尾 256KB**，再留最后 500 行。禁止整文件读。
+- `ALERT_SMS_TO` 值域：空串或 `/^\+?[0-9]{6,20}$/`；`typeof !== 'string'`、缺 `value`、其他键，**任何 Prisma 调用之前 400**。
+- 巡检脚本：一条 autocommit `SELECT`，**不是事务**；空串/空白/查询失败都返回 `null`；**注释里也不许出现 `ALERT_SMS_TO` 前缀的环境读取写法**。`ENV_KEYS` 去掉该键。
+- `ALERT_SMS_TO` 不进 `SettingsService` 的 `sms` 分组（否则单源变双源）。
+- 新 env 六键（`FLOWWEB_ROOT`/`COLLAB_HEALTH_BACKUP_DIR`/`PGHOST`/`PGPORT`/`PGDATABASE`/`PGUSER`）**两道门**：`env.ts` schema 可选字符串 + `2026-10-08-y0b-funds-and-access-design.md` 的 `<!-- y0b0:env-keys -->` 围栏按字母序；读点只在 `admin.module.ts` 的 `useFactory`，各一次；**不进 `ecosystem.config.cjs`**。
+- 不改 `apps/api/src/modules/collab/*`；不加告警通道；页面不执行 `systemctl stop`/`pg_switch_wal`/清队列/`--bits-only`；不加迁移。
 
 ## Review Focus
 
-1. **`FLOWWEB_ROOT` 是新增键**：spec 说「根目录是环境变量 `FLOWWEB_ROOT`，缺省为 API 进程的仓库根」，仓库内该键**零存在**；必须新增 zod schema 条目 + census ㉒ 白名单登记，否则 `pnpm verify` 的 ㉒ 组必红。读取点定在 `admin.module.ts` 的工厂里（Task 4 产生、Task 5 登记），缺省 `path.resolve(__dirname, '../../../../..')`——`__dirname` 在编译后是 `apps/api/dist/modules/admin`，五层上去正好是仓根；不要改写成 `process.cwd()`（测试/CI 的 cwd 不是仓根）。
-2. **巡检脚本读库不引 Prisma**：`check-collab-health.mjs` 是零依赖根脚本，`SystemSetting` 查询必须复用已有的 `/usr/bin/psql -tA` 子进程通道（`archiverQuery` 同款 `PGHOST`/`PGPORT`/`PGDATABASE`/`PGUSER` 默认值），否则 cron 里 `createRequire` 解析不到 `@prisma/client` 的 dist。
-3. **psql 在开发机上不存在时**：`/usr/bin/psql` 在新机之外（Windows 本机无）会抛；`status` 的归档块与巡检脚本的收件号读取都必须折成 `ok: false`/不发短信，而不是 500 或结构性 exit 2。
-4. **`systemctl` / `df` / `crontab` 在开发机上不存在**：三个采集各自独立 try/catch，对应块返回失败对象、页面显示「这台环境没有」，其余块照常（spec §3.1 末段）。
-5. **`PUT` 校验必须在服务端**：前端表单校验不是判据——`PUT /api/admin/ops/settings` 收到 `archive_timeout`、`ALERT_SMS_TO=abc`、21 位号码都必须 400 且库中无该行（spec §6 第 3 条）。
+1. **psql 环境继承**：只传四个 `PG*` 会丢 `HOME` → `~/.pgpass` 找不到 → 认证失败被折成「不发短信」，退出码看起来正常。巡检与 API 两侧都必须是 `{ ...process.env, ...四个缺省 }`。
+2. **归档 SQL 是两条**：看板用五列（`archive_mode`/`archive_timeout`/`archive_command`/`failed_count`/`last_archived_time`），巡检用四列且被测试钉死、禁 `COALESCE`。改错一侧会打红现有测试或让看板恒解析失败。
+3. **cron 是整行全等**：`includes` 会把注释行算成已安装。三条都带 `>> .data/... 2>&1`。`crontab -l` 退出 1 + 空 stdout 是空表（`ok: true`、三布尔全 false），不是失败。
+4. **失败文案不回传原文**：psql 认证失败原文含 `password`，撞 §4 的键集合断言。
+5. **日志必须尾读**：`readFileSync` 整读会把没有轮转的巡检日志整个拉进内存，顶满 `flowweb-pm2` 的 `MemoryMax`。
 
 ---
 
@@ -37,125 +39,186 @@
 
 | 文件 | 责任 |
 |---|---|
-| `apps/api/src/modules/admin/ops/ops.service.ts`（新建） | 六个状态采集块（各独立 try/catch）、日志读取与路径校验、`ALERT_SMS_TO` 读写 |
-| `apps/api/src/modules/admin/ops/ops.controller.ts`（新建） | 四个端点：`GET status` / `GET logs?name=` / `GET settings` / `PUT settings` |
-| `apps/api/src/modules/admin/ops/ops.service.spec.ts`（新建） | 采集失败隔离、路径逃逸、值域校验、响应键集合 |
-| `apps/api/src/modules/admin/ops/ops.controller.spec.ts`（新建） | 路由参数透传 + 非法 `name` 400 |
-| `apps/api/src/modules/admin/admin.module.ts`（改） | controllers/providers 各加一项 |
-| `apps/api/src/config/env.ts`（改） | 新增 `FLOWWEB_ROOT` 可选键 |
-| `scripts/check-collab-census.mjs`（改） | `ENV_READ_WHITELIST` 登记 `admin.module.ts` 的 `FLOWWEB_ROOT`/`OPS_BACKUP_DIR` 读取 |
-| `scripts/check-collab-health.mjs`（改） | `makeSmsSender` 收件号改从 `SystemSetting` 读；ENV_KEYS 去掉 `ALERT_SMS_TO` |
-| `scripts/check-collab-health.test.mjs`（改） | 收件号来源两用例（库有号码→发送；库空→不发） |
-| `apps/web/src/api/adminApi.ts`（改） | 四个 `apiFetch` 包装 + 响应类型 |
-| `apps/web/src/pages/admin/pages/OpsPage.tsx`（新建） | 三块页面 |
-| `apps/web/src/pages/admin/pages/OpsPage.test.tsx`（新建） | 三块渲染 + 只提交 `ALERT_SMS_TO` |
-| `apps/web/src/pages/admin/AdminLayout.tsx`（改） | 侧栏加「运维看板」一项 |
-| `apps/web/src/router.tsx`（改） | `ops` 子路由 + lazy import |
+| `apps/api/src/modules/admin/ops/ops.service.ts`（新建） | 七块采集（六块+charter）、日志尾读与路径校验、`ALERT_SMS_TO` 读写 |
+| `apps/api/src/modules/admin/ops/ops.controller.ts`（新建） | 四个端点 |
+| `apps/api/src/modules/admin/ops/ops.service.spec.ts`（新建） | 采集失败三句文案、df 表头、cron 全等、日志尾读/逃逸、设置校验 |
+| `apps/api/src/modules/admin/ops/ops.controller.spec.ts`（新建） | decorator metadata + `AdminGuard` 三路径三档 |
+| `apps/api/src/modules/admin/admin.module.ts`（改） | controller + `useFactory` 装配（唯一 env 读点） |
+| `apps/api/src/config/env.ts`（改） | 六个可选字符串键 |
+| `docs/superpowers/specs/2026-10-08-y0b-funds-and-access-design.md`（改） | `y0b0:env-keys` 围栏按字母序补六键 |
+| `scripts/check-collab-census.mjs`（改） | `ENV_READ_WHITELIST` 登记 `admin.module.ts` 六键各一次 |
+| `scripts/check-collab-health.mjs`（改） | psql helper 共用、收件号改读 `SystemSetting` |
+| `scripts/check-collab-health.test.mjs`（改） | 收件号四面 + runbook 断言 |
+| `apps/web/src/api/adminApi.ts`（改） | 四包装 + 类型 |
+| `apps/web/src/pages/admin/pages/OpsPage.tsx`（新建） | 三块页面 + 七块状态 + 非轮询 |
+| `apps/web/src/pages/admin/pages/OpsPage.test.tsx`（新建） | 三块渲染、只提交一键、成功文案 |
+| `apps/web/src/pages/admin/AdminLayout.tsx`（改） | 侧栏一项 |
+| `apps/web/src/router.tsx`（改） | `ops` 路由 |
+| `docs/superpowers/collab-ops-runbook.md`（改） | 三处收件号来源改写 |
 
 ---
 
-### Task 1: `OpsService` 采集六块状态（失败隔离）
+### Task 1: `OpsService` 状态七块采集（失败隔离 + 三句文案）
 
 **Files:**
 - Create: `apps/api/src/modules/admin/ops/ops.service.ts`
 - Test: `apps/api/src/modules/admin/ops/ops.service.spec.ts`
 
 **Interfaces:**
-- Consumes: `PrismaService`（仅 Task 3 的设置读写用）
+- Consumes: 无（Task 3 起用 `deps.prisma`）
 - Produces:
-  - `export interface OpsProbe<T> { ok: true; value: T } | { ok: false; error: string }`（用 discriminated union，两分支互斥）
-  - `export interface OpsStatus { health: OpsProbe<{ mtimeMs: number; ageSeconds: number }>; backups: OpsProbe<{ dailyMaxMtimeMs: number | null; baseMaxMtimeMs: number | null }>; disk: OpsProbe<{ usedPct: number }>; archive: OpsProbe<{ archiveMode: string; failedCount: number; lastArchivedAtMs: number | null }>; process: OpsProbe<{ activeState: string; memoryMax: string }>; cron: OpsProbe<{ health: boolean; dump: boolean; base: boolean }> }`
-  - `export class OpsService { collectStatus(): Promise<OpsStatus> }`
-  - 构造参数从一开始就定为 `OpsServiceDeps`（含 `prisma`，Task 1 不用但 Task 3 要用——避免跨任务改签名）：
 
 ```ts
+export type OpsProbe<T> = { ok: true; value: T } | { ok: false; error: string };
+export const OPS_ERROR = { envMissing: '这台环境没有', parse: '采集结果无法解析', failed: '采集失败' } as const;
+
+export interface OpsStatus {
+  health: OpsProbe<{ mtimeMs: number; ageSeconds: number }>;
+  backups: OpsProbe<{ dailyMaxMtimeMs: number | null; baseMaxMtimeMs: number | null }>;
+  disk: OpsProbe<{ usedPct: number }>;
+  archive: OpsProbe<{ archiveMode: string; archiveTimeoutS: number; archiveCommand: string; failedCount: number; lastArchivedAtMs: number | null }>;
+  process: OpsProbe<{ activeState: string; memoryMax: string }>;
+  cron: OpsProbe<{ health: boolean; dump: boolean; base: boolean }>;
+  charter: OpsProbe<{ trafficTier: string }>;
+}
+
+/** 从 Task 1 起固定，后续任务不再改签名 */
 export interface OpsServiceDeps {
   prisma: PrismaService;
   root: string;
   backupDir: string;
   now: () => number;
-  execFileFn: (cmd: string, args: string[]) => string;
-  readFileFn: (p: string) => string;
+  execFileFn: (cmd: string, args: string[]) => { stdout: string; status?: number | null };
+  readFileFn: (p: string, opts?: { tailBytes?: number }) => string;   // 生产实现只读尾部
   readdirFn: (p: string) => Array<{ name: string; isDirectory(): boolean; mtimeMs: number }>;
   realpathFn: (p: string) => string;
+  statFn: (p: string) => { mtimeMs: number };
+}
+
+export class OpsService {
+  constructor(private readonly deps: OpsServiceDeps) {}
+  async collectStatus(): Promise<OpsStatus>;
 }
 ```
 
-- 测试通过 `new OpsService({ ...defaults, ...over })` 注入；生产由 `AdminModule` 用 `useFactory` 装配。
+- 测试用 `new OpsService({ ...defaults, ...over })` 注入；生产只在 `AdminModule` 的 `useFactory` 里装配。
 
-- [ ] **Step 1: 写失败测试（采集失败隔离 + 各块正例）**
+- [ ] **Step 1: 写失败测试**
 
 ```ts
 // apps/api/src/modules/admin/ops/ops.service.spec.ts
 import { describe, it, expect, vi } from 'vitest';
-import { OpsService } from './ops.service';
+import { OpsService, OPS_ERROR } from './ops.service';
 
-const okExec = (out: string) => vi.fn().mockReturnValue(out);
-const fail = (msg: string) => vi.fn().mockImplementation(() => { throw new Error(msg); });
+const CRON_HEALTH = '*/5 * * * * cd /home/ubuntu/flowweb && /usr/bin/node scripts/check-collab-health.mjs >> .data/collab-health.log 2>&1';
+const CRON_DUMP = '17 3 * * * cd /home/ubuntu/flowweb && PATH=/usr/bin:/bin /usr/bin/bash scripts/pg-dump-daily.sh >> .data/pg-dump-daily.log 2>&1';
+const CRON_BASE = '47 3 * * * cd /home/ubuntu/flowweb && PATH=/usr/bin:/bin /usr/bin/bash scripts/pg-basebackup-daily.sh >> .data/pg-basebackup-daily.log 2>&1';
 
-function makeService(over: Record<string, unknown> = {}) {
-  return new OpsService({
+function defaults(over: Record<string, unknown> = {}) {
+  return {
+    prisma: {} as any,
     root: '/repo',
-    now: () => 1_000_000_000,
+    backupDir: '/backups',
+    now: () => 1_000_000_000_000,
     execFileFn: vi.fn((cmd: string) => {
-      if (cmd === 'df') return '42%\n';
-      if (cmd === 'systemctl') return 'ActiveState=active\nMemoryMax=2306867200\n';
-      if (cmd === 'crontab') return '*/5 * * * * cd /home/ubuntu/flowweb && /usr/bin/node scripts/check-collab-health.mjs\n17 3 * * * cd /home/ubuntu/flowweb && PATH=/usr/bin:/bin /usr/bin/bash scripts/pg-dump-daily.sh\n47 3 * * * cd /home/ubuntu/flowweb && PATH=/usr/bin:/bin /usr/bin/bash scripts/pg-basebackup-daily.sh\n';
-      if (cmd === '/usr/bin/psql') return 'on|3|1700000000000\n';
-      throw new Error(`unexpected cmd ${cmd}`);
+      if (cmd === 'df') return { stdout: 'Use%\n 42%\n' };            // GNU 表头形态
+      if (cmd === 'systemctl') return { stdout: 'ActiveState=active\nMemoryMax=2306867200\n' };
+      if (cmd === 'crontab') return { stdout: `${CRON_HEALTH}\n${CRON_DUMP}\n${CRON_BASE}\n` };
+      if (cmd === '/usr/bin/psql') return { stdout: 'on|300|/bin/true on|3|1700000000000\n' };
+      throw Object.assign(new Error(`unexpected ${cmd}`), { code: 'ENOENT' });
     }),
-    readFileFn: vi.fn(() => '2026-12-01T00:00:00.000Z'),
+    readFileFn: vi.fn(() => JSON.stringify({ trafficTier: 'dev-test' })),
     readdirFn: vi.fn(() => [
-      { name: 'daily-20261201.dump', isDirectory: () => false, mtimeMs: 900_000_000 },
-      { name: 'base-20261201', isDirectory: () => true, mtimeMs: 950_000_000 },
+      { name: 'daily-20261201.dump', isDirectory: () => false, mtimeMs: 900_000_000_000 },
+      { name: 'base-20261201', isDirectory: () => true, mtimeMs: 950_000_000_000 },
+      { name: 'daily-20261201.dump.tmp', isDirectory: () => false, mtimeMs: 999_000_000_000 },
     ]),
+    realpathFn: vi.fn((p: string) => p),
+    statFn: vi.fn(() => ({ mtimeMs: 999_999_000_000 })),   // 心跳 1s 前
     ...over,
-  } as any);
+  } as any;
 }
 
 describe('OpsService.collectStatus', () => {
-  it('六块全成功时返回 ok:true 与解析后的值', async () => {
-    const s = await makeService().collectStatus();
+  it('七块全成功：解析值与缺省语义正确', async () => {
+    const s = await new OpsService(defaults()).collectStatus();
     expect(s.disk).toEqual({ ok: true, value: { usedPct: 42 } });
     expect(s.process).toEqual({ ok: true, value: { activeState: 'active', memoryMax: '2306867200' } });
-    expect(s.archive).toEqual({ ok: true, value: { archiveMode: 'on', failedCount: 3, lastArchivedAtMs: 1_700_000_000_000 } });
-    expect(s.backups).toEqual({ ok: true, value: { dailyMaxMtimeMs: 900_000_000, baseMaxMtimeMs: 950_000_000 } });
-    expect(s.health.ok).toBe(true);
+    expect(s.archive).toEqual({ ok: true, value: { archiveMode: 'on', archiveTimeoutS: 300, archiveCommand: '/bin/true on', failedCount: 3, lastArchivedAtMs: 1_700_000_000_000 } });
+    expect(s.backups).toEqual({ ok: true, value: { dailyMaxMtimeMs: 900_000_000_000, baseMaxMtimeMs: 950_000_000_000 } });
+    expect(s.health).toEqual({ ok: true, value: { mtimeMs: 999_999_000_000, ageSeconds: 1 } });
     expect(s.cron).toEqual({ ok: true, value: { health: true, dump: true, base: true } });
+    expect(s.charter).toEqual({ ok: true, value: { trafficTier: 'dev-test' } });
   });
 
-  it('单一采集失败只标该块 ok:false，其余块照常返回（整请求不 500）', async () => {
-    const s = await makeService({ execFileFn: vi.fn((cmd: string) => { if (cmd === 'systemctl') throw new Error('not found'); return cmd === 'df' ? '42%' : '*/5 * * * * x\n'; }) }).collectStatus();
-    expect(s.process).toEqual({ ok: false, error: 'not found' });
-    expect(s.disk.ok).toBe(true);
+  it('df 只喂 42% 时取最后一行仍得 42；非整数才是解析失败', async () => {
+    const s = await new OpsService(defaults({ execFileFn: vi.fn((c: string) => (c === 'df' ? { stdout: '42%\n' } : c === 'systemctl' ? { stdout: 'ActiveState=active\nMemoryMax=1\n' } : { stdout: `${CRON_HEALTH}\n` })) })).collectStatus();
+    expect(s.disk).toEqual({ ok: true, value: { usedPct: 42 } });
+    const bad = await new OpsService(defaults({ execFileFn: vi.fn((c: string) => (c === 'df' ? { stdout: 'Use%\nabc\n' } : { stdout: '' })) })).collectStatus();
+    expect(bad.disk).toEqual({ ok: false, error: OPS_ERROR.parse });
+  });
+
+  it('单块失败只标该块，文案是固定三句之一（不回传 error.message）', async () => {
+    const s = await new OpsService(defaults({
+      execFileFn: vi.fn((cmd: string) => {
+        if (cmd === 'systemctl') throw Object.assign(new Error('systemctl: command not found'), { code: 'ENOENT' });
+        if (cmd === 'df') throw new Error('password authentication failed for user "flowweb_backup"');
+        if (cmd === 'crontab') return { stdout: `${CRON_HEALTH}\n` };
+        if (cmd === '/usr/bin/psql') throw new Error('psql: error: connection failed');
+        return { stdout: '' };
+      }),
+    })).collectStatus();
+    expect(s.process).toEqual({ ok: false, error: OPS_ERROR.envMissing });
+    expect(s.disk).toEqual({ ok: false, error: OPS_ERROR.failed });
+    expect(s.archive).toEqual({ ok: false, error: OPS_ERROR.failed });
+    expect(JSON.stringify(s)).not.toContain('password');
+    expect(JSON.stringify(s)).not.toContain('command not found');
     expect(s.cron.ok).toBe(true);
   });
 
-  it('磁盘百分比非整数时该块失败，不显示 0', async () => {
-    const s = await makeService({ execFileFn: vi.fn((cmd: string) => (cmd === 'df' ? 'abc\n' : cmd === 'systemctl' ? 'ActiveState=active\nMemoryMax=1\n' : '*/5 * * * * a\n')) }).collectStatus();
-    expect(s.disk.ok).toBe(false);
+  it('archive 列数不是 5 是解析失败；NULL 末列折 null', async () => {
+    const three = await new OpsService(defaults({ execFileFn: vi.fn((c: string) => (c === '/usr/bin/psql' ? { stdout: 'on|3|1700\n' } : { stdout: '' })) })).collectStatus();
+    expect(three.archive).toEqual({ ok: false, error: OPS_ERROR.parse });
+    const nullLast = await new OpsService(defaults({ execFileFn: vi.fn((c: string) => (c === '/usr/bin/psql' ? { stdout: 'on|300|cmd on|0|\n' } : { stdout: '' })) })).collectStatus();
+    expect(nullLast.archive).toEqual({ ok: true, value: { archiveMode: 'on', archiveTimeoutS: 300, archiveCommand: 'cmd on', failedCount: 0, lastArchivedAtMs: null } });
   });
 
-  it('心跳文件不存在时该块失败', async () => {
-    const s = await makeService({ readFileFn: vi.fn(() => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); }) }).collectStatus();
-    expect(s.health.ok).toBe(false);
+  it('cron 整行全等：注释行不算已安装；空表是 ok:true 三 false', async () => {
+    const commented = await new OpsService(defaults({ execFileFn: vi.fn((c: string) => (c === 'crontab' ? { stdout: `# ${CRON_HEALTH}\n${CRON_DUMP}\n` } : { stdout: '' })) })).collectStatus();
+    expect(commented.cron).toEqual({ ok: true, value: { health: false, dump: true, base: false } });
+    const empty = await new OpsService(defaults({ execFileFn: vi.fn((c: string) => (c === 'crontab' ? { stdout: '', status: 1 } : { stdout: '' })) })).collectStatus();
+    expect(empty.cron).toEqual({ ok: true, value: { health: false, dump: false, base: false } });
+    const enoent = await new OpsService(defaults({ execFileFn: vi.fn((c: string) => { if (c === 'crontab') throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); return { stdout: '' }; }) })).collectStatus();
+    expect(enoent.cron).toEqual({ ok: false, error: OPS_ERROR.envMissing });
   });
 
-  it('cron 三行缺一行时对应布尔为 false（不返回整份 crontab）', async () => {
-    const s = await makeService({ execFileFn: vi.fn((cmd: string) => {
-      if (cmd === 'crontab') return '*/5 * * * * cd /home/ubuntu/flowweb && /usr/bin/node scripts/check-collab-health.mjs\n';
-      if (cmd === 'df') return '10%';
-      return 'ActiveState=inactive\nMemoryMax=0\n';
-    }) }).collectStatus();
-    expect(s.cron).toEqual({ ok: true, value: { health: true, dump: false, base: false } });
+  it('备份：base- 目录也算；daily 必须 .dump 结尾；无匹配 null；目录不可读才是失败', async () => {
+    const s = await new OpsService(defaults()).collectStatus();
+    expect(s.backups).toEqual({ ok: true, value: { dailyMaxMtimeMs: 900_000_000_000, baseMaxMtimeMs: 950_000_000_000 } });   // 跳过 .tmp
+    const none = await new OpsService(defaults({ readdirFn: vi.fn(() => []) })).collectStatus();
+    expect(none.backups).toEqual({ ok: true, value: { dailyMaxMtimeMs: null, baseMaxMtimeMs: null } });
+    const unreadable = await new OpsService(defaults({ readdirFn: vi.fn(() => { throw Object.assign(new Error('EACCES'), { code: 'EACCES' }); }) })).collectStatus();
+    expect(unreadable.backups).toEqual({ ok: false, error: OPS_ERROR.failed });
   });
 
-  it('JSON 序列化后不含任何敏感键名或值', async () => {
-    const s = await makeService().collectStatus();
-    const text = JSON.stringify(await s);
-    for (const bad of ['password', 'DATABASE_URL', 'REDIS_URL', 'pgpass', 'SECRET']) {
-      expect(text).not.toContain(bad);
-    }
+  it('心跳用 mtime：statFn 抛 ENOENT 是「这台环境没有」，不做内容解析', async () => {
+    const s = await new OpsService(defaults({ statFn: vi.fn(() => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); }) })).collectStatus();
+    expect(s.health).toEqual({ ok: false, error: OPS_ERROR.envMissing });
+    const svc = new OpsService(defaults());
+    await svc.collectStatus();
+    expect((svc as any).deps.readFileFn).not.toHaveBeenCalledWith(expect.stringContaining('heartbeat'));
+  });
+
+  it('charter 读 trafficTier；文件缺失/JSON 坏分别是「这台环境没有」/解析失败', async () => {
+    const missing = await new OpsService(defaults({ readFileFn: vi.fn(() => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); }) })).collectStatus();
+    expect(missing.charter).toEqual({ ok: false, error: OPS_ERROR.envMissing });
+    const broken = await new OpsService(defaults({ readFileFn: vi.fn(() => '{not json') })).collectStatus();
+    expect(broken.charter).toEqual({ ok: false, error: OPS_ERROR.parse });
+  });
+
+  it('成功路径 JSON 不含敏感键名', async () => {
+    const text = JSON.stringify(await new OpsService(defaults()).collectStatus());
+    for (const bad of ['password', 'DATABASE_URL', 'REDIS_URL', 'pgpass', 'SECRET']) expect(text).not.toContain(bad);
   });
 });
 ```
@@ -167,62 +230,48 @@ Expected: FAIL with `Cannot find module './ops.service'`
 
 - [ ] **Step 3: 实现 `ops.service.ts`**
 
-签名（body 见 spec 与上方断言）：
+实现要点（每条被上面断言钉死）：
+
+1. **失败折文案的唯一入口**：
 
 ```ts
-export type OpsProbe<T> = { ok: true; value: T } | { ok: false; error: string };
-
-export interface OpsCronPresence { health: boolean; dump: boolean; base: boolean }
-
-export interface OpsStatus {
-  health: OpsProbe<{ mtimeMs: number; ageSeconds: number }>;
-  backups: OpsProbe<{ dailyMaxMtimeMs: number | null; baseMaxMtimeMs: number | null }>;
-  disk: OpsProbe<{ usedPct: number }>;
-  archive: OpsProbe<{ archiveMode: string; failedCount: number; lastArchivedAtMs: number | null }>;
-  process: OpsProbe<{ activeState: string; memoryMax: string }>;
-  cron: OpsProbe<OpsCronPresence>;
-}
-
-export interface OpsServiceDeps {
-  root: string;
-  now: () => number;
-  execFileFn: (cmd: string, args: string[]) => string;
-  readFileFn: (p: string) => string;
-  readdirFn: (p: string) => Array<{ name: string; isDirectory(): boolean; mtimeMs: number }>;
-}
-
-@Injectable()
-export class OpsService {
-  constructor(private readonly deps: OpsServiceDeps) {}
-  async collectStatus(): Promise<OpsStatus> { /* 六块各自 try/catch */ }
+function probe<T>(fn: () => T, parseError?: (e: unknown) => boolean): OpsProbe<T> {
+  try { return { ok: true, value: fn() }; }
+  catch (e) {
+    const code = (e as { code?: string })?.code;
+    if (code === 'ENOENT') return { ok: false, error: OPS_ERROR.envMissing };
+    if (parseError?.(e)) return { ok: false, error: OPS_ERROR.parse };
+    return { ok: false, error: OPS_ERROR.failed };
+  }
 }
 ```
 
-实现要点（每条都由上面的测试钉死）：
-- 六个采集互不共享 try/catch；`catch` 一律 `{ ok: false, error: e.message }`。
-- `disk`：`execFileFn('df', ['--output=pcent', '/'])`；取末行 `trim()` 去掉 `%` 后 `Number()`，`Number.isInteger` 为假即失败。
-- `process`：`execFileFn('systemctl', ['show', 'flowweb-pm2', '-p', 'ActiveState', '-p', 'MemoryMax'])`，按 `键=值` 解析两行。
-- `cron`：`execFileFn('crontab', ['-l'])`，三行以 `includes` 全文比对 Y7 spec §2.1 那三行；缺 `crontab` 命令本身即整块失败。
-- `archive`：`execFileFn('/usr/bin/psql', ['-tA', '-F', '|', '-c', "<与 check-collab-health.mjs 同一条 SELECT>"])`，环境变量 `PGHOST`/`PGPORT`/`PGDATABASE`/`PGUSER` 缺省 `127.0.0.1`/`5432`/`flowweb`/`flowweb_backup`（与巡检同口径）。
-- `backups`：`readdirFn(backupDir)`，缺省 `OPS_BACKUP_DIR`（默认 `/home/ubuntu/backups`）；按 `daily-` 前缀 + `.dump` 后缀、`base-` 前缀取最大 `mtimeMs`，无匹配即 `null`（不是失败）。
-- `health`：读 `<root>/.data/collab-health-heartbeat.txt`，`Date.parse` 后算 `ageSeconds`。
-- 生产默认 `execFileFn` 用 `execFileSync(cmd, args, { encoding: 'utf8', timeout: 5_000 })`。
+解析失败用 `throw new Error(OPS_PARSE)` 哨兵 + `parseError: (e) => e.message === OPS_PARSE`；**绝不下发 `e.message`**。
+
+2. `disk`：`execFileFn('df', ['--output=pcent', '/'])`，`stdout.split('\n').map(trim).filter(Boolean).at(-1)` → 去 `%` → `Number`；`!Number.isInteger` 抛解析哨兵。
+3. `process`：`systemctl show flowweb-pm2 -p ActiveState -p MemoryMax`，按 `键=值` 解析两行；缺行抛解析哨兵。
+4. `cron`：`execFileFn('crontab', ['-l'])`；`status === 1 && stdout.trim() === ''` → 空表成功；否则三个 `stdout.split('\n').map(trim)` 里**整行 `===` 比对**三条常量。`crontab` 命令本身 ENOENT → 该块 envMissing。
+5. `archive`：看板自己的五列 SQL（spec §3.1 那段原文），`-tA -F '|'`；`split('|')` 长度 ≠ 5 抛解析哨兵；末列空串 → `null`；`archiveTimeoutS` 用 `Number` 且 `isInteger`。
+6. `backups`：`readdirFn(backupDir)`；`daily-` 前缀 + `.dump` 结尾、`base-` 只前缀；取最大 `mtimeMs`；无匹配 `null`。
+7. `health`：`statFn(path.join(root, '.data/collab-health-heartbeat.txt'))`，`ageSeconds = Math.floor((now() - mtimeMs) / 1000)`。**不读文件内容。**
+8. `charter`：`readFileFn(path.join(root, 'scripts/production-charter.json'))` → `JSON.parse` → `trafficTier` 必须是字符串，否则解析哨兵。
+9. `collectStatus` 七块各自调用 `probe(...)`，互不影响。
 
 - [ ] **Step 4: 跑测试确认绿**
 
 Run: `pnpm --filter @flowweb/api exec vitest run src/modules/admin/ops/ops.service.spec.ts`
-Expected: PASS（6 tests）
+Expected: PASS（9 tests）
 
 - [ ] **Step 5: Commit**
 
 ```bash
 git add apps/api/src/modules/admin/ops/ops.service.ts apps/api/src/modules/admin/ops/ops.service.spec.ts
-git commit -m "feat(admin-ops): 状态六块采集与失败隔离（每块独立 try/catch，非整数磁盘失败不显示 0）"
+git commit -m "feat(admin-ops): 状态七块采集与三句失败文案（cron 整行全等/df 末行/心跳 mtime/归档五列）"
 ```
 
 ---
 
-### Task 2: 日志读取与路径逃逸防线
+### Task 2: 日志名字判定 + realpath + 尾读
 
 **Files:**
 - Modify: `apps/api/src/modules/admin/ops/ops.service.ts`
@@ -230,143 +279,81 @@ git commit -m "feat(admin-ops): 状态六块采集与失败隔离（每块独立
 
 **Interfaces:**
 - Produces:
-  - `export const OPS_LOG_FILES = { 'collab-health': '.data/collab-health.log', 'pg-dump': '.data/pg-dump-daily.log', 'pg-basebackup': '.data/pg-basebackup-daily.log' } as const;`
-  - `export type OpsLogName = keyof typeof OPS_LOG_FILES;`
-  - `export type OpsLogResult = { name: OpsLogName; content: string; missing: boolean; truncated: boolean };`
-  - `readLog(name: string): Promise<OpsLogResult>`——非法 `name` 抛 `BadRequestException`。
+
+```ts
+export const OPS_LOG_FILES = { 'collab-health': '.data/collab-health.log', 'pg-dump': '.data/pg-dump-daily.log', 'pg-basebackup': '.data/pg-basebackup-daily.log' } as const;
+export type OpsLogName = keyof typeof OPS_LOG_FILES;
+export interface OpsLogResult { name: OpsLogName; content: string; missing: boolean; truncated: boolean }
+// readLog(name: string): Promise<OpsLogResult>——非法名/逃逸抛 BadRequestException
+```
 
 - [ ] **Step 1: 写失败测试**
 
 ```ts
-it('readLog：白名单外的 name 一律 400（不读盘）', async () => {
+it('readLog：白名单外的 name 在任何 fs 调用之前 400', async () => {
   const readFileFn = vi.fn(() => 'SHOULD NOT READ');
-  const svc = makeService({ readFileFn });
+  const realpathFn = vi.fn((p: string) => p);
+  const svc = new OpsService(defaults({ readFileFn, realpathFn }));
   for (const bad of ['../.env', '/etc/passwd', 'unknown', '../../apps/api/.env', '']) {
-    await expect(svc.readLog(bad)).rejects.toThrow(/未知日志/);
+    await expect(svc.readLog(bad)).rejects.toThrow('未知日志');
   }
+  expect(readFileFn).not.toHaveBeenCalled();
+  expect(realpathFn).not.toHaveBeenCalled();
+});
+
+it('readLog：词法逃逸（../ 拼出 .data 之外）在 realpath 之前 400', async () => {
+  const realpathFn = vi.fn((p: string) => p);
+  const svc = new OpsService(defaults({ root: '/repo', realpathFn, readFileFn: vi.fn(() => 'x') }));
+  await expect(svc.readLog('../../etc/passwd')).rejects.toThrow('未知日志');   // 不在白名单
+});
+
+it('readLog：realpath 逃出 .data 时 400「日志路径逃逸」，不读文件', async () => {
+  const readFileFn = vi.fn(() => 'x');
+  const svc = new OpsService(defaults({ realpathFn: vi.fn((p: string) => (p.endsWith('.log') ? '/etc/passwd' : p)), readFileFn }));
+  await expect(svc.readLog('pg-dump')).rejects.toThrow('日志路径逃逸');
   expect(readFileFn).not.toHaveBeenCalled();
 });
 
-it('readLog：合法 name 读末尾 500 行以内、256KB 以内', async () => {
-  const big = Array.from({ length: 800 }, (_, i) => `line-${i}`).join('\n');
-  const svc = makeService({ readFileFn: vi.fn(() => big) });
-  const r = await svc.readLog('pg-dump');
-  const lines = r.content.split('\n');
-  expect(lines.length).toBeLessThanOrEqual(500);
-  expect(lines.at(-1)).toBe('line-799');
-  expect(r.missing).toBe(false);
-  expect(Buffer.byteLength(r.content, 'utf8')).toBeLessThanOrEqual(256 * 1024);
-});
-
-it('readLog：文件不存在返回空串 + missing:true（不是抛）', async () => {
-  const svc = makeService({ readFileFn: vi.fn(() => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); }) });
+it('readLog：文件或 .data ENOENT → 空串 + missing:true', async () => {
+  const svc = new OpsService(defaults({ realpathFn: vi.fn(() => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); }) }));
   await expect(svc.readLog('collab-health')).resolves.toEqual({ name: 'collab-health', content: '', missing: true, truncated: false });
 });
 
-it('readLog：realpath 结果逃出 <root>/.data/ 时 400（符号链接防护）', async () => {
-  const svc = makeService({ realpathFn: vi.fn(() => '/etc/passwd') });
-  await expect(svc.readLog('pg-dump')).rejects.toThrow(/逃逸/);
-});
-```
-
-- [ ] **Step 2: 跑测试确认红**
-
-Run: `pnpm --filter @flowweb/api exec vitest run src/modules/admin/ops/ops.service.spec.ts`
-Expected: FAIL with `svc.readLog is not a function`
-
-- [ ] **Step 3: 实现 `readLog`**
-
-要点：
-1. `OPS_LOG_FILES[name]` 未命中 → `throw new BadRequestException('未知日志')`，**在任何 fs 调用之前**。
-2. `const target = path.join(root, OPS_LOG_FILES[name])`；`realpathFn(target)` 结果必须以 `path.join(realpathFn(root), '.data') + path.sep` 开头，且 `path.basename(resolved) === path.basename(OPS_LOG_FILES[name])`；两条任一不满足 → `BadRequestException('日志路径逃逸')`。
-3. 读取后取最后 500 行；超过 256KB 时从头部继续丢弃直到 ≤256KB，`truncated: true`。
-4. `ENOENT` → `{ content: '', missing: true, truncated: false }`；其他 fs 错误照抛（这是真故障）。
-5. `realpathFn` 已在 Task 1 的 `OpsServiceDeps` 中。
-6. 客户端传入的 `name` 先做类型收窄（`if (!Object.prototype.hasOwnProperty.call(OPS_LOG_FILES, name))` 抛），不要用 `as`。
-
-- [ ] **Step 4: 跑测试确认绿**
-
-Run: `pnpm --filter @flowweb/api exec vitest run src/modules/admin/ops/ops.service.spec.ts`
-Expected: PASS（10 tests）
-
-- [ ] **Step 5: Commit**
-
-```bash
-git add apps/api/src/modules/admin/ops/ops.service.ts apps/api/src/modules/admin/ops/ops.service.spec.ts
-git commit -m "feat(admin-ops): 日志读取白名单+realpath 逃逸防线（非法 name 不读盘，末 500 行/256KB）"
-```
-
----
-
-### Task 3: `ALERT_SMS_TO` 读写与值域校验
-
-**Files:**
-- Modify: `apps/api/src/modules/admin/ops/ops.service.ts`
-- Modify: `apps/api/src/modules/admin/ops/ops.service.spec.ts`
-
-**Interfaces:**
-- Produces:
-  - `export const OPS_WRITABLE_SETTING_KEY = 'ALERT_SMS_TO' as const;`
-  - `export const ALERT_SMS_TO_RE = /^\+?[0-9]{6,20}$/;`（空串单独放行）
-  - `readAlertSmsTo(): Promise<{ value: string; updatedAt: string | null }>`
-  - `writeAlertSmsTo(value: unknown): Promise<{ value: string; updatedAt: string }>`——非法值或非法键抛 `BadRequestException`。
-
-- [ ] **Step 1: 写失败测试**
-
-```ts
-it('readAlertSmsTo：无行返回空串 + updatedAt null', async () => {
-  const prisma = { systemSetting: { findUnique: vi.fn().mockResolvedValue(null) } };
-  const svc = new OpsService({ prisma, ...deps } as any);
-  await expect(svc.readAlertSmsTo()).resolves.toEqual({ value: '', updatedAt: null });
-});
-
-it('writeAlertSmsTo：合法号码 upsert 一次并返回读回值', async () => {
-  const updatedAt = new Date('2026-12-01T00:00:00.000Z');
-  const prisma = { systemSetting: { upsert: vi.fn().mockResolvedValue({ key: 'ALERT_SMS_TO', value: '+8613800000000', updatedAt }) } };
-  const svc = new OpsService({ prisma, ...deps } as any);
-  const r = await svc.writeAlertSmsTo({ key: 'ALERT_SMS_TO', value: '+8613800000000' });
-  expect(r).toEqual({ value: '+8613800000000', updatedAt: updatedAt.toISOString() });
-  expect(prisma.systemSetting.upsert).toHaveBeenCalledWith({
-    where: { key: 'ALERT_SMS_TO' },
-    create: { key: 'ALERT_SMS_TO', value: '+8613800000000' },
-    update: { value: '+8613800000000' },
+it('readLog：尾读窗口 256KB + 末 500 行；先丢窗口开头的半行', async () => {
+  // 800 行，每行 400 字节 ≈ 320KB > 256KB —— readFileFn 收到的 tailBytes 必须是 262144
+  const line = 'x'.repeat(399);
+  const big = Array.from({ length: 800 }, (_, i) => `${line}${i % 10}`).join('\n');
+  const readFileFn = vi.fn((_p: string, opts?: { tailBytes?: number }) => {
+    expect(opts?.tailBytes).toBe(262144);
+    const bytes = Buffer.from(big, 'utf8');
+    let tail = bytes.subarray(Math.max(0, bytes.length - 262144)).toString('utf8');
+    const nl = tail.indexOf('\n');
+    if (nl >= 0) tail = tail.slice(nl + 1);   // 半行丢弃
+    return tail;
   });
-});
-
-it('writeAlertSmsTo：非法键/非法值一律 400 且不触库', async () => {
-  const prisma = { systemSetting: { upsert: vi.fn() } };
-  const svc = new OpsService({ prisma, ...deps } as any);
-  const bad = [
-    { key: 'archive_timeout', value: '300' },
-    { key: 'ALERT_SMS_TO', value: 'abc123' },
-    { key: 'ALERT_SMS_TO', value: '138' },
-    { key: 'ALERT_SMS_TO', value: '+861380000000000000000' },   // 21 位
-    { key: 'ALERT_SMS_TO', value: '138 0000 0000' },            // 空格
-    { key: 'ALERT_SMS_TO' },                                    // 缺 value
-  ];
-  for (const b of bad) await expect(svc.writeAlertSmsTo(b)).rejects.toThrow();
-  expect(prisma.systemSetting.upsert).not.toHaveBeenCalled();
-});
-
-it('writeAlertSmsTo：空串合法（=停发短信）', async () => {
-  const prisma = { systemSetting: { upsert: vi.fn().mockResolvedValue({ key: 'ALERT_SMS_TO', value: '', updatedAt: new Date('2026-12-01T00:00:00Z') }) } };
-  const svc = new OpsService({ prisma, ...deps } as any);
-  await expect(svc.writeAlertSmsTo({ key: 'ALERT_SMS_TO', value: '' })).resolves.toMatchObject({ value: '' });
+  const svc = new OpsService(defaults({ readFileFn }));
+  const r = await svc.readLog('pg-dump');
+  const lines = r.content.split('\n');
+  expect(lines.length).toBeLessThanOrEqual(500);
+  expect(lines.at(-1)).toMatch(/799$/);
+  expect(r.missing).toBe(false);
+  expect(r.truncated).toBe(true);
+  expect(Buffer.byteLength(r.content, 'utf8')).toBeLessThanOrEqual(262144);
 });
 ```
 
 - [ ] **Step 2: 跑测试确认红**
 
 Run: `pnpm --filter @flowweb/api exec vitest run src/modules/admin/ops/ops.service.spec.ts`
-Expected: FAIL（`readAlertSmsTo`/`writeAlertSmsTo` 未定义）
+Expected: FAIL（`readLog is not a function`）
 
-- [ ] **Step 3: 实现读写**
+- [ ] **Step 3: 实现**
 
-要点：
-- `readAlertSmsTo`：`deps.prisma.systemSetting.findUnique({ where: { key: OPS_WRITABLE_SETTING_KEY } })`；无行 → `{ value: '', updatedAt: null }`。
-- `writeAlertSmsTo`：先校验 `body?.key === OPS_WRITABLE_SETTING_KEY`（否则 `BadRequestException('未知设置键')`），再 `body.value === '' || ALERT_SMS_TO_RE.test(body.value)`（否则 `BadRequestException('号码格式不合法')`），**两处校验都在任何 prisma 调用之前**。
-- `updatedAt` 一律 `toISOString()` 下发。
-- 依赖注入：`prisma` 已在 Task 1 的 `OpsServiceDeps` 内；生产 `AdminModule` 的 `useFactory` 把 `PrismaService` 塞进 deps 对象（见 Task 4）。
+1. `Object.prototype.hasOwnProperty.call(OPS_LOG_FILES, name)` 不过 → `BadRequestException('未知日志')`，**在 `realpathFn`/`readFileFn` 之前**。
+2. 词法：`const rel = OPS_LOG_FILES[name]`；`const lexical = path.resolve(root, rel)`；必须 `lexical.startsWith(path.resolve(root, '.data') + path.sep)`——否则 400（防御性，白名单已保证）。
+3. `realpathFn(lexical)`，并把 `realpathFn(path.resolve(root, '.data'))` 作为基准：`resolved.startsWith(realDataDir + path.sep) && path.basename(resolved) === path.basename(rel)`，否则 400「日志路径逃逸」。`realpath` 抛 ENOENT → missing 返回。
+4. `readFileFn(resolved, { tailBytes: 262144 })`（**生产实现内部用 `openSync`+`fstatSync`+`readSync` 只读尾部，不是 `readFileSync` 整文件**）。
+5. 半行丢弃：首个 `\n` 之后开始。取最后 500 行；若仍 > 256KB，从头部继续丢。`truncated = 原文件字节数 > 实际返回字节数`（用 `statFn.size` 或 readFileFn 返回 `truncated` 标记——二者取一，测试钉 `readFileFn` 的 `tailBytes` 入参 + 输出 `truncated: true`）。
 
 - [ ] **Step 4: 跑测试确认绿**
 
@@ -377,12 +364,92 @@ Expected: PASS（14 tests）
 
 ```bash
 git add apps/api/src/modules/admin/ops/ops.service.ts apps/api/src/modules/admin/ops/ops.service.spec.ts
-git commit -m "feat(admin-ops): ALERT_SMS_TO 读写单键白名单（服务端值域校验，非法键/值不触库）"
+git commit -m "feat(admin-ops): 日志名字先判+realpath 逃逸防线+尾读 256KB/末 500 行（禁整文件读）"
 ```
 
 ---
 
-### Task 4: 控制器四端点 + 模块接线
+### Task 3: `ALERT_SMS_TO` 读写（单条 SELECT、服务端校验）
+
+**Files:**
+- Modify: `apps/api/src/modules/admin/ops/ops.service.ts`
+- Modify: `apps/api/src/modules/admin/ops/ops.service.spec.ts`
+
+**Interfaces:**
+- Produces:
+
+```ts
+export const OPS_WRITABLE_SETTING_KEY = 'ALERT_SMS_TO' as const;
+export const ALERT_SMS_TO_RE = /^\+?[0-9]{6,20}$/;
+// readAlertSmsTo(): Promise<{ value: string; updatedAt: string | null }>
+// writeAlertSmsTo(body: unknown): Promise<{ value: string; updatedAt: string }>
+```
+
+- [ ] **Step 1: 写失败测试**
+
+```ts
+it('readAlertSmsTo：无行返回空串 + updatedAt null', async () => {
+  const prisma = { systemSetting: { findUnique: vi.fn().mockResolvedValue(null) } };
+  await expect(new OpsService(defaults({ prisma })).readAlertSmsTo()).resolves.toEqual({ value: '', updatedAt: null });
+});
+
+it('writeAlertSmsTo：合法号码 upsert 一次并返回 ISO 时间', async () => {
+  const updatedAt = new Date('2026-12-01T00:00:00.000Z');
+  const prisma = { systemSetting: { upsert: vi.fn().mockResolvedValue({ key: 'ALERT_SMS_TO', value: '+8613800000000', updatedAt }) } };
+  const r = await new OpsService(defaults({ prisma })).writeAlertSmsTo({ key: 'ALERT_SMS_TO', value: '+8613800000000' });
+  expect(r).toEqual({ value: '+8613800000000', updatedAt: '2026-12-01T00:00:00.000Z' });
+  expect(prisma.systemSetting.upsert).toHaveBeenCalledWith({ where: { key: 'ALERT_SMS_TO' }, create: { key: 'ALERT_SMS_TO', value: '+8613800000000' }, update: { value: '+8613800000000' } });
+});
+
+it('writeAlertSmsTo：非法键/值/缺 value 全部在 Prisma 之前 400', async () => {
+  const prisma = { systemSetting: { upsert: vi.fn() } };
+  const svc = new OpsService(defaults({ prisma }));
+  const bad = [
+    { key: 'archive_timeout', value: '300' },
+    { key: 'ALERT_SMS_TO', value: 'abc123' },
+    { key: 'ALERT_SMS_TO', value: '138' },
+    { key: 'ALERT_SMS_TO', value: '+861380000000000000000' },
+    { key: 'ALERT_SMS_TO', value: '138 0000 0000' },
+    { key: 'ALERT_SMS_TO', value: 13800000000 },
+    { key: 'ALERT_SMS_TO' },
+    null,
+  ];
+  for (const b of bad) await expect(svc.writeAlertSmsTo(b)).rejects.toThrow();
+  expect(prisma.systemSetting.upsert).not.toHaveBeenCalled();
+});
+
+it('writeAlertSmsTo：空串合法（停发）', async () => {
+  const prisma = { systemSetting: { upsert: vi.fn().mockResolvedValue({ key: 'ALERT_SMS_TO', value: '', updatedAt: new Date('2026-12-01T00:00:00Z') }) } };
+  await expect(new OpsService(defaults({ prisma })).writeAlertSmsTo({ key: 'ALERT_SMS_TO', value: '' })).resolves.toMatchObject({ value: '' });
+});
+```
+
+- [ ] **Step 2: 跑测试确认红**
+
+Run: `pnpm --filter @flowweb/api exec vitest run src/modules/admin/ops/ops.service.spec.ts`
+Expected: FAIL（方法未定义）
+
+- [ ] **Step 3: 实现**
+
+- `readAlertSmsTo`：`deps.prisma.systemSetting.findUnique({ where: { key: OPS_WRITABLE_SETTING_KEY } })`；无行 → `{ value: '', updatedAt: null }`；有行 → `{ value: row.value, updatedAt: row.updatedAt.toISOString() }`。
+- `writeAlertSmsTo(body: unknown)`：类型收窄 `isRecord(body)`；`body.key === OPS_WRITABLE_SETTING_KEY` 否则 400「未知设置键」；`typeof body.value === 'string'` 且（`'' === body.value || ALERT_SMS_TO_RE.test(body.value)`）否则 400「号码格式不合法」。两处校验都在 Prisma 之前。upsert 后返回 ISO。
+- **`ALERT_SMS_TO` 不加入 `SettingsService.GROUP_KEYS.sms`。**
+
+- [ ] **Step 4: 跑测试确认绿**
+
+Run: `pnpm --filter @flowweb/api exec vitest run src/modules/admin/ops/ops.service.spec.ts`
+Expected: PASS（18 tests）
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add apps/api/src/modules/admin/ops/ops.service.ts apps/api/src/modules/admin/ops/ops.service.spec.ts
+git commit -m "feat(admin-ops): ALERT_SMS_TO 读/写单键（值域校验全在 Prisma 之前，不进 SettingsService sms 分组）"
+```
+
+---
+
+### Task 4: 控制器四端点 + 鉴权 metadata 测试 + 模块装配
 
 **Files:**
 - Create: `apps/api/src/modules/admin/ops/ops.controller.ts`
@@ -390,56 +457,70 @@ git commit -m "feat(admin-ops): ALERT_SMS_TO 读写单键白名单（服务端�
 - Modify: `apps/api/src/modules/admin/admin.module.ts`
 
 **Interfaces:**
-- Consumes: Task 1–3 的 `OpsService` 全部方法
-- Produces: `OpsController`，路由 `api/admin/ops`，四个 handler：`status()`、`logs(@Query('name'))`、`getSettings()`、`putSettings(@Body())`
-
-- [ ] **Step 1: 写失败测试（路由透传 + 非法 name 400）**
+- Produces:
 
 ```ts
-import { Test } from '@nestjs/testing';
-import { OpsController } from './ops.controller';
-import { OpsService } from './ops.service';
+@Controller('api/admin/ops')
+export class OpsController {
+  @Get('status') status();
+  @Get('logs') logs(@Query('name') name: string);
+  @Get('settings') getSettings();
+  @Put('settings') putSettings(@Body() body: { key?: string; value?: string });
+}
+```
 
-it('logs 把 name 透传给 service；非法 name 由 service 抛 BadRequest', async () => {
-  const service = { readLog: vi.fn().mockRejectedValue(new BadRequestException('未知日志')) };
-  const mod = await Test.createTestingModule({ controllers: [OpsController], providers: [{ provide: OpsService, useValue: service }] }).compile();
-  const c = mod.get(OpsController);
-  await expect(c.logs('../.env')).rejects.toThrow('未知日志');
-  expect(service.readLog).toHaveBeenCalledWith('../.env');
+- [ ] **Step 1: 写失败测试（照 pricing-coverage 形态）**
+
+```ts
+import 'reflect-metadata';
+import { RequestMethod } from '@nestjs/common';
+import { PATH_METADATA, METHOD_METADATA } from '@nestjs/common/constants';
+import { AdminGuard } from '../../../auth/admin.guard';
+import { OpsController } from './ops.controller';
+
+const ctx = (path: string | undefined, user: any) => ({ getType: () => 'http', switchToHttp: () => ({ getRequest: () => ({ path, user }) }) }) as any;
+
+it('路由 metadata：@Controller("api/admin/ops") + 四方法', () => {
+  expect(Reflect.getMetadata(PATH_METADATA, OpsController)).toBe('api/admin/ops');
+  expect(Reflect.getMetadata(PATH_METADATA, OpsController.prototype.status)).toBe('status');
+  expect(Reflect.getMetadata(METHOD_METADATA, OpsController.prototype.status)).toBe(RequestMethod.GET);
+  expect(Reflect.getMetadata(PATH_METADATA, OpsController.prototype.logs)).toBe('logs');
+  expect(Reflect.getMetadata(METHOD_METADATA, OpsController.prototype.logs)).toBe(RequestMethod.GET);
+  expect(Reflect.getMetadata(PATH_METADATA, OpsController.prototype.getSettings)).toBe('settings');
+  expect(Reflect.getMetadata(METHOD_METADATA, OpsController.prototype.getSettings)).toBe(RequestMethod.GET);
+  expect(Reflect.getMetadata(PATH_METADATA, OpsController.prototype.putSettings)).toBe('settings');
+  expect(Reflect.getMetadata(METHOD_METADATA, OpsController.prototype.putSettings)).toBe(RequestMethod.PUT);
 });
 
-it('status/settings 三端点各自转发到 service 且不吞错', async () => {
-  const service = { collectStatus: vi.fn().mockResolvedValue({}), readAlertSmsTo: vi.fn().mockResolvedValue({ value: '', updatedAt: null }), writeAlertSmsTo: vi.fn().mockResolvedValue({ value: '', updatedAt: null }) };
-  const mod = await Test.createTestingModule({ controllers: [OpsController], providers: [{ provide: OpsService, useValue: service }] }).compile();
-  const c = mod.get(OpsController);
+it('AdminGuard 三路径三档：未登录 401、USER/OWNER 403、ADMIN 放行', async () => {
+  const guard = new AdminGuard();
+  for (const p of ['/api/admin/ops/status', '/api/admin/ops/logs', '/api/admin/ops/settings']) {
+    await expect(guard.canActivate(ctx(p, undefined))).rejects.toThrow();
+    await expect(guard.canActivate(ctx(p, { role: 'USER' }))).rejects.toThrow('需要管理员权限');
+    await expect(guard.canActivate(ctx(p, { role: 'OWNER' }))).rejects.toThrow('需要管理员权限');
+    await expect(guard.canActivate(ctx(p, { role: 'ADMIN' }))).resolves.toBe(true);
+  }
+});
+
+it('控制器只透传，不吞错', async () => {
+  const service = { collectStatus: vi.fn().mockResolvedValue({}), readLog: vi.fn().mockRejectedValue(new BadRequestException('未知日志')), readAlertSmsTo: vi.fn(), writeAlertSmsTo: vi.fn() };
+  const c = new OpsController(service as any);
   await c.status();
-  await c.getSettings();
-  await c.putSettings({ key: 'ALERT_SMS_TO', value: '' });
-  expect(service.collectStatus).toHaveBeenCalled();
-  expect(service.readAlertSmsTo).toHaveBeenCalled();
-  expect(service.writeAlertSmsTo).toHaveBeenCalledWith({ key: 'ALERT_SMS_TO', value: '' });
+  await expect(c.logs('../.env')).rejects.toThrow('未知日志');
+  expect(service.readLog).toHaveBeenCalledWith('../.env');
 });
 ```
 
 - [ ] **Step 2: 跑测试确认红**
 
 Run: `pnpm --filter @flowweb/api exec vitest run src/modules/admin/ops/ops.controller.spec.ts`
-Expected: FAIL with `Cannot find module './ops.controller'`
+Expected: FAIL（模块不存在）
 
-- [ ] **Step 3: 实现控制器 + 接线**
+- [ ] **Step 3: 实现控制器 + 工厂装配**
 
-```ts
-@Controller('api/admin/ops')
-export class OpsController {
-  constructor(@Inject(OpsService) private readonly service: OpsService) {}
-  @Get('status') status() { return this.service.collectStatus(); }
-  @Get('logs') logs(@Query('name') name: string) { return this.service.readLog(name); }
-  @Get('settings') getSettings() { return this.service.readAlertSmsTo(); }
-  @Put('settings') putSettings(@Body() body: { key?: string; value?: string }) { return this.service.writeAlertSmsTo(body); }
-}
-```
+控制器：四个 handler 直接 `return this.service.xxx()`，不加守卫、不加 `@NoTransform`。
 
-`admin.module.ts`：`controllers` 数组加 `OpsController`；`providers` 加一个工厂 provider（`OpsService` 的 deps 需要 `PrismaService`，而类 provider 无法注入对象字面量）：
+`admin.module.ts`：`controllers` 加 `OpsController`；`providers` 加：
 
 ```ts
 {
@@ -448,90 +529,117 @@ export class OpsController {
   useFactory: (prisma: PrismaService) => new OpsService({
     prisma,
     root: process.env.FLOWWEB_ROOT ?? path.resolve(__dirname, '../../../../..'),
-    backupDir: process.env.OPS_BACKUP_DIR ?? '/home/ubuntu/backups',
+    backupDir: process.env.COLLAB_HEALTH_BACKUP_DIR ?? '/home/ubuntu/backups',
     now: () => Date.now(),
-    execFileFn: (cmd, args) => execFileSync(cmd, args, { encoding: 'utf8', timeout: 5_000 }),
-    readFileFn: (p) => readFileSync(p, 'utf8'),
+    execFileFn: (cmd, args) => {
+      const r = spawnSync(cmd, args, { encoding: 'utf8', timeout: 5_000, env: {
+        ...process.env,
+        PGHOST: process.env.PGHOST ?? '127.0.0.1',
+        PGPORT: process.env.PGPORT ?? '5432',
+        PGDATABASE: process.env.PGDATABASE ?? 'flowweb',
+        PGUSER: process.env.PGUSER ?? 'flowweb_backup',
+      } });
+      if (r.error) throw r.error;
+      return { stdout: r.stdout ?? '', status: r.status };
+    },
+    readFileFn: readTail,          // 见 Step 3 说明：只读尾部
     readdirFn: (p) => readdirSync(p, { withFileTypes: true }).map((d) => ({ name: d.name, isDirectory: () => d.isDirectory(), mtimeMs: statSync(path.join(p, d.name)).mtimeMs })),
     realpathFn: (p) => realpathSync(p),
+    statFn: (p) => statSync(p),
   }),
 }
 ```
 
-**注意**：`root`/`backupDir` 两处 `process.env` 读点在 `useFactory` 体里，census ㉒ 会按文件计数——Task 5 的白名单条目必须同时登记 `FLOWWEB_ROOT: 1` 与 `OPS_BACKUP_DIR: 1`，且登记在 `admin.module.ts` 名下（不是 `ops.service.ts`）。**不新增守卫**（spec §2）。`PrismaService` 由全局 `PrismaModule` 提供。
+`readTail` 是 `ops.service.ts` 导出的生产实现（`openSync`+`fstatSync`+`readSync`，`opts.tailBytes`）；**不要用 `readFileSync`**。
 
-- [ ] **Step 4: 跑测试确认绿 + DI 装配冒烟**
+- [ ] **Step 4: 跑测试 + DI 冒烟**
 
 Run: `pnpm --filter @flowweb/api exec vitest run src/modules/admin/ops/ops.controller.spec.ts`
-Expected: PASS（2 tests）
+Expected: PASS（3 tests）
 
-Run: `pnpm --filter @flowweb/api exec vitest run src/di-smoke.int.spec.ts`（需 `DATABASE_URL`；无则 skip）
-Expected: PASS 或全 skip——`AdminModule compile` 用例会把新控制器实例化，DI 破损在此显形。
+Run: `pnpm --filter @flowweb/api exec vitest run src/di-smoke.int.spec.ts`
+Expected: PASS 或全 skip（`AdminModule compile` 会实例化新控制器）
 
-**本步之后 census ㉒ 会红**（工厂里的 `FLOWWEB_ROOT`/`OPS_BACKUP_DIR` 两个读点尚未登记）——**不在本任务修**，Task 5 专门处理；不要在这一步跑 `pnpm verify` 并因此回退。
+**本步之后 `check-collab-census` ㉒ 与 `check-spec-consistency` 会红**（六个 env 读点未登记、y0b0 围栏缺六键）——**不在本任务修**，Task 5 专门处理；不要中间跑 `pnpm verify` 并因此回退接线。
 
 - [ ] **Step 5: Commit**
 
 ```bash
 git add apps/api/src/modules/admin/ops/ops.controller.ts apps/api/src/modules/admin/ops/ops.controller.spec.ts apps/api/src/modules/admin/admin.module.ts
-git commit -m "feat(admin-ops): 四端点控制器与 AdminModule 接线（不新挂守卫，靠全局 AuthGuard+AdminGuard）"
+git commit -m "feat(admin-ops): 四端点控制器 + useFactory 装配（唯一 env 读点，psql 保 HOME，API 超时 5s）"
 ```
 
 ---
 
-### Task 5: `FLOWWEB_ROOT` env 键 + census ㉒ 登记
+### Task 5: 六个 env 键过两道门（schema + y0b0 围栏 + census）
 
 **Files:**
-- Modify: `apps/api/src/config/env.ts`（schema 区域，`SENTRY_DSN` 附近）
-- Modify: `apps/api/src/modules/admin/ops/ops.service.ts`（读取该键）
-- Modify: `scripts/check-collab-census.mjs`（`ENV_READ_WHITELIST`）
+- Modify: `apps/api/src/config/env.ts`
+- Modify: `docs/superpowers/specs/2026-10-08-y0b-funds-and-access-design.md`
+- Modify: `scripts/check-collab-census.mjs`
 
 **Interfaces:**
-- Produces: `env.ts` schema 新增 `FLOWWEB_ROOT: z.string().optional()` 与 `OPS_BACKUP_DIR: z.string().optional()`；两个键的实际读取点都在 `admin.module.ts` 的 `OpsService` 工厂里（`ops.service.ts` 只接收 `deps`，不读 env）。
+- Produces: `envSchema` 增六键；`y0b0:env-keys` 围栏字母序含六键；`ENV_READ_WHITELIST['apps/api/src/modules/admin/admin.module.ts'] = { FLOWWEB_ROOT: 1, COLLAB_HEALTH_BACKUP_DIR: 1, PGHOST: 1, PGPORT: 1, PGDATABASE: 1, PGUSER: 1 }`
 
-- [ ] **Step 1: 写失败测试（census 会红）**
+- [ ] **Step 1: 写失败测试（spec 一致性门先红）**
 
-先在 `admin.module.ts` 加工厂（含两处 `process.env` 读取），不登记白名单，跑：
+先只改 `env.ts` 加六键（不动 y0b0 围栏），跑：
+
+Run: `node scripts/check-spec-consistency.mjs`
+Expected: FAIL，`env 键未进 spec §10 块: COLLAB_HEALTH_BACKUP_DIR, FLOWWEB_ROOT, PGDATABASE, PGHOST, PGPORT, PGUSER`
 
 Run: `node scripts/check-collab-census.mjs`
-Expected: FAIL，㉒ 组报 `白名单外未登记直读 apps/api/src/modules/admin/admin.module.ts FLOWWEB_ROOT ×1` 与 `OPS_BACKUP_DIR ×1`
+Expected: FAIL，㉒ 报 `admin.module.ts` 六键各一次
 
-- [ ] **Step 2: 跑测试确认红**
+- [ ] **Step 2: 确认红相**
 
-上一步即红相记录（census 组号与消息原文进 commit 说明）。
+上一步输出原文进 commit 说明。
 
-- [ ] **Step 3: 登记白名单 + env schema**
+- [ ] **Step 3: 三处一起改**
 
-1. `scripts/check-collab-census.mjs` 的 `ENV_READ_WHITELIST` 加：
+1. `env.ts` schema（`SENTRY_DSN` 同段，字母序无关紧要，但六键相邻）：
 
 ```ts
-'apps/api/src/modules/admin/admin.module.ts': {   // 管理后台运维看板：OpsService 工厂装配期读（日志根/备份目录——同值键，两进程共读，非分叉）
-  FLOWWEB_ROOT: 1, OPS_BACKUP_DIR: 1,
+FLOWWEB_ROOT: z.string().optional(),              // 运维看板：日志根（缺省 __dirname 上溯五层）
+COLLAB_HEALTH_BACKUP_DIR: z.string().optional(),  // 运维看板：备份目录（缺省 /home/ubuntu/backups）
+PGHOST: z.string().optional(),                    // 运维看板：psql 只读连接（缺省 127.0.0.1）
+PGPORT: z.string().optional(),                    // 缺省 5432
+PGDATABASE: z.string().optional(),                // 缺省 flowweb
+PGUSER: z.string().optional(),                    // 缺省 flowweb_backup
+```
+
+2. `2026-10-08-y0b-funds-and-access-design.md` 的 `<!-- y0b0:env-keys -->` 围栏**按字母序**插入六项。实测当前块 93 键，插入后 99 键，插点是：
+
+   - `COLLAB_HEALTH_BACKUP_DIR` → 在 `- COLLAB_FAKE_AI`（:913）与 `- COLLAB_HEAP_PRESSURE_RATIO`（:914）之间；
+   - `FLOWWEB_ROOT` → 在 `- EXEC_SYNC_HARD_CAP` 与 `- MEDIA_X_ACCEL_PREFIX` 之间；
+   - `PGDATABASE`、`PGHOST`、`PGPORT`、`PGUSER` → 在 `- PORT` 与 `- PROMETHEUS_TOKEN` 之间（字母序 `PGDATABASE` < `PGHOST` < `PGPORT` < `PGUSER` < `PROMETHEUS_TOKEN`）。
+
+   围栏下面补一行 `<!-- admin-ops 键同步（93→99）：六键进 envSchema（运维看板日志根/备份目录/psql 只读连接四键） -->` 形式的补记。
+
+3. `scripts/check-collab-census.mjs` 的 `ENV_READ_WHITELIST` 加：
+
+```ts
+'apps/api/src/modules/admin/admin.module.ts': {   // 管理后台运维看板：OpsService useFactory 装配期读（六键各一次；...process.env 整对象展开不计键）
+  FLOWWEB_ROOT: 1, COLLAB_HEALTH_BACKUP_DIR: 1, PGHOST: 1, PGPORT: 1, PGDATABASE: 1, PGUSER: 1,
 },
 ```
 
-2. `apps/api/src/config/env.ts` 的 schema 里加两行（与 `SENTRY_DSN` 同段）：
-
-```ts
-FLOWWEB_ROOT: z.string().optional(),      // 运维看板：日志根（缺省=从 admin.module.ts 上溯五层到仓根）
-OPS_BACKUP_DIR: z.string().optional(),    // 运维看板：备份目录（缺省 /home/ubuntu/backups）
-```
-
-3. 工厂里的两处读点是唯一读点（census 计数 1/1 才匹配白名单）。
-
 - [ ] **Step 4: 跑门禁确认绿**
 
+Run: `node scripts/check-spec-consistency.mjs`
+Expected: `check-spec-consistency OK: … env-keys N 键 ≡ spec`
+
 Run: `node scripts/check-collab-census.mjs`
-Expected: PASS，㉒ 组计数与白名单一致
+Expected: PASS，㉒ 计数一致
 
 Run: `node scripts/check-ecosystem.mjs`
-Expected: OK（`FLOWWEB_ROOT` 不进 ecosystem env 块——它是同值键）
+Expected: OK（六键不进 ecosystem env 块）
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add apps/api/src/config/env.ts apps/api/src/modules/admin/ops/ops.service.ts scripts/check-collab-census.mjs
-git commit -m "feat(admin-ops): FLOWWEB_ROOT 入 env schema+census ㉒ 白名单（日志根缺省回退仓根）"
+git add apps/api/src/config/env.ts docs/superpowers/specs/2026-10-08-y0b-funds-and-access-design.md scripts/check-collab-census.mjs
+git commit -m "feat(admin-ops): 六 env 键过两道门（env.ts schema + y0b0 围栏字母序 + census ㉒ 各一次）"
 ```
 
 ---
@@ -543,62 +651,64 @@ git commit -m "feat(admin-ops): FLOWWEB_ROOT 入 env schema+census ㉒ 白名单
 - Modify: `scripts/check-collab-health.test.mjs`
 
 **Interfaces:**
-- Produces: `export function readAlertSmsToFromDb(psqlFn): string | null`（事务性读取，失败返回 `null`）；`makeSmsSender(env, reqFromApi, alertTo)` 第三参改为**必传的收件号来源**（`null` = 不发）。
+- Produces: `export function readAlertSmsToFromDb(runPsql = defaultPsql): string | null`；`makeSmsSender(env, reqFromApi, alertTo)`
 
 - [ ] **Step 1: 写失败测试**
 
 ```ts
-test('收件号只读 SystemSetting：库里有号码则 makeSmsSender 用它发送', async () => {
-  const sent = [];
-  const psqlFn = () => '13800000000\n';
-  const alertTo = readAlertSmsToFromDb(psqlFn);
-  expect(alertTo).toBe('13800000000');
-  const sender = makeSmsSender({ TENCENT_SMS_SECRET_ID: 'a', TENCENT_SMS_SECRET_KEY: 'b', TENCENT_SMS_SDK_APP_ID: 'c', TENCENT_SMS_SIGN_NAME: 'd' }, () => ({ sms: { v20210111: { Client: class { constructor() {} SendSms = async () => ({ SendStatusSet: [{ Code: 'Ok' }] }); } } } }), alertTo);
-  expect(sender).not.toBeNull();
-  await sender('p0-check', 'x');
-});
-
-test('收件号库空则不构造 sender（不发短信，退出码规则不变）', () => {
+test('收件号读 SystemSetting：库有号码→sender 用它；空/空白/失败→null 不构造 SDK', () => {
+  expect(readAlertSmsToFromDb(() => '13800000000\n')).toBe('13800000000');
   expect(readAlertSmsToFromDb(() => '\n')).toBeNull();
-  expect(makeSmsSender({}, () => { throw new Error('不应构造 SDK'); }, null)).toBeNull();
+  expect(readAlertSmsToFromDb(() => '   \n')).toBeNull();
+  expect(readAlertSmsToFromDb(() => { throw new Error('psql: password authentication failed'); })).toBeNull();
+  const req = () => ({ sms: { v20210111: { Client: class { constructor() {} SendSms = async () => ({ SendStatusSet: [{ Code: 'Ok' }] }); } } } });
+  const env = { TENCENT_SMS_SECRET_ID: 'a', TENCENT_SMS_SECRET_KEY: 'b', TENCENT_SMS_SDK_APP_ID: 'c', TENCENT_SMS_SIGN_NAME: 'd' };
+  expect(makeSmsSender(env, req, null)).toBeNull();
+  expect(makeSmsSender(env, req, '13800000000')).not.toBeNull();
 });
 
-test('收件号查询失败折 null——psql 不存在不导致结构性 exit 2', () => {
-  expect(readAlertSmsToFromDb(() => { throw new Error('ENOENT'); })).toBeNull();
+test('psql helper 继承现有环境（HOME 在，~/.pgpass 才找得到）并补四个缺省', () => {
+  const calls = [];
+  const runPsql = makePsqlRunner({ execFileFn: (cmd, args, opts) => { calls.push({ cmd, args, env: opts.env, timeout: opts.timeout }); return 'ok'; } });
+  runPsql("SELECT value FROM \"SystemSetting\" WHERE key = 'ALERT_SMS_TO'");
+  expect(calls[0].cmd).toBe('/usr/bin/psql');
+  expect(calls[0].args).toEqual(['-tA', '-c', "SELECT value FROM \"SystemSetting\" WHERE key = 'ALERT_SMS_TO'"]);
+  expect(calls[0].env.HOME).toBe(process.env.HOME);        // 继承面
+  expect(calls[0].env.PGHOST).toBe(process.env.PGHOST ?? '127.0.0.1');
+  expect(calls[0].env.PGUSER).toBe(process.env.PGUSER ?? 'flowweb_backup');
+  expect(calls[0].timeout).toBe(10_000);
 });
 
-test('脚本不再读 process.env.ALERT_SMS_TO', () => {
+test('源码断言：除 helper 两处外无 env.ALERT_SMS_TO / process.env.ALERT_SMS_TO；ENV_KEYS 不含该键', () => {
   const src = readFileSync(path.join(ROOT, 'scripts/check-collab-health.mjs'), 'utf8');
-  assert.ok(!/process\.env\.ALERT_SMS_TO|env\.ALERT_SMS_TO/.test(src), '收件号唯一来源=SystemSetting 表');
+  assert.ok(!/env\.ALERT_SMS_TO|process\.env\.ALERT_SMS_TO/.test(src), '收件号唯一来源=SystemSetting 表（注释里也不留）');
+  assert.match(src, /SystemSetting 表无号码/, '头注口径');
+});
+
+test('runbook：号码在运维看板写入；.env 与 ALERT_SMS_TO 不得同行', () => {
+  const rb = readFileSync(path.join(ROOT, 'docs/superpowers/collab-ops-runbook.md'), 'utf8');
+  assert.match(rb, /SystemSetting|运维看板/, '新来源必须写进 runbook');
+  for (const line of rb.split('\n')) {
+    assert.ok(!(line.includes('.env') && line.includes('ALERT_SMS_TO')), `runbook 同行出现 .env 与 ALERT_SMS_TO：${line}`);
+  }
 });
 ```
 
 - [ ] **Step 2: 跑测试确认红**
 
 Run: `node --test scripts/check-collab-health.test.mjs`
-Expected: FAIL with `readAlertSmsToFromDb is not a function`
+Expected: FAIL（`readAlertSmsToFromDb` / `makePsqlRunner` 未导出）
 
 - [ ] **Step 3: 实现**
 
-1. 新增导出：
-
-```js
-/** 收件号唯一来源=SystemSetting 表（spec §3.3）。psql 采集注入可测；失败返回 null（不发短信）。 */
-export function readAlertSmsToFromDb(runPsql = defaultPsql) {
-  try {
-    const out = runPsql("SELECT value FROM \"SystemSetting\" WHERE key = 'ALERT_SMS_TO'");
-    const v = String(out ?? '').trim();
-    return v === '' ? null : v;
-  } catch { return null; }
-}
-```
-
-`defaultPsql` 复用 `archiverQuery` 同款 `execFileSync('/usr/bin/psql', ['-tA', '-c', sql], { env: {PGHOST, PGPORT, PGDATABASE, PGUSER}, timeout: 10_000 })`——把两个查询的 `execFileSync` 抽成一个内部 helper，避免第二份 env 默认值。
-
-2. `makeSmsSender(env, reqFromApi, alertTo)`：`if (!alertTo) return null;`；`PhoneNumberSet: [alertTo]`；删掉 `env.ALERT_SMS_TO` 读取。
-3. `ENV_KEYS` 数组删 `'ALERT_SMS_TO'`（它不再从 `.env` 读）。
-4. `main` 分支：`makeSmsSender(env, null, readAlertSmsToFromDb())`。
-5. 头注第 12 行「ALERT_SMS_TO 未设→SMS 跳过」改写为「SystemSetting 表无号码→SMS 跳过」。
+1. 抽出 `export function makePsqlRunner({ execFileFn = execFileSync } = {})`，返回 `(sql) => String(execFileFn('/usr/bin/psql', ['-tA', '-c', sql], { encoding: 'utf8', timeout: 10_000, env: { ...process.env, PGHOST: process.env.PGHOST ?? '127.0.0.1', PGPORT: process.env.PGPORT ?? '5432', PGDATABASE: process.env.PGDATABASE ?? 'flowweb', PGUSER: process.env.PGUSER ?? 'flowweb_backup' } })).trim()`。
+2. 归档查询改用 `makePsqlRunner()` 产出的 runner，**SQL 四列原文不动**。
+3. `readAlertSmsToFromDb(runPsql = makePsqlRunner())`：try 调用，返回 `trim()`；空 → `null`；catch → `null`。
+4. `makeSmsSender(env, reqFromApi, alertTo)`：`if (!alertTo) return null;`；`PhoneNumberSet: [alertTo]`；**删掉 `env.ALERT_SMS_TO` 读取**。
+5. `ENV_KEYS` 删 `'ALERT_SMS_TO'`。
+6. 头注第 12 行改「SystemSetting 表无号码→SMS 跳过」。
+7. `main`：`makeSmsSender(env, null, readAlertSmsToFromDb())`。
+8. **注释里也不许出现 `process.env.ALERT_SMS_TO` / `env.ALERT_SMS_TO` 字面**（源码断言会红）。
 
 - [ ] **Step 4: 跑测试确认绿**
 
@@ -609,7 +719,7 @@ Expected: PASS（既有 48 + 新增 4）
 
 ```bash
 git add scripts/check-collab-health.mjs scripts/check-collab-health.test.mjs
-git commit -m "feat(ops): 巡检收件号改读 SystemSetting 单源（库空/psql 缺失均不发短信，不阻断 exit 码）"
+git commit -m "feat(ops): 巡检收件号改读 SystemSetting（psql helper 保 HOME，空/失败均不发短信）"
 ```
 
 ---
@@ -622,48 +732,19 @@ git commit -m "feat(ops): 巡检收件号改读 SystemSetting 单源（库空/ps
 - Test: `apps/web/src/pages/admin/pages/OpsPage.test.tsx`
 
 **Interfaces:**
-- Produces（adminApi.ts）：
-
-```ts
-export interface OpsProbe<T> { ok: true; value: T } | { ok: false; error: string }
-export interface OpsStatus { health: OpsProbe<{ mtimeMs: number; ageSeconds: number }>; backups: OpsProbe<{ dailyMaxMtimeMs: number | null; baseMaxMtimeMs: number | null }>; disk: OpsProbe<{ usedPct: number }>; archive: OpsProbe<{ archiveMode: string; failedCount: number; lastArchivedAtMs: number | null }>; process: OpsProbe<{ activeState: string; memoryMax: string }>; cron: OpsProbe<{ health: boolean; dump: boolean; base: boolean }> }
-export type OpsLogName = 'collab-health' | 'pg-dump' | 'pg-basebackup';
-export interface OpsLogResult { name: OpsLogName; content: string; missing: boolean; truncated: boolean }
-export async function fetchOpsStatus(): Promise<OpsStatus>;
-export async function fetchOpsLog(name: OpsLogName): Promise<OpsLogResult>;
-export async function fetchOpsSettings(): Promise<{ value: string; updatedAt: string | null }>;
-export async function saveOpsSettings(value: string): Promise<{ value: string; updatedAt: string }>;
-```
+- Produces（`adminApi.ts`）：`OpsProbe<T>`/`OpsStatus`（与 api 侧同形，含 `charter`）/`OpsLogName`/`OpsLogResult`/`fetchOpsStatus`/`fetchOpsLog`/`fetchOpsSettings`/`saveOpsSettings(value: string)`
 
 - [ ] **Step 1: 写失败测试**
 
 ```tsx
-// apps/web/src/pages/admin/pages/OpsPage.test.tsx
-vi.mock('@/api/adminApi', async (orig) => ({
-  ...(await orig<typeof import('@/api/adminApi')>()),
-  fetchOpsStatus: vi.fn().mockResolvedValue({
-    health: { ok: true, value: { mtimeMs: 0, ageSeconds: 30 } },
-    backups: { ok: true, value: { dailyMaxMtimeMs: 0, baseMaxMtimeMs: null } },
-    disk: { ok: true, value: { usedPct: 42 } },
-    archive: { ok: true, value: { archiveMode: 'on', failedCount: 0, lastArchivedAtMs: null } },
-    process: { ok: true, value: { activeState: 'active', memoryMax: '2306867200' } },
-    cron: { ok: true, value: { health: true, dump: false, base: true } },
-  }),
-  fetchOpsLog: vi.fn().mockResolvedValue({ name: 'collab-health', content: 'hello-log', missing: false, truncated: false }),
-  fetchOpsSettings: vi.fn().mockResolvedValue({ value: '13800000000', updatedAt: '2026-12-01T00:00:00.000Z' }),
-  saveOpsSettings: vi.fn().mockResolvedValue({ value: '13900000000', updatedAt: '2026-12-01T00:00:00.000Z' }),
-}));
-
-it('三块都渲染：状态卡、三个日志标签、收件号输入', async () => {
+it('三块都渲染：状态七块、三个日志标签、收件号输入', async () => {
   render(<MemoryRouter><AntdApp><OpsPage /></AntdApp></MemoryRouter>);
-  expect(await screen.findByText('巡检')).toBeTruthy();
-  expect(screen.getByText('备份')).toBeTruthy();
-  expect(screen.getByText('磁盘')).toBeTruthy();
+  for (const t of ['巡检', '备份', '磁盘', '归档', '进程', 'cron', 'charter']) expect(await screen.findByText(t)).toBeTruthy();
   for (const t of ['巡检日志', 'dump 日志', 'base 备份日志']) expect(screen.getByText(t)).toBeTruthy();
   expect(screen.getByLabelText('收件号')).toBeTruthy();
 });
 
-it('保存只提交一个值（fetchOpsSettings 预填后改值→saveOpsSettings 收到同一字符串）', async () => {
+it('保存只提交一个值 + 成功文案是「下一次巡检（最多 5 分钟）生效」', async () => {
   const user = userEvent.setup();
   render(<MemoryRouter><AntdApp><OpsPage /></AntdApp></MemoryRouter>);
   const input = await screen.findByLabelText('收件号');
@@ -673,25 +754,28 @@ it('保存只提交一个值（fetchOpsSettings 预填后改值→saveOpsSetting
   const { saveOpsSettings } = await import('@/api/adminApi');
   await waitFor(() => expect(saveOpsSettings).toHaveBeenCalledWith('13900000000'));
   expect(vi.mocked(saveOpsSettings).mock.calls[0]).toHaveLength(1);
+  expect(await screen.findByText(/下一次巡检（最多 5 分钟）生效/)).toBeTruthy();
+  expect(screen.queryByText(/pm2 restart/)).toBeNull();
 });
 
-it('某块 ok:false 时显示该块错误、其余块仍在（页面不死）', async () => {
+it('某块 ok:false 显示固定文案，其余块仍在', async () => {
   const { fetchOpsStatus } = await import('@/api/adminApi');
-  // 独立夹具直接给定，不依赖上一次 mock 实现的返回值
-  vi.mocked(fetchOpsStatus).mockResolvedValueOnce({
-    health: { ok: true, value: { mtimeMs: 0, ageSeconds: 30 } },
-    backups: { ok: true, value: { dailyMaxMtimeMs: 0, baseMaxMtimeMs: null } },
-    disk: { ok: false, error: '这台环境没有' },
-    archive: { ok: false, error: '这台环境没有' },
-    process: { ok: true, value: { activeState: 'active', memoryMax: '2306867200' } },
-    cron: { ok: true, value: { health: true, dump: true, base: true } },
-  } as any);
+  vi.mocked(fetchOpsStatus).mockResolvedValueOnce(fixture({ disk: { ok: false, error: '这台环境没有' }, archive: { ok: false, error: '采集失败' } }));
   render(<MemoryRouter><AntdApp><OpsPage /></AntdApp></MemoryRouter>);
   expect(await screen.findByText('这台环境没有')).toBeTruthy();
+  expect(screen.getByText('采集失败')).toBeTruthy();
   expect(screen.getByText('巡检')).toBeTruthy();
 });
 
-it('非法号码：前端提示且不发请求（服务端仍会再校验）', async () => {
+it('ageSeconds > 900 时「巡检」标红；≤900 不标', async () => {
+  const { fetchOpsStatus } = await import('@/api/adminApi');
+  vi.mocked(fetchOpsStatus).mockResolvedValueOnce(fixture({ health: { ok: true, value: { mtimeMs: 0, ageSeconds: 901 } } }));
+  render(<MemoryRouter><AntdApp><OpsPage /></AntdApp></MemoryRouter>);
+  const el = await screen.findByText('巡检');
+  expect(el.className).toMatch(/red|danger|error/i);
+});
+
+it('非法号码前端拦截，不发请求', async () => {
   const user = userEvent.setup();
   render(<MemoryRouter><AntdApp><OpsPage /></AntdApp></MemoryRouter>);
   const input = await screen.findByLabelText('收件号');
@@ -706,30 +790,30 @@ it('非法号码：前端提示且不发请求（服务端仍会再校验）', a
 - [ ] **Step 2: 跑测试确认红**
 
 Run: `pnpm --filter @flowweb/web exec vitest run src/pages/admin/pages/OpsPage.test.tsx`
-Expected: FAIL with `Cannot find module './OpsPage'`
+Expected: FAIL（模块不存在）
 
-- [ ] **Step 3: 实现 `adminApi.ts` 四个包装 + `OpsPage.tsx`**
+- [ ] **Step 3: 实现**
 
-`adminApi.ts` 四个函数一律 `apiFetch('/admin/ops/...')`，`saveOpsSettings` 的 body 是 `JSON.stringify({ key: 'ALERT_SMS_TO', value })`。
+`adminApi.ts`：四包装走 `apiFetch('/admin/ops/...')`；`saveOpsSettings` body 为 `JSON.stringify({ key: 'ALERT_SMS_TO', value })`。
 
-`OpsPage.tsx` 结构：
+`OpsPage.tsx`：
 - `PageContainer` 标题「运维看板」。
-- `Card` 网格：六块状态，每块显示 `ok ? 值 : error`；`health.ageSeconds > 900` 时该块标题红（spec §3.1「超过 15 分钟标红」）。
-- `Tabs` 三个日志标签，`content` 放 `<pre>`；到顶/尾部按需，`missing` 时显示「文件不存在」。
-- `Form` 一个 `Input`（`label="收件号"`）+ 保存按钮；前端校验 `^\+?[0-9]{6,20}$|^$`，不合法 `message.error` 且不发请求。
-- `systemctl`/`df`/`crontab`/`psql` 不可用导致的 `ok:false` 直接显示 error 文案（服务端已折好）。
-- 只读配置区按 spec §4 表格渲染 `archive_mode`/cron/`MemoryMax`/`trafficTier` 的改道说明。
+- 七块状态卡：`ok ? 渲染值 : error`；`health.ageSeconds > 900` 时标题加 `className="text-red-500"`（或 antd `Typography.Text type="danger"`）。
+- 只读配置区（§4 表）：`archive_mode`/`archive_timeout`/`archive_command`/三条 cron/`MemoryMax`/`trafficTier` 显示当前值 + 改道说明。
+- `Tabs` 三个日志（`pre` 渲染），`missing` 显示「文件不存在」，`truncated` 显示「已截断（末尾 256KB）」。
+- `Form` 一个 `Input`（`label="收件号"`）+ 保存；前端校验 `/^\+?[0-9]{6,20}$|^$/`，不合法 `message.error` 且不发请求；成功后 `message.success('下一次巡检（最多 5 分钟）生效')`。
+- **不做轮询**（无 `setInterval`/`useEffect` 定时刷新）。
 
 - [ ] **Step 4: 跑测试确认绿**
 
 Run: `pnpm --filter @flowweb/web exec vitest run src/pages/admin/pages/OpsPage.test.tsx`
-Expected: PASS（4 tests）
+Expected: PASS（5 tests）
 
 - [ ] **Step 5: Commit**
 
 ```bash
 git add apps/web/src/api/adminApi.ts apps/web/src/pages/admin/pages/OpsPage.tsx apps/web/src/pages/admin/pages/OpsPage.test.tsx
-git commit -m "feat(admin-web): 运维看板页三块（状态/日志/收件号）+ adminApi 四包装"
+git commit -m "feat(admin-web): 运维看板页七块状态/三日志/收件号（成功文案=下一次巡检生效，无轮询）"
 ```
 
 ---
@@ -741,9 +825,6 @@ git commit -m "feat(admin-web): 运维看板页三块（状态/日志/收件号�
 - Modify: `apps/web/src/router.tsx`
 - Modify: `apps/web/src/pages/admin/AdminLayout.test.tsx`
 
-**Interfaces:**
-- Produces: 菜单项 `{ path: '/admin/ops', name: '运维看板', icon: <DashboardOutlined /> }`；路由 `{ path: 'ops', element: <OpsPage /> }`
-
 - [ ] **Step 1: 写失败测试**
 
 ```tsx
@@ -754,20 +835,11 @@ it('侧栏含「运维看板」且指向 /admin/ops', async () => {
 });
 ```
 
-- [ ] **Step 2: 跑测试确认红**
+- [ ] **Step 2: 跑测试确认红** — Run: `pnpm --filter @flowweb/web exec vitest run src/pages/admin/AdminLayout.test.tsx`；Expected: FAIL
 
-Run: `pnpm --filter @flowweb/web exec vitest run src/pages/admin/AdminLayout.test.tsx`
-Expected: FAIL（找不到「运维看板」）
+- [ ] **Step 3: 接线** — 侧栏在「参数配置」后加 `{ path: '/admin/ops', name: '运维看板', icon: <DashboardOutlined /> }`；`router.tsx` 加 lazy import 与 `{ path: 'ops', element: <OpsPage /> }`。
 
-- [ ] **Step 3: 接线**
-
-1. `AdminLayout.tsx`：菜单数组在「参数配置」后加一行；从 `@ant-design/icons` 补 `DashboardOutlined`。
-2. `router.tsx`：补 `const OpsPage = lazy(() => import('@/pages/admin/pages/OpsPage'));`，`children` 里在 `content/video-works` 后加 `{ path: 'ops', element: <OpsPage /> }`。
-
-- [ ] **Step 4: 跑测试确认绿**
-
-Run: `pnpm --filter @flowweb/web exec vitest run src/pages/admin/AdminLayout.test.tsx src/pages/admin/pages/OpsPage.test.tsx`
-Expected: PASS
+- [ ] **Step 4: 跑测试确认绿** — Run: 同目录两文件；Expected: PASS
 
 - [ ] **Step 5: Commit**
 
@@ -778,83 +850,54 @@ git commit -m "feat(admin-web): 侧栏「运维看板」+ /admin/ops 路由"
 
 ---
 
-### Task 9: 出口门与文档回写
+### Task 9: runbook 三处改写
 
 **Files:**
-- Modify: `docs/superpowers/collab-ops-runbook.md`（§6 SMS 段：收件号来源改为页面/`SystemSetting`）
-- Modify: `docs/superpowers/full-stack-backup.md`（若 §5.4 相关句提到 `ALERT_SMS_TO` 环境变量则同步）
-- Modify: `scripts/deploy-sh-pgrestore.test.mjs` 或 `scripts/clear-bull-prefix.test.mjs`（二选一，加一条文档断言：runbook 不再把 `ALERT_SMS_TO` 写成 `.env` 配置项）
+- Modify: `docs/superpowers/collab-ops-runbook.md`
+- （文档断言已放 Task 6 的 `check-collab-health.test.mjs`，本任务只改文案）
 
-**Interfaces:**
-- Consumes: Task 6 的行为变更（这是文档必须同步的理由）
+- [ ] **Step 1: 改三处**
 
-- [ ] **Step 1: 写失败测试**
+1. 第 227 行的 `.env` 新键清单：**删掉 `ALERT_SMS_TO`**，改为「收件号在运维看板写入 `SystemSetting`，巡检脚本只读该行」。
+2. §6 SMS 段：`ALERT_SMS_TO 未设→SMS 跳过` 改为 `SystemSetting 无号码→SMS 跳过`。
+3. 红⑦ SMS 实弹：①「`.env` `ALERT_SMS_TO`=测试号码」改为「运维看板页保存测试号码」；⑤「恢复 `ALERT_SMS_TO` 生产值」改为「在运维看板页恢复生产号码」。
 
-```js
-test('runbook：ALERT_SMS_TO 唯一写入点=运维看板/SystemSetting，不再是 .env 配置项', () => {
-  const rb = readFileSync(path.join(ROOT, 'docs/superpowers/collab-ops-runbook.md'), 'utf8');
-  assert.match(rb, /SystemSetting|运维看板/, '收件号新来源必须写进 runbook');
-  // `.env` 新键清单那句不得再把 ALERT_SMS_TO 列为 .env 键
-  assert.ok(!/\.env.*新键.*`ALERT_SMS_TO`/.test(rb), '.env 新键清单不得仍列 ALERT_SMS_TO');
-});
-```
+`full-stack-backup.md` 现在没有这个键，不改；`2026-10-08` 那份历史 spec 不动（除 Task 5 的 env 围栏）。
 
-- [ ] **Step 2: 跑测试确认红**
+- [ ] **Step 2: 跑断言确认绿**
 
-Run: `node --test scripts/clear-bull-prefix.test.mjs`（或放你选中的那个文件）
-Expected: FAIL（runbook 仍把 `ALERT_SMS_TO` 列为 `.env` 新键）
-
-- [ ] **Step 3: 改文档**
-
-1. `collab-ops-runbook.md:227` 的 `.env` 新键清单删掉 `ALERT_SMS_TO`，并把它的说明移到 §6 SMS 段：收件号在「运维看板」页写入 `SystemSetting`，巡检脚本只读该行；`.env` 里若还有旧值不再生效。
-2. `collab-ops-runbook.md:374` 的「`ALERT_SMS_TO` 未设→SMS 跳过」改为「`SystemSetting` 无号码→SMS 跳过」。
-3. `collab-ops-runbook.md:385` 的红⑦ SMS 实弹步骤：①改为「运维看板页保存测试号码」；⑤改为「在运维看板页恢复生产号码」。
-
-- [ ] **Step 4: 跑门禁确认绿**
-
-Run: `node --test scripts/clear-bull-prefix.test.mjs`
-Expected: PASS
+Run: `node --test scripts/check-collab-health.test.mjs`
+Expected: PASS（含 runbook 断言）
 
 Run: `node scripts/doc-gate.mjs`
-Expected: PASS（若报 `[canonical-drift]`，按既有惯例跑 `node scripts/doc-gate.mjs --write-canonical` 后复跑确认，并在 commit 说明中注明）
+Expected: PASS；若报 `[canonical-drift]`，跑 `node scripts/doc-gate.mjs --write-canonical` 后复跑，commit 说明注明。
 
-Run: `pnpm verify:fast`
-Expected: PASS（16 步，汇总行 `verify-chain: PASS`）
-
-- [ ] **Step 5: Commit**
+- [ ] **Step 3: Commit**
 
 ```bash
-git add docs/superpowers/collab-ops-runbook.md scripts/clear-bull-prefix.test.mjs
-git commit -m "docs(ops): 收件号唯一写入点改运维看板/SystemSetting；runbook 三处同步+文档断言"
+git add docs/superpowers/collab-ops-runbook.md
+git commit -m "docs(ops): 收件号唯一写入点改运维看板/SystemSetting（runbook 三处同步）"
 ```
 
 ---
 
 ### Task 10: 出口验证（人工门）
 
-- [ ] **Step 1: 全量门禁**
+- [ ] **Step 1: 全量门禁** — Run: `pnpm verify`；Expected: 全步 PASS。`bench-load-smoke`/`api-test-heavy` 若红先查 `gate-evidence/registered-flakes.md` 是否在册，安静重跑一次；仍红则停下报告。
 
-Run: `pnpm verify`
-Expected: 全步 PASS；`bench-load-smoke` / `api-test-heavy` 若红，先查 `gate-evidence/registered-flakes.md` 是否在册，安静重跑一次；仍红则停下报告。
+- [ ] **Step 2: 定向汇总**
 
-- [ ] **Step 2: 定向测试汇总**
-
-Run:
 ```bash
 pnpm --filter @flowweb/api exec vitest run src/modules/admin/ops/
 pnpm --filter @flowweb/web exec vitest run src/pages/admin/
-node --test scripts/check-collab-health.test.mjs scripts/clear-bull-prefix.test.mjs
+node --test scripts/check-collab-health.test.mjs
+node scripts/check-spec-consistency.mjs
+node scripts/check-collab-census.mjs
 ```
-Expected: 全 PASS。
 
-- [ ] **Step 3: 启动真实页面冒烟（开发机）**
+- [ ] **Step 3: 真实页面冒烟** — 起 api+web，用平台 ADMIN 访问 `/admin/ops`：七块渲染（开发机上 disk/归档/进程/cron/charter 显示「这台环境没有」或实际值）、三日志可切换、保存测试号码后 GET 读回同值、成功文案正确。
 
-Run: `pnpm --filter @flowweb/api start:dev` + `pnpm --filter @flowweb/web dev`，以平台 ADMIN 登录后访问 `/admin/ops`。
-Expected: 六块全部渲染；`disk`/归档/进程/cron 在 Windows 开发机上显示「这台环境没有」而不是页面崩溃；三个日志标签可切换；保存一个测试号码后 `GET /api/admin/ops/settings` 读回同值。
-
-- [ ] **Step 4: 报告出口状态**
-
-写出：`pnpm verify` 步数结论、定向用例数、真实页面三块可见性、`/api/admin/ops/settings` 读回值。不放宽任何判据。
+- [ ] **Step 4: 报告** — 写出 verify 结论、定向用例数、页面可见性、GET 读回值。不放宽判据。
 
 ---
 
@@ -862,24 +905,21 @@ Expected: 六块全部渲染；`disk`/归档/进程/cron 在 Windows 开发机�
 
 **1. Spec coverage**
 
-| spec 节 | 覆盖任务 |
+| spec 节 | 任务 |
 |---|---|
-| §2 路由/接口前缀/守卫复用 | Task 4（控制器前缀）+ Task 8（路由） |
-| §3.1 状态六块 | Task 1 |
-| §3.1 末段「开发机显示这台环境没有」 | Task 1（每块独立 catch）+ Task 7（前端渲染 error） |
-| §3.2 日志三 id/realpath/末 500 行/256KB/missing | Task 2 |
-| §3.2「不回传连接串与密钥」 | Task 1 Step 1 最后一条断言（JSON 不含敏感键）+ Task 2 只读白名单文件 |
-| §3.3 单键读写/值域 | Task 3 |
-| §3.3 巡检脚本改读表/不回退 env | Task 6 |
-| §4 只读配置与改道文案 | Task 7 Step 3 |
-| §5 实现边界（execFile 写死/超时 5s/不改 collab/不加告警通道） | Global Constraints + Task 1/2 |
-| §6 六条测试 | Task 1–4、6、7 各自的 Red 步骤 |
-| §7 非目标 | Global Constraints（不改 collab、不加监控栈） |
+| §2 路由/守卫/TransformInterceptor 裸对象 | Task 4（metadata+guard 断言）、Task 8 |
+| §3.1 六块 + 失败三句 + df 末行 + cron 全等 + 归档五列 + 备份复用目录 + 心跳 mtime | Task 1 |
+| §3.2 名字先判/词法/realpath/尾读 256KB/末 500 行/不轮询 | Task 2、Task 7 |
+| §3.3 单键/值域/Prisma 前 400/不进 SettingsService/成功文案 | Task 3、Task 7 |
+| §3.3 巡检单条 SELECT/空白 null/ENV_KEYS 删键/注释不留 | Task 6 |
+| §4 只读配置 + 第七块 charter + 键集合断言 | Task 1（charter）、Task 7 |
+| §5 psql 继承环境/超时两档/新键两道门/读点唯一 | Task 4、Task 5、Task 6 |
+| §6 鉴权照 pricing-coverage、df 表头夹具、runbook 断言 | Task 4、Task 1、Task 6/9 |
 
-**2. Step scan**：所有代码步给的是签名 + 断言，body 只在算法不被签名/测试决定时出现（`readLog` 的截断算法、`collectStatus` 的分块解析）。没有「处理边界情况」这类空步。
+**2. Step scan**：所有代码步给签名+断言；`probe` 与 `readTail` 是算法才给 body。无空步。
 
-**3. Type consistency**：`OpsProbe<T>` 在 api 与 web 两边同形；`OpsLogName` 联合类型与 `OPS_LOG_FILES` 键集合一致；`readAlertSmsTo` 返回 `updatedAt: string | null`，前端类型同。`makeSmsSender` 第三参在 Task 6 内改签名，无其他地方调用（已 grep 确认只有 `main` 分支一处）。
+**3. Type consistency**：`OpsServiceDeps` 自 Task 1 固定（`prisma/root/backupDir/now/execFileFn/readFileFn/readdirFn/realpathFn/statFn`），Task 2/3 只加方法不改 deps；`OpsStatus` 含 `charter`，web 侧同形；`execFileFn` 返回 `{ stdout, status }` 两处一致。
 
-**4. Review Focus coverage**：五条分别由 Task 5（FLOWWEB_ROOT/census）、Task 6（psql 通道/零依赖）、Task 1+6（psql 不存在折失败）、Task 1+7（systemctl/df/crontab 不存在）、Task 3（服务端校验）承载。
+**4. Review Focus coverage**：五条分别由 Task 6（HOME）、Task 1（两条 SQL）、Task 1（cron 全等）、Task 1（三句文案）、Task 2（尾读）承载。
 
-**5. Proportion**：10 任务、约 460 行；spec 104 行。plan 比 spec 长主要因为每条断言都写了可执行代码，但无整段程序转录——`ops.service.ts` 的六个采集器只给了解析契约，未写 body。
+**5. Proportion**：10 任务；比 spec 长主要是断言代码，无程序转录。
