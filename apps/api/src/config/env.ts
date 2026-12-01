@@ -146,6 +146,14 @@ export const envSchema = z.object({
   SENTRY_DSN: z.string().optional(),
   PROMETHEUS_TOKEN: z.string().optional(),
 
+  // admin-ops：运维看板日志根/备份目录/psql 只读连接四键（形态契约单源，默认值落使用点——防双源 P3）
+  FLOWWEB_ROOT: z.string().optional(),
+  COLLAB_HEALTH_BACKUP_DIR: z.string().optional(),
+  PGHOST: z.string().optional(),
+  PGPORT: z.string().optional(),
+  PGDATABASE: z.string().optional(),
+  PGUSER: z.string().optional(),
+
   // Y0a-4（spec §3 4.6）：COLLAB_* 全族收口——zod=类型契约单源（错值启动拒）；默认值唯一定义在
   // 消费点（不写 default 防双源，P3）。空串=未设（B13：dotenv/shell 清开关常见形态，防拒启动）。
   // COMPACT_INTERVAL_MS=真实键名（gateway:25 无 COLLAB_ 前缀——前缀统一登记 Y0c env 根修）。

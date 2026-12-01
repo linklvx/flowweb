@@ -1128,6 +1128,9 @@ if (isMain()) {
   //  settings.service:56,74（admin 面读写同门）——advisory 口径维持。config/env.ts 的
   //  safeParse(process.env)=env 单源入口本体（整对象形态词表外不命中——唯一命中是写回点）。
   const ENV_READ_WHITELIST = {
+    'apps/api/src/modules/admin/admin.module.ts': {   // 管理后台运维看板：OpsService useFactory 装配期读（六键各一次；...process.env 整对象展开不计键）
+      FLOWWEB_ROOT: 1, COLLAB_HEALTH_BACKUP_DIR: 1, PGHOST: 1, PGPORT: 1, PGDATABASE: 1, PGUSER: 1,
+    },
     'apps/api/src/auth/auth.ts': {                    // T34 整改：惰性单例/函数（getAuth/getSessionCookieOptions/getAuthRedis——调用期读）；T35：NODE_ENV 读点改调 resolveSecureTransport 消失
       REDIS_URL: 1, BETTER_AUTH_URL: 1, CORS_ORIGIN: 1,
     },
