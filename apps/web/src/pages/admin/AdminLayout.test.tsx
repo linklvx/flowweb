@@ -33,6 +33,16 @@ describe('AdminLayout', () => {
     const link = await screen.findByRole('link', { name: /模型管理/ });
     expect(link.getAttribute('href')).toBe('/admin/models');
   });
+  it('侧栏含「运维看板」且指向 /admin/ops', async () => {
+    render(
+      <MemoryRouter initialEntries={['/admin/ops']}>
+        <AdminLayout />
+      </MemoryRouter>,
+    );
+    const link = await screen.findByRole('link', { name: /运维看板/ });
+    expect(link.getAttribute('href')).toBe('/admin/ops');
+  });
+
   it('顶栏含退出登录按钮', () => {
     render(
       <MemoryRouter initialEntries={['/admin/models']}>
