@@ -166,6 +166,8 @@ export class OpsService {
       const nl = content.indexOf('\n');
       content = nl < 0 ? '' : content.slice(nl + 1);
     }
+    // 行尾 \n 不是独立一行：只去这一个尾换行，内部空行是真行不能丢（否则 500 行按 501 算，多丢一行）。
+    if (content.endsWith('\n')) content = content.slice(0, -1);
     let lines = content.split('\n');
     if (lines.length > LOG_TAIL_LINES) {
       lines = lines.slice(-LOG_TAIL_LINES);

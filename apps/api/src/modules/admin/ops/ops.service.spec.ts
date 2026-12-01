@@ -219,6 +219,26 @@ describe('OpsService.collectStatus', () => {
     await expect(svc.readLog('pg-dump')).resolves.toEqual({ name: 'pg-dump', content: small, missing: false, truncated: false, truncatedBy: null });
   });
 
+  it('readLog：行数上限按行计（尾换行不算一行）——600 行留 101..600；恰好 500 行不截断', async () => {
+    const mk = (n: number) => Array.from({ length: n }, (_, i) => `L${String(i).padStart(4, '0')}`).join('\n') + '\n';   // 行尾 \n：真日志常态
+    const big = mk(600);
+    expect(Buffer.byteLength(big, 'utf8')).toBeLessThanOrEqual(262_144);   // 触发的是行数上限，不是字节窗口
+    const r = await new OpsService(defaults({ readFileFn: vi.fn(() => big), statFn: vi.fn(() => ({ mtimeMs: 0, size: Buffer.byteLength(big) })) })).readLog('pg-dump');
+    const lines = r.content.split('\n');
+    expect(lines.length).toBe(LOG_TAIL_LINES);                  // 恰好 500 行（不是 499）
+    expect(lines[0]).toBe('L0100');                             // 第 101 行
+    expect(lines.at(-1)).toBe('L0599');                         // 第 600 行
+    expect(r.truncated).toBe(true);
+    expect(r.truncatedBy).toBe('lines');
+
+    const exact = mk(500);
+    const e = await new OpsService(defaults({ readFileFn: vi.fn(() => exact), statFn: vi.fn(() => ({ mtimeMs: 0, size: Buffer.byteLength(exact) })) })).readLog('pg-dump');
+    expect(e.content.split('\n').length).toBe(LOG_TAIL_LINES);   // 一行不少
+    expect(e.content.split('\n')[0]).toBe('L0000');
+    expect(e.truncated).toBe(false);                            // 尾换行曾让它误报截断
+    expect(e.truncatedBy).toBe(null);
+  });
+
   it('readTail 生产实现：只读尾部，小文件从 0 读（负偏移会抛）', () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'ops-tail-'));
     try {
