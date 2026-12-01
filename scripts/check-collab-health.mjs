@@ -457,14 +457,16 @@ export function evaluate(sample, last, now, env) {
   return { findings, nextLast };
 }
 
-/** 环境值缺省判定（api 侧 exec-file.ts blankToDefault 同款语义——未设/空串/纯空白折缺省；本脚本零依赖不引 api）。 */
+/** 环境值缺省判定（与 api 侧 exec-file.ts blankToDefault 判定同款：未设/空串/纯空白折缺省；差异：返回值取 trim）。 */
 const blankToDefault = (v, d) => (v == null || v.trim() === '' ? d : v.trim());
 
-/** psql 执行器工厂（-X 不读 .psqlrc；HOME 随 process.env 继承——libpq .pgpass 由它定位；10s 超时）。 */
+/** psql 执行器工厂（-X 不读 .psqlrc；HOME 随 process.env 继承——libpq .pgpass 由它定位；10s 超时；
+ *  stdio 显式 ignore/pipe/pipe——psql stderr 被捕获不转发本进程 stderr（cron 2>&1 日志尾随面不得出现认证原文））。 */
 export function makePsqlRunner({ execFileFn = execFileSync } = {}) {
   return (sql) => String(execFileFn('/usr/bin/psql', ['-X', '-tA', '-F', '|', '-c', sql], {
     encoding: 'utf8',
     timeout: 10_000,
+    stdio: ['ignore', 'pipe', 'pipe'],
     env: {
       ...process.env,
       PGHOST: blankToDefault(process.env.PGHOST, '127.0.0.1'),
@@ -478,7 +480,7 @@ export function makePsqlRunner({ execFileFn = execFileSync } = {}) {
 /** 收件号读 SystemSetting（单条 autocommit SELECT）；无号码→null；查询失败→一行固定日志+null。 */
 export function readAlertSmsToFromDb(runPsql = makePsqlRunner()) {
   try {
-    return runPsql("SELECT value FROM \"SystemSetting\" WHERE key = 'ALERT_SMS_TO'").trim() || null;
+    return runPsql(`SELECT value FROM "SystemSetting" WHERE key = 'ALERT_SMS_TO'`).trim() || null;
   } catch {
     console.error('check-collab-health: sms recipient lookup failed');
     return null;

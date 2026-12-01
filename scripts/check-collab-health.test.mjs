@@ -1029,7 +1029,7 @@ test('archiver 缺省 SQL 不做 COALESCE 空串强转（NULL 末列由 -tA 输�
 
 // ===== admin-ops-console Task 6：巡检收件号改读 SystemSetting（psql helper/收件号四面/源码断言） =====
 
-test('收件号四面：有号码/空/空白/查询失败（失败留一行固定日志，不带认证原文）', () => {
+test('收件号四面：有号码/空/空白/查询失败（失败留一行固定日志，不带认证原文）', async () => {
   assert.equal(readAlertSmsToFromDb(() => '13800000000\n'), '13800000000');
   assert.equal(readAlertSmsToFromDb(() => '\n'), null);
   assert.equal(readAlertSmsToFromDb(() => '   \n'), null);
@@ -1047,6 +1047,12 @@ test('收件号四面：有号码/空/空白/查询失败（失败留一行固�
   const env = { TENCENT_SMS_SECRET_ID: 'a', TENCENT_SMS_SECRET_KEY: 'b', TENCENT_SMS_SDK_APP_ID: 'c', TENCENT_SMS_SIGN_NAME: 'd' };
   assert.equal(makeSmsSender(env, req, null), null, 'alertTo 为空必须返回 null（不发短信）');
   assert.notEqual(makeSmsSender(env, req, '13800000000'), null);
+  // 非 null 发送器实调一次：PhoneNumberSet 必须钉死为 [alertTo]（不是 env 里的任何值）
+  const sentReqs = [];
+  const reqRecording = () => ({ sms: { v20210111: { Client: class { SendSms = async (r) => { sentReqs.push(r); return { SendStatusSet: [{ Code: 'Ok' }] }; }; } } } });
+  await makeSmsSender(env, reqRecording, '13800000000')('chk', 'txt');
+  assert.equal(sentReqs.length, 1, 'SendSms 恰调用一次');
+  assert.deepEqual(sentReqs[0].PhoneNumberSet, ['13800000000'], 'PhoneNumberSet=[alertTo]（收件号来自 SystemSetting 查询值）');
 });
 
 test('psql helper：argv 含 -X -tA -F |，环境继承 HOME，超时 10s', () => {
@@ -1056,6 +1062,8 @@ test('psql helper：argv 含 -X -tA -F |，环境继承 HOME，超时 10s', () =
   assert.equal(calls[0].cmd, '/usr/bin/psql');
   assert.deepEqual(calls[0].args, ['-X', '-tA', '-F', '|', '-c', 'SELECT 1']);
   assert.equal(calls[0].opts.timeout, 10_000);
+  assert.deepEqual(calls[0].opts.stdio, ['ignore', 'pipe', 'pipe'], 'stdio 显式捕获 psql stderr（不转发——cron 2>&1 日志面不得带认证原文）');
+  assert.ok(Object.hasOwn(calls[0].opts.env, 'HOME'), 'HOME 键必须存在（.pgpass 由 libpq 读）');
   assert.equal(calls[0].opts.env.HOME, process.env.HOME, 'HOME 必须继承（.pgpass 由 libpq 读）');
   assert.equal(calls[0].opts.env.PGHOST, process.env.PGHOST?.trim() || '127.0.0.1');
   assert.equal(calls[0].opts.env.PGPORT, process.env.PGPORT?.trim() || '5432');
@@ -1069,5 +1077,5 @@ test('源码断言：ENV_KEYS 数组体不含该键；禁两种 env 读法；SQL
   assert.ok(!body.includes('ALERT_SMS_TO'), 'ENV_KEYS 数组体不得含 ALERT_SMS_TO');
   assert.ok(!/env\.ALERT_SMS_TO|process\.env\.ALERT_SMS_TO/.test(src), '禁止两种 env 读法（含注释）');
   assert.match(src, /SystemSetting 表无号码/, '头注口径');
-  assert.match(src, /'ALERT_SMS_TO'/, 'SQL 里的键名必须保留');
+  assert.match(src, /SELECT value FROM "SystemSetting" WHERE key = 'ALERT_SMS_TO'/, '收件号查询 SQL 原文（单条 autocommit SELECT——键名保留）');
 });
