@@ -293,3 +293,37 @@ export async function uploadStyleCover(file: File): Promise<{ key: string }> {
   const body = await res.json();
   return body.data ?? body;
 }
+
+// ========== 运维看板（admin 路径不带 /api——:34 先例；四端点：status/logs/settings 读 + settings 写） ==========
+
+/** 七块各自采集：单块失败只影响该块（error 固定三句之一，由 API 侧产出） */
+export type OpsProbe<T> = { ok: true; value: T } | { ok: false; error: string };
+
+export interface OpsStatus {
+  health: OpsProbe<{ mtimeMs: number; ageSeconds: number }>;
+  backups: OpsProbe<{ dailyMaxMtimeMs: number | null; baseMaxMtimeMs: number | null }>;
+  disk: OpsProbe<{ usedPct: number }>;
+  archive: OpsProbe<{ archiveMode: string; archiveTimeoutS: number; archiveCommand: string; failedCount: number; lastArchivedAtMs: number | null }>;
+  process: OpsProbe<{ activeState: string; memoryMax: string }>;
+  cron: OpsProbe<{ health: boolean; dump: boolean; base: boolean }>;
+  charter: OpsProbe<{ trafficTier: string }>;
+}
+
+export type OpsLogName = 'collab-health' | 'pg-dump' | 'pg-basebackup';
+export interface OpsLogResult { name: OpsLogName; content: string; missing: boolean; truncated: boolean; truncatedBy: 'bytes' | 'lines' | null }
+
+export function fetchOpsStatus(): Promise<OpsStatus> {
+  return apiFetch('/admin/ops/status');
+}
+
+export function fetchOpsLog(name: OpsLogName): Promise<OpsLogResult> {
+  return apiFetch(`/admin/ops/logs?name=${encodeURIComponent(name)}`);
+}
+
+export function fetchOpsSettings(): Promise<{ value: string; updatedAt: string | null }> {
+  return apiFetch('/admin/ops/settings');
+}
+
+export function saveOpsSettings(value: string): Promise<{ value: string; updatedAt: string }> {
+  return apiFetch('/admin/ops/settings', { method: 'PUT', body: JSON.stringify({ key: 'ALERT_SMS_TO', value }) });
+}
