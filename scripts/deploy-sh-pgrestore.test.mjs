@@ -200,3 +200,24 @@ test('T11 fix round 1：两文档补 api) 分派一行/绝对路径/竖线转义
     assert.match(doc, /deploy\.sh:367-376/, 'deploy_api 条件 install 行锚 367-376');
   }
 });
+
+test('spec §1 快照表已按 Y7 实现树重锚（deploy.sh 现行行号与文件一致）', () => {
+  const spec = readFileSync(path.join(ROOT, 'docs/superpowers/specs/2026-11-30-y7-pre-launch-ops-design.md'), 'utf8');
+  // 表头声明：行号已重锚（T4 新增 --bits-only 使 deploy.sh 行号整体下移）
+  assert.match(spec, /## §1 基线快照（2026-11-30 实测，基线 HEAD=`daacbb9e`；`deploy\.sh` 的行号已按 Y7 实现树重锚至 2026-12-01/, '§1 表头必须声明 deploy.sh 行号已重锚');
+  // 新锚在现行正文（§0.3 第 13 条 + §1 锚表 + §3.7 第 8 步）
+  assert.match(spec, /deploy\.sh:172/, '§1/§0.3-13 必须写现行 migrate deploy 行号 172');
+  assert.match(spec, /deploy\.sh:187` 与 `:189`|deploy\.sh:187/, '§0.3-13/§3.7-8 必须写现行 pm2 行号 187（+worker 189）');
+  assert.match(spec, /deploy\.sh:354/, '§3.7-8 必须写现行 src 上线行号 354');
+  assert.match(spec, /deploy\.sh:363/, '§3.7-8 必须写现行 prisma 清空替换行号 363');
+  assert.match(spec, /`deploy\.sh:81-112`/, '§1 锚表 preflight 现行行号 81-112');
+  assert.match(spec, /`deploy\.sh:161-217`/, '§1 锚表 cutover_api 现行行号 161-217');
+  assert.match(spec, /`deploy\.sh:332-379`/, '§1 锚表 deploy_api 现行行号 332-379');
+  // 旧锚不得留在现行正文：§0.3 第 13 条与 §3.7 第 8 步独有的连写形态（changelog 行以 `| 2026-` 开头，先剥掉再断言）
+  const currentOnly = spec.split('\n').filter((l) => !/^\|\s*2026-/.test(l)).join('\n');
+  assert.ok(!currentOnly.includes('（`deploy.sh:148`）再 `pm2 startOrReload`（`:163-165`）'), '§0.3-13 旧锚 148/163-165 不得留在现行正文');
+  assert.ok(!currentOnly.includes('（`deploy.sh:148`），随后 `pm2 startOrReload`（`:163-165`）'), '§3.7-8 旧锚 148/163-165 不得留在现行正文');
+  assert.ok(!currentOnly.includes('（`:254`）、清空并替换 `prisma/migrations`（`:263`）'), '§3.7-8 旧锚 254/263 不得留在现行正文');
+  // changelog 历史值明确保留（§16 表里的 148/163 是历史记录，不被上文断言误伤）
+  assert.match(spec, /^\| 2026-11-30 \|.*deploy\.sh:148.*\|$/m, '§16 changelog 的历史值 148 保留不动');
+});
