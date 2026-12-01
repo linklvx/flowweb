@@ -3,7 +3,7 @@
 
 > **单一权威声明（Y0c T38/Z16 起）**：本文档=全仓备份/恢复唯一入口。三轨（部署面 deploy.sh pre-migrate／日常面 daily pg_dump crontab／大版本面手动全栈快照）合一于此；runbook（collab-ops-runbook.md §13）只留指针不复刻内容，避免双源。服务器=Ubuntu 24.04（43.142.181.215），PostgreSQL 16.15，备份目录 `~/backups/`。
 
-> **⚠ 换机注记（2026-11-30）**：IP 已由 `101.42.94.107` 换为 `43.142.181.215`。本文「现状」段落（三轨在役状态、§5 PITR 当前状态、crontab 在位）描述的仍是**旧机终态**；新机重装后三轨须重新落地并按 §5.2 重取证据，重取前按「未启用/未在位」处置。
+> **⚠ 换机注记（2026-11-30）**：IP 已由 `101.42.94.107` 换为 `43.142.181.215`。2026-11-30 换机后由 Y7 批（2026-12-01 窗口）重新启用三轨并按 §5.2 重取证据：PITR `archive_mode=on`、三条 crontab、首份 base+daily 在盘，见 §5（证据 `gate-evidence/y7-pitr-server-window.txt`）。
 
 ## 1 现状三轨
 
@@ -58,9 +58,9 @@ sudo -u postgres pg_restore -h /tmp -p 55433 -d flowweb ~/backups/daily-<ts>.dum
 
 本批**只跑 `mc version info`**：禁止对 `flowai` PUT/删除/覆盖；三态实证只在 `flowai-versioning-probe` 桶做，做完删桶。证据落 `gate-evidence/y7-minio-versioning-probe.txt`，正文写两句（版本化覆盖同盘误删与覆盖；主机丢失未设防，与云盘快照同一条，快照开或未开都写明）。
 
-## 5 PITR 三件（Y7-2）
+## 5 PITR 三件（Y7-2；**已启用**——2026-12-01 服务器窗口，证据 `gate-evidence/y7-pitr-server-window.txt`）
 
-**当前状态（权威句，不设第三态）**：**未启用**——来源=用户 2026-11-14 告知：服务器硬件升级+系统重装，旧机已建状态（PITR+daily crontab）随重装清零。重开条件：下次服务器窗跑完 §5.2 并留下 `crontab -l`/`SHOW archive_mode` 证据文件后，才允许把本句改为已启用。
+**当前状态（权威句，不设第三态）**：**已启用**——2026-12-01 服务器窗口已跑完 §5.2：`archive_mode=on`、`archive_timeout=300`（`pg_settings.setting` 纯秒口径）、三条 crontab 在位、首份 `base-*` 与 `daily-*.dump` 在盘；证据 `gate-evidence/y7-pitr-server-window.txt`（新机 43.142.181.215，PG 16.15）。**重开条件（历史/回滚说明，不适用当前状态）**：若证据环境失效（换机/重装/`archive_mode` 回落），本句退回停用处置；重跑 §5.2 并留下 `crontab -l`/`SHOW archive_mode` 证据文件后，才允许恢复「已启用」。
 
 ### 5.1 三件：归档目录 2770 + `99-y7-pitr.conf` + 基础备份
 
@@ -210,7 +210,18 @@ pg_dump -h localhost -U flowweb -d flowweb --no-owner --no-acl \
 
 ### 恢复步骤
 
-- **数据库**：方式 A `pg_restore -h localhost -U flowweb -d flowweb -c --if-exists backups/vX.X/db/flowweb.dump`（推荐）；方式 B `psql -h localhost -U flowweb -d flowweb -f backups/vX.X/db/flowweb_plain.sql`。恢复后走 §3 恢复语义（collab 三表覆盖 + bump `SystemHistory.historyId`，见 §3.3）。
+- **数据库**：
+  ```bash
+  # 禁止：pg_restore -h localhost -U flowweb -d flowweb -c --if-exists backups/vX.X/db/flowweb.dump
+  #   （旧文档残留，勿照抄——-c --if-exists 先清表再回灌，在线库=二次破坏；
+  #    pg_restore 只打临时集群，从不打正在服务的库）
+  ```
+  方式 A 的恢复改走**临时集群**（§7 第 3–7 步的做法：另起 55433/55432，自建 `flowweb` 角色、保留属主）：
+  ```bash
+  createdb -h /tmp -p 55433 -O flowweb flowweb
+  pg_restore -h /tmp -p 55433 -d flowweb backups/vX.X/db/flowweb.dump
+  ```
+  核对后按 §7 第 7 步 bump、第 8–12 步收尾。方式 B `psql -h localhost -U flowweb -d flowweb -f backups/vX.X/db/flowweb_plain.sql` 同样**只打临时集群，不打在线库**。恢复后走 §3 恢复语义（collab 三表覆盖 + bump `SystemHistory.historyId`，见 §3.3）。
 - **MinIO**：`cp -r backups/vX.X/minio/main_data/* .data/minio/` + `cp -r backups/vX.X/minio/shadow_data/* flowweb.data/minio/`
 - **Redis**：`cp backups/vX.X/redis/dump.rdb "C:\Program Files\Redis\dump.rdb"`（Redis 恢复语义见 §3.1——禁手工重投）
 - **代码**：`git checkout vX.X`（或 unzip 源码包）+ `cp backups/vX.X/code/config-files/api.env apps/api/.env` + `pnpm install`
@@ -349,9 +360,11 @@ pg_dump -h localhost -U flowweb -d flowweb --no-owner --no-acl \
    做法：
 
    ```bash
-   # 恢复库已完成迁移（只读；deploy.sh 在操作者机器上跑，SELECT 打在 ssh 远端的服务器 5432，两边都剥 \r）
+   # ① 恢复库已完成迁移（只读；deploy.sh 在操作者机器上跑，SELECT 打在 ssh 远端的服务器 5432，两边都剥 \r）
    ssh -i "$KEY" "$SERVER" "sudo -u postgres psql -d flowweb -p 5432 -tAc \"SELECT migration_name FROM _prisma_migrations WHERE finished_at IS NOT NULL ORDER BY migration_name;\"" | tr -d '\r' | sed '/^$/d'
-   # 即将运行的发布物目录（对齐用 worktree）
+   # ② 服务器上当前发布物的迁移目录（操作者先比对的是这个）
+   ssh -i "$KEY" "$SERVER" "ls -1 /home/ubuntu/flowweb/apps/api/prisma/migrations" | grep -v migration_lock | sort | tr -d '\r' | sed '/^$/d'
+   # ③ 工具侧准入用：$BITS_SRC（worktree）的迁移目录（下一句「工具的准入」比对对象）
    ls -1 "$BITS_SRC/apps/api/prisma/migrations" | grep -v migration_lock | sort | tr -d '\r' | sed '/^$/d'
    ```
 
@@ -379,7 +392,10 @@ pg_dump -h localhost -U flowweb -d flowweb --no-owner --no-acl \
    PITR 只倒 PG；worker 的画布写入不走 spool 回放，走 `CollabWritePort.withDoc`（`collab-write.port.ts:40`）进 API 上正在服务的 Hocuspocus 文档，并记成新 `historyId` 下的新帧。队列里若还留着目标时刻之后的 job，worker 一起来就会把那次事故重新写进刚恢复的库。`intent-reconcile` 的权威是**恢复后的 PG 行**，不是 Redis 里的 job 状态。
 
    ```bash
-   cd /home/ubuntu/flowweb && node scripts/clear-bull-prefix.mjs
+   # 本机 apps/api/.env 没有 REDIS_URL= 键（只有 REDIS_HOST/REDIS_PORT，应用走 env.ts 默认值），
+   # 事故窗必须显式传：REDIS_URL=redis://127.0.0.1:6379/0 node scripts/clear-bull-prefix.mjs
+   # （脚本自身仍保持「环境与 .env 都没有就 exit 2」的 fail-closed）
+   cd /home/ubuntu/flowweb && REDIS_URL=redis://127.0.0.1:6379/0 node scripts/clear-bull-prefix.mjs
    ```
 
    - **脚本自己找 `REDIS_URL`，不依赖 systemd 环境**（这一步是 `systemctl stop` 之后手工执行，systemd 的环境注入不在）：环境变量已有 `REDIS_URL` 就用它；没有则从 `apps/api/.env` 读 `REDIS_URL=` 那一行放进进程环境（不打印口令）；文件里也没有则退出 2。口令不补进命令行或 shell 历史。

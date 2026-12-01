@@ -251,3 +251,72 @@ test('两份 y7 证据文件在位且不含作废/RTO 实测宣称', () => {
   assert.match(minio, /Versioning: Enabled/, 'MinIO 证据含版本化已启用');
   assert.match(minio, /未设防/, 'MinIO 证据含主机丢失未设防口径');
 });
+
+test('批末五条：在线库 pg_restore 禁形态 / 第 9 步显式 REDIS_URL / 服务器发布物列表 / PITR 已启用', () => {
+  const bk = readFileSync(path.join(ROOT, 'docs/superpowers/full-stack-backup.md'), 'utf8');
+  const rb = readFileSync(path.join(ROOT, 'docs/superpowers/collab-ops-runbook.md'), 'utf8');
+  const docs = { 'full-stack-backup.md': bk, 'collab-ops-runbook.md': rb };
+
+  // M1/M2：对在线库的 `pg_restore -c --if-exists` / `--clean --if-exists -d "$DSN"` 只允许作为「# 禁止：」反例。
+  // 判据：含恢复目标（-d/backups/）且不含临时集群端口/socket 的行=命令行；该行必须标注「禁止」。
+  // 叙述性提及（无恢复目标，如「`pg_restore -c --if-exists` 从不打正在服务的库」）不算命令行。
+  for (const [name, doc] of Object.entries(docs)) {
+    const offenders = doc.split('\n').filter((line) => {
+      if (!/pg_restore/.test(line)) return false;
+      if (!/-c --if-exists|--clean --if-exists/.test(line)) return false;
+      if (/55433|55432|-h \/tmp/.test(line)) return false;   // 临时集群形态=安全形态
+      if (!/(^|\s)-d\s|backups\//.test(line)) return false;   // 无恢复目标=叙述性提及
+      return !/禁止/.test(line);
+    });
+    assert.deepEqual(offenders, [], `${name} 不得含未标注禁止的在线库 pg_restore -c --if-exists：\n${offenders.join('\n')}`);
+  }
+  // M1：runbook §5 指向事故工序的临时集群做法，旧命令保留为禁止形态。
+  const rb5 = rb.split('## §5 回滚')[1]?.split('## §6')[0] ?? '';
+  assert.ok(rb5.length > 0, 'runbook §5 可定位');
+  assert.match(rb5, /§20\.0/, 'runbook §5 指向 §20.0 事故恢复顺序的临时集群步骤');
+  assert.match(rb5, /冻结契约 §0\.3-4/, 'runbook §5 写明冻结契约（pg_restore 从不打正在服务的库）');
+  assert.match(rb5, /# 禁止：/, 'runbook §5 原命令保留为「# 禁止：」反例');
+  // M2：backup §6 方式 A 标注禁止，恢复示例改临时集群 createdb + pg_restore -p 55433。
+  const bk6 = bk.split('## 6 手动全栈快照')[1]?.split('## 7')[0] ?? '';
+  assert.ok(bk6.length > 0, 'backup §6 可定位');
+  assert.match(bk6, /# 禁止：/, 'backup §6 在线库命令标为「# 禁止：」反例');
+  assert.match(bk6, /§7 第 3[–-]7 步|§7 第 3-7 步|§7 第 3–7 步/, 'backup §6 指向 §7 事故工序的临时集群做法');
+  assert.match(bk6, /createdb[^\n]*55433/, 'backup §6 保留 createdb 到临时集群的恢复示例');
+  assert.match(bk6, /pg_restore[^\n]*-p 55433/, 'backup §6 保留 pg_restore 打 55433 的安全形态');
+
+  // M3：两文档第 9 步都含显式 REDIS_URL（事故窗 apps/api/.env 没有 REDIS_URL= 键）。
+  const explicitRedis = 'REDIS_URL=redis://127.0.0.1:6379/0 node scripts/clear-bull-prefix.mjs';
+  const bk9 = bk.split('9. **清掉 `REDIS_URL`')[1]?.split('10. **删锁')[0] ?? '';
+  const rb9 = rb.split('9. **清掉 `REDIS_URL`')[1]?.split('10. **删锁')[0] ?? '';
+  for (const [name, s9] of [['full-stack-backup.md', bk9], ['collab-ops-runbook.md', rb9]]) {
+    assert.ok(s9.length > 0, `${name} 第 9 步段落可定位`);
+    assert.ok(s9.includes(explicitRedis), `${name} 第 9 步必须含显式 REDIS_URL 调用`);
+    assert.match(s9, /只有 `?REDIS_HOST`?\/`?REDIS_PORT`?/, `${name} 第 9 步写明窗口实证形态（只有 REDIS_HOST/REDIS_PORT）`);
+    assert.match(s9, /exit 2/, `${name} 第 9 步保留脚本 fail-closed 口径`);
+  }
+
+  // M4：两文档第 8 步都补服务器上当前发布物的迁移目录列表命令（操作者先比的对象）。
+  const bk8 = bk.split('8. **只读比对迁移名集合')[1]?.split('正向三步')[0] ?? '';
+  const rb8 = rb.split('8. **只读比对迁移名集合')[1]?.split('正向三步')[0] ?? '';
+  for (const [name, s8] of [['full-stack-backup.md', bk8], ['collab-ops-runbook.md', rb8]]) {
+    assert.ok(s8.length > 0, `${name} 第 8 步段落可定位`);
+    assert.ok(
+      s8.includes('/home/ubuntu/flowweb/apps/api/prisma/migrations'),
+      `${name} 第 8 步必须含服务器发布物迁移目录列表命令`,
+    );
+    assert.match(s8, /# ② 服务器上当前发布物/, `${name} 第 8 步第二条带「服务器上当前发布物」注释`);
+    assert.match(s8, /# ③ 工具侧准入用/, `${name} 第 8 步第三条带「工具侧准入用」注释`);
+  }
+
+  // M5：backup §5 已启用（2026-12-01 窗口证据），不再写当前未启用。
+  const bk5Title = bk.split('## 5 PITR')[1]?.split('\n')[0] ?? '';
+  assert.match(bk5Title, /已启用/, '§5 标题旁必须写已启用');
+  assert.match(bk5Title, /gate-evidence\/y7-pitr-server-window\.txt/, '§5 标题旁必须引用窗口证据文件');
+  const bk5 = bk.split('## 5 PITR')[1]?.split('### 5.1')[0] ?? '';
+  assert.ok(!/\*\*未启用\*\*/.test(bk5), '§5 现状段不得仍写未启用');
+  assert.match(bk5, /archive_mode=on/, '§5 现状段必须写 archive_mode=on');
+  assert.match(bk5, /重开条件|历史与回滚/, '重开条件保留作历史/回滚说明');
+  const bkHead = bk.split('\n').slice(0, 12).join('\n');
+  assert.match(bkHead, /2026-12-01 窗口/, '换机注记必须写 2026-12-01 窗口重新启用');
+  assert.ok(!bkHead.includes('重取前按「未启用/未在位」处置'), '换机注记不得再按未启用处置');
+});

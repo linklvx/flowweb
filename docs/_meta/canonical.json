@@ -65,9 +65,9 @@
           "text": "const bk = readFileSync(path.join(ROOT, 'docs/superpowers/full-stack-backup.md'), 'utf8');"
         },
         {
-          "src": "scripts/reset-collab.mjs",
-          "line": 11,
-          "text": "//   （恢复语义权威=full-stack-backup.md §3）。"
+          "src": "scripts/deploy-sh-pgrestore.test.mjs",
+          "line": 256,
+          "text": "const bk = readFileSync(path.join(ROOT, 'docs/superpowers/full-stack-backup.md'), 'utf8');"
         }
       ]
     },

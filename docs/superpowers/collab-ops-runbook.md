@@ -74,7 +74,7 @@ ssh -i ~/.ssh/flowweb_server ubuntu@43.142.181.215 \
 
 **Z10 worker nice:10 CPU 优先收益（§0.6 偏离 45）最终处置（T32 降口径登记 → Y7 字段删除）**：pm2 7.0.3 不应用 `nice`，字段与断言已删除；**CPU 隔离未做**；方案 B 触发条件=媒体面真实流量。
 
-**方案 B（删 PM2，systemd 模板单元直管双进程）登记 Y7 评估（Z115）**——pm2-runtime 是过渡托管层非终态。
+**方案 B（删 PM2，systemd 模板单元直管双进程）触发条件=媒体面真实流量（Z115）**——pm2-runtime 是过渡托管层非终态。
 
 **安装步骤（一次性手动——deploy.sh 不自动化 systemctl，RB5：一次性 sudo 高危操作简洁优先；2026-10-16 T31 演练实录修订版）**：
 
@@ -308,7 +308,10 @@ location /api/ {
 **migrate 数据层回滚**：恢复 `~/backups/pre-migrate-*.dump`（cutover ② 每次迁移前自动 pg_dump，保留 5 份；server-profile [6] pg_dump 16.14）：
 
 ```bash
-pg_restore --clean --if-exists -d "$DSN" ~/backups/pre-migrate-<时间戳>.dump
+# 不在生产库上跑 -c --if-exists。临时集群（另起 55433/55432，自建 flowweb 角色、保留属主）：
+# 见 §20.0 事故恢复顺序第 3–7 步；pg_restore 从不打正在服务的库（冻结契约 §0.3-4）。
+# 禁止：pg_restore --clean --if-exists -d "$DSN" ~/backups/pre-migrate-<时间戳>.dump
+#   （$DSN 在生产上下文=生产库，先清表再回灌=事故窗口里的二次破坏；旧文档残留，勿照抄）
 ```
 
 **同机 dump ≠ 备份，且 `-c --if-exists` 从不打正在服务的库**：pg_dump 与库同机，磁盘/主机级故障时同归于尽；`pg_restore -c --if-exists` 只用于目标时间早于两份 `base-*` 覆盖的 WAL 的场景，且只打进临时集群。**优先走 PITR**——完整事故工序（十二步、两道闸、bump DO 块、清队列、发布物对齐）见 `docs/superpowers/full-stack-backup.md` §7，本节只留指针不复刻。
@@ -1116,9 +1119,11 @@ C1-1 起新 init 含 `set_updated_at()` 触发器（每 updatedAt 表）——�
    做法：
 
    ```bash
-   # 恢复库已完成迁移（只读；deploy.sh 在操作者机器上跑，SELECT 打在 ssh 远端的服务器 5432，两边都剥 \r）
+   # ① 恢复库已完成迁移（只读；deploy.sh 在操作者机器上跑，SELECT 打在 ssh 远端的服务器 5432，两边都剥 \r）
    ssh -i "$KEY" "$SERVER" "sudo -u postgres psql -d flowweb -p 5432 -tAc \"SELECT migration_name FROM _prisma_migrations WHERE finished_at IS NOT NULL ORDER BY migration_name;\"" | tr -d '\r' | sed '/^$/d'
-   # 即将运行的发布物目录（对齐用 worktree）
+   # ② 服务器上当前发布物的迁移目录（操作者先比对的是这个）
+   ssh -i "$KEY" "$SERVER" "ls -1 /home/ubuntu/flowweb/apps/api/prisma/migrations" | grep -v migration_lock | sort | tr -d '\r' | sed '/^$/d'
+   # ③ 工具侧准入用：$BITS_SRC（worktree）的迁移目录（下一句「工具的准入」比对对象）
    ls -1 "$BITS_SRC/apps/api/prisma/migrations" | grep -v migration_lock | sort | tr -d '\r' | sed '/^$/d'
    ```
 
@@ -1146,7 +1151,10 @@ C1-1 起新 init 含 `set_updated_at()` 触发器（每 updatedAt 表）——�
    PITR 只倒 PG；worker 的画布写入不走 spool 回放，走 `CollabWritePort.withDoc`（`collab-write.port.ts:40`）进 API 上正在服务的 Hocuspocus 文档，并记成新 `historyId` 下的新帧。队列里若还留着目标时刻之后的 job，worker 一起来就会把那次事故重新写进刚恢复的库。`intent-reconcile` 的权威是**恢复后的 PG 行**，不是 Redis 里的 job 状态。
 
    ```bash
-   cd /home/ubuntu/flowweb && node scripts/clear-bull-prefix.mjs
+   # 本机 apps/api/.env 没有 REDIS_URL= 键（只有 REDIS_HOST/REDIS_PORT，应用走 env.ts 默认值），
+   # 事故窗必须显式传：REDIS_URL=redis://127.0.0.1:6379/0 node scripts/clear-bull-prefix.mjs
+   # （脚本自身仍保持「环境与 .env 都没有就 exit 2」的 fail-closed）
+   cd /home/ubuntu/flowweb && REDIS_URL=redis://127.0.0.1:6379/0 node scripts/clear-bull-prefix.mjs
    ```
 
    - **脚本自己找 `REDIS_URL`，不依赖 systemd 环境**（这一步是 `systemctl stop` 之后手工执行，systemd 的环境注入不在）：环境变量已有 `REDIS_URL` 就用它；没有则从 `apps/api/.env` 读 `REDIS_URL=` 那一行放进进程环境（不打印口令）；文件里也没有则退出 2。口令不补进命令行或 shell 历史。
