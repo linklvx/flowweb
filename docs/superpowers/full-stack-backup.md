@@ -122,7 +122,7 @@ sudo -u postgres psql -tAc "SELECT name, setting, unit FROM pg_settings WHERE na
 4. `SELECT pg_switch_wal();` → **等切下来的那个段文件出现在归档目录**（以文件在盘为准，不是只看 `pg_stat_archiver` 计数器）。
 5. 不一致探针（必须打在**当前即将归档的那一段**，改一个已归档成功的文件不会让它再归档一次）：`SELECT pg_walfile_name(pg_current_wal_lsn());` 取当前段名 → 用 **postgres 用户**在归档目录预先放一个**同名但内容不同**的文件 → `SELECT pg_switch_wal();` 确认 `failed_count` 增加 → **移走坏文件**（用 ubuntu，目录组 `walarchive` 有写权限），等归档器自己重试，确认文件被**正确的段**替换、`failed_count` 不再增加 → 五步与清场结论落证据文件。坏文件留下去的话，这一段会永远重试、`pg_wal` 无法回收。
 6. 手工跑一份非空 `daily-*.dump` 与一份 `base-*`（手工 base 用 `sg walarchive -c 'bash /home/ubuntu/flowweb/scripts/pg-basebackup-daily.sh'`——`usermod -aG` 不刷新当前 SSH 会话的组，直接跑会在清理最老 base 的一步缺组权限）；证据里不得出现 `WARNING pg_archivecleanup` 行，出现了就停、不装 cron。三条 cron 都在 `.data` 存在之后安装。
-7. 演练与真事故的收尾方向不同：**演练用 `pause`**——临时实例留在恢复态可读，读完探针就停、删目录，**不 promote**；**真事故用 `promote`**——`recovery_target_action = promote`，等到 `pg_is_in_recovery()` 为假，执行 `CHECKPOINT;`，再 `pg_ctl -D /tmp/y7-pitr-drill-<ts>/data -m fast stop`，停稳后删掉数据目录里的 `recovery.signal`，并去掉 `postgresql.auto.conf` 里的 `restore_command` 和 `recovery_target_*`。**暂停中的数据目录控制文件仍处在恢复态**——直接删 `recovery.signal` 就换进生产，生产库起不来。真事故的完整换目录与收尾见 §7 第 4-5 步。
+7. 演练与真事故的收尾方向不同：**演练用 `pause`**——临时实例留在恢复态可读，读完探针就停、删目录，**不 promote**；**真事故用 `promote`**——`recovery_target_action = promote`，等到 `pg_is_in_recovery()` 为假，执行 `CHECKPOINT;`，再 `sudo -u postgres /usr/lib/postgresql/16/bin/pg_ctl -D /tmp/y7-pitr-drill-<ts>/data -m fast stop`，停稳后删掉数据目录里的 `recovery.signal`，并去掉 `postgresql.auto.conf` 里的 `restore_command` 和 `recovery_target_*`。**暂停中的数据目录控制文件仍处在恢复态**——直接删 `recovery.signal` 就换进生产，生产库起不来。真事故的完整换目录与收尾见 §7 第 4-5 步。
 
 ### 5.3 RPO 的操作定义（三行，不得合并）
 

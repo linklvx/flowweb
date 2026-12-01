@@ -173,6 +173,13 @@ test('T11 fix round 1：两文档补 api) 分派一行/绝对路径/竖线转义
     // I4：pg_ctl 全路径 + psql socket
     assert.ok(!/sudo -u postgres pg_ctl/.test(doc), 'pg_ctl 必须用 /usr/lib/postgresql/16/bin 全路径');
     assert.match(doc, /\/usr\/lib\/postgresql\/16\/bin\/pg_ctl/, 'pg_ctl 全路径必须在文档里');
+    // I4 补（fix round 2）：任何不带前缀的 `pg_ctl <...>` 都不许出现——可复制命令必须写全路径。
+    // 形态：`pg_ctl` 前面不是 `/` 也不是字母数字（排除 /usr/lib/.../pg_ctl）；`pg_ctl` 后面跟空白（含反引号包裹会豁免——
+    // 叙述性提及写作 `pg_ctl` 不留空白，可复制命令形态才命中）。
+    assert.ok(
+      !/(^|[^/\w])pg_ctl\s/.test(doc),
+      '所有 pg_ctl 调用必须写 /usr/lib/postgresql/16/bin/pg_ctl 全路径（裸 pg_ctl 在 sudo secure_path 上 command not found）',
+    );
     assert.match(doc, /psql -d flowweb -h \/tmp -p|psql -h \/tmp -p/, 'psql 演练实例补 -h /tmp');
     // I5：禁句里不得出现 RTO 实测结论原文
     assert.ok(!doc.includes('RTO ≤ 30 分钟已实测'), '禁止句不得字面包含被禁结论串');
