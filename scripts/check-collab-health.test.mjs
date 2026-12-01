@@ -1063,7 +1063,7 @@ test('psql helper：argv 含 -X -tA -F |，环境继承 HOME，超时 10s', () =
   assert.deepEqual(calls[0].args, ['-X', '-tA', '-F', '|', '-c', 'SELECT 1']);
   assert.equal(calls[0].opts.timeout, 10_000);
   assert.deepEqual(calls[0].opts.stdio, ['ignore', 'pipe', 'pipe'], 'stdio 显式捕获 psql stderr（不转发——cron 2>&1 日志面不得带认证原文）');
-  assert.ok(Object.hasOwn(calls[0].opts.env, 'HOME'), 'HOME 键必须存在（.pgpass 由 libpq 读）');
+  assert.equal(Object.hasOwn(calls[0].opts.env, 'HOME'), Object.hasOwn(process.env, 'HOME'), 'HOME 键继承性必须与父进程一致（.pgpass 由 libpq 读）');
   assert.equal(calls[0].opts.env.HOME, process.env.HOME, 'HOME 必须继承（.pgpass 由 libpq 读）');
   assert.equal(calls[0].opts.env.PGHOST, process.env.PGHOST?.trim() || '127.0.0.1');
   assert.equal(calls[0].opts.env.PGPORT, process.env.PGPORT?.trim() || '5432');

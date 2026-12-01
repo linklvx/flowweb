@@ -98,6 +98,7 @@ export default function OpsPage() {
   const [status, setStatus] = useState<OpsStatus | null>(null);
   const [statusError, setStatusError] = useState<string | null>(null);
   const [settings, setSettings] = useState<{ value: string; updatedAt: string | null } | null>(null);
+  const [settingsError, setSettingsError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [activeLog, setActiveLog] = useState<OpsLogName>('collab-health');
 
@@ -108,11 +109,12 @@ export default function OpsPage() {
       .catch((e: unknown) => { setStatusError((e as Error).message); });
   }, []);
 
+  // 读取失败必须与「已加载的空值」区分：空串保存 = 停发 P0 短信，GET 瞬时失败不得放出保存按钮
   useEffect(() => {
     fetchOpsSettings()
       .then((s) => { setSettings(s); })
-      .catch((e: unknown) => { setSettings({ value: '', updatedAt: null }); message.error((e as Error).message); });
-  }, [message]);
+      .catch(() => { setSettingsError('收件号读取失败，刷新页面重试'); });
+  }, []);
 
   const handleSave = async () => {
     const values = await form.validateFields().catch(() => null);
@@ -168,7 +170,9 @@ export default function OpsPage() {
       </ProCard>
 
       <ProCard title="收件号（ALERT_SMS_TO）" headerBordered subTitle="P0 短信收件人；空串表示停发。" style={{ maxWidth: 760 }}>
-        {settings === null ? (
+        {settingsError !== null ? (
+          <Typography.Text type="danger">{settingsError}</Typography.Text>
+        ) : settings === null ? (
           <div className="flex justify-center p-8"><Spin /></div>
         ) : (
           <Form form={form} layout="inline" initialValues={{ phone: settings.value }} style={{ rowGap: 8 }}>

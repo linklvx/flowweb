@@ -37,7 +37,8 @@ function defaults(over: Record<string, unknown> = {}) {
 
 describe('OpsService.collectStatus', () => {
   it('七块全成功：值解析正确', async () => {
-    const s = await new OpsService(defaults()).collectStatus();
+    const deps = defaults();
+    const s = await new OpsService(deps).collectStatus();
     expect(s.disk).toEqual({ ok: true, value: { usedPct: 42 } });
     expect(s.process).toEqual({ ok: true, value: { activeState: 'active', memoryMax: '2306867200' } });
     expect(s.archive).toEqual({ ok: true, value: { archiveMode: 'on', archiveTimeoutS: 300, archiveCommand: '/bin/true on', failedCount: 3, lastArchivedAtMs: 1_700_000_000_000 } });
@@ -45,6 +46,15 @@ describe('OpsService.collectStatus', () => {
     expect(s.health).toEqual({ ok: true, value: { mtimeMs: 999_999_999_000, ageSeconds: 1 } });
     expect(s.cron).toEqual({ ok: true, value: { health: true, dump: true, base: true } });
     expect(s.charter).toEqual({ ok: true, value: { trafficTier: 'dev-test' } });
+    // argv 逐一钉死：mock 按 cmd 分派，unit 名/参数写错也必须红
+    expect(deps.execFileFn).toHaveBeenCalledWith('df', ['--output=pcent', '/']);
+    expect(deps.execFileFn).toHaveBeenCalledWith('systemctl', ['show', 'flowweb-pm2', '-p', 'ActiveState', '-p', 'MemoryMax']);
+    expect(deps.execFileFn).toHaveBeenCalledWith('crontab', ['-l']);
+    const psqlArgs = (deps.execFileFn.mock.calls as string[][]).find((c) => c[0] === '/usr/bin/psql')![1];
+    expect(psqlArgs.slice(0, 5)).toEqual(['-X', '-tA', '-F', '|', '-c']);
+    expect(psqlArgs).toHaveLength(6);
+    expect(psqlArgs[5]).toContain('FROM pg_stat_archiver');
+    expect(psqlArgs[5]).toContain('extract(epoch from last_archived_time)*1000');
   });
 
   it('psql 返回 { stdout: "", status: 2 } 时归档块是「采集失败」——非零码先于解析', async () => {

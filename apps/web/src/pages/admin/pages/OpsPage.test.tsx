@@ -3,7 +3,7 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { App as AntdApp } from 'antd';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { it, expect, vi, beforeEach } from 'vitest';
 import type { OpsStatus } from '@/api/adminApi'; // 仅类型（擦除后不触发模块加载，vi.hoisted 工厂仍安全）
 
 const { fixture } = vi.hoisted(() => ({
@@ -100,5 +100,18 @@ it('刷新只重拉当前标签；无轮询；非法号码前端拦截', async (
   await user.clear(input);
   await user.type(input, 'abc');
   await user.click(screen.getByText('保存'));
+  expect(saveOpsSettings).not.toHaveBeenCalled();
+});
+
+it('收件号读取失败：只显示错误行，不渲染表单/保存（空串=停发，不能被当成已加载）', async () => {
+  const user = userEvent.setup();
+  const { fetchOpsSettings, saveOpsSettings } = await import('@/api/adminApi');
+  vi.mocked(fetchOpsSettings).mockRejectedValueOnce(new Error('network'));
+  render(<MemoryRouter><AntdApp><OpsPage /></AntdApp></MemoryRouter>);
+  expect(await screen.findByText('收件号读取失败，刷新页面重试')).toBeTruthy();
+  expect(screen.queryByLabelText('收件号')).toBeNull();
+  expect(screen.queryByText('保存')).toBeNull();
+  // 页面上没有保存按钮：点任何东西都不可能提交空串
+  await user.click(screen.getByText('收件号（ALERT_SMS_TO）'));
   expect(saveOpsSettings).not.toHaveBeenCalled();
 });
