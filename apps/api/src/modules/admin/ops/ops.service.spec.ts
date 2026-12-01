@@ -1,5 +1,8 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { describe, it, expect, vi } from 'vitest';
-import { OpsService, OPS_ERROR } from './ops.service';
+import { FULL_READ_LIMIT_BYTES, LOG_TAIL_LINES, OpsService, OPS_ERROR, readTail } from './ops.service';
 
 const CRON_HEALTH = '*/5 * * * * cd /home/ubuntu/flowweb && /usr/bin/node scripts/check-collab-health.mjs >> .data/collab-health.log 2>&1';
 const CRON_DUMP = '17 3 * * * cd /home/ubuntu/flowweb && PATH=/usr/bin:/bin /usr/bin/bash scripts/pg-dump-daily.sh >> .data/pg-dump-daily.log 2>&1';
@@ -161,5 +164,79 @@ describe('OpsService.collectStatus', () => {
   it('成功路径 JSON 不含敏感键名', async () => {
     const text = JSON.stringify(await new OpsService(defaults()).collectStatus());
     for (const bad of ['password', 'DATABASE_URL', 'REDIS_URL', 'pgpass', 'SECRET']) expect(text).not.toContain(bad);
+  });
+
+  it('readLog：白名单外名字在任何 fs 之前 400', async () => {
+    const readFileFn = vi.fn(() => 'SHOULD NOT READ');
+    const realpathFn = vi.fn((p: string) => p);
+    const svc = new OpsService(defaults({ readFileFn, realpathFn }));
+    for (const bad of ['../.env', '/etc/passwd', 'unknown', '']) await expect(svc.readLog(bad)).rejects.toThrow('未知日志');
+    expect(readFileFn).not.toHaveBeenCalled();
+    expect(realpathFn).not.toHaveBeenCalled();
+  });
+
+  it('readLog：realpath 逃出 .data → 400「日志路径逃逸」，不读文件', async () => {
+    const readFileFn = vi.fn(() => 'x');
+    const svc = new OpsService(defaults({ realpathFn: vi.fn((p: string) => (p.endsWith('.log') ? '/etc/passwd' : p)), readFileFn }));
+    await expect(svc.readLog('pg-dump')).rejects.toThrow('日志路径逃逸');
+    expect(readFileFn).not.toHaveBeenCalled();
+  });
+
+  it('readLog：文件 ENOENT → 空串 + missing', async () => {
+    const svc = new OpsService(defaults({ realpathFn: vi.fn(() => { throw Object.assign(new Error('x'), { code: 'ENOENT' }); }) }));
+    await expect(svc.readLog('collab-health')).resolves.toEqual({ name: 'collab-health', content: '', missing: true, truncated: false, truncatedBy: null });
+  });
+
+  it('readLog：尾读半行丢弃 + 末 500 行 + truncated=bytes', async () => {
+    // 每行 403 字符（399 个 x + 4 位行号），800 行、以 \n 连接：文件 323199 字节（> 262144）。
+    const line = 'x'.repeat(399);
+    const all = Array.from({ length: 800 }, (_, i) => `${line}${String(i).padStart(4, '0')}`).join('\n');
+    const bytes = Buffer.from(all, 'utf8');
+    expect(bytes.length).toBe(323_199);   // 夹具体量先钉死，免得未来改参数悄悄削弱
+    const readFileFn = vi.fn((_p: string, opts?: { tailBytes?: number }) => {
+      expect(opts?.tailBytes).toBe(262_144);
+      return bytes.subarray(bytes.length - 262_144).toString('utf8');   // 原始尾部：窗口首行是半行
+    });
+    const svc = new OpsService(defaults({ readFileFn, statFn: vi.fn(() => ({ mtimeMs: 0, size: bytes.length })) }));
+    const r = await svc.readLog('pg-dump');
+    const lines = r.content.split('\n');
+    expect(r.truncated).toBe(true);
+    expect(r.truncatedBy).toBe('bytes');
+    expect(lines.length).toBe(LOG_TAIL_LINES);                  // 末 500 行
+    expect(lines[0]).toMatch(/^x{399}\d{4}$/);                  // 首行完整（半行已被丢掉）
+    expect(lines.at(-1)!.endsWith('0799')).toBe(true);          // 末行是文件最后一行
+    expect(lines.at(-1)!.at(-1)).toBe('9');
+    expect(Buffer.byteLength(r.content, 'utf8')).toBeLessThanOrEqual(262_144);
+  });
+
+  it('readLog：小文件不截断（10 字节文件 + tailBytes 262144 不抛、不丢首行）', async () => {
+    const small = 'line1\nline2';                       // 11 字节 < 窗口
+    const readFileFn = vi.fn((_p: string, opts?: { tailBytes?: number }) => {
+      expect(opts?.tailBytes).toBe(262_144);
+      return small;
+    });
+    const svc = new OpsService(defaults({ readFileFn, statFn: vi.fn(() => ({ mtimeMs: 0, size: Buffer.byteLength(small) })) }));
+    await expect(svc.readLog('pg-dump')).resolves.toEqual({ name: 'pg-dump', content: small, missing: false, truncated: false, truncatedBy: null });
+  });
+
+  it('readTail 生产实现：只读尾部，小文件从 0 读（负偏移会抛）', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'ops-tail-'));
+    try {
+      const big = path.join(dir, 'big.log');
+      writeFileSync(big, `${'HEAD-MARKER'.padEnd(300_000, 'a')}\n${'TAIL-MARKER'.padEnd(200_000, 'b')}`);
+      const out = readTail(big, { tailBytes: 262_144 });
+      expect(out).not.toContain('HEAD-MARKER');
+      expect(out).toContain('TAIL-MARKER');
+      expect(Buffer.byteLength(out, 'utf8')).toBeLessThanOrEqual(262_144);
+
+      const tiny = path.join(dir, 'tiny.log');
+      writeFileSync(tiny, '0123456789');                 // 10 字节
+      expect(readTail(tiny, { tailBytes: 262_144 })).toBe('0123456789');   // len=min(窗口,size)，偏移 0
+      expect(readTail(tiny)).toBe('0123456789');         // 整读模式
+
+      const huge = path.join(dir, 'huge.log');
+      writeFileSync(huge, 'x'.repeat(FULL_READ_LIMIT_BYTES + 1));
+      expect(() => readTail(huge)).toThrow(/FILE_TOO_LARGE/);   // 整读：读内容之前就抛
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });

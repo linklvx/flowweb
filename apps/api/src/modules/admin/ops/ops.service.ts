@@ -1,9 +1,23 @@
+import { BadRequestException } from '@nestjs/common';
+import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
 import path from 'node:path';
 import type { PrismaService } from '../../../prisma/prisma.service';
 
 export type OpsProbe<T> = { ok: true; value: T } | { ok: false; error: string };
 
 export const OPS_ERROR = { envMissing: '这台环境没有', parse: '采集结果无法解析', failed: '采集失败' } as const;
+
+export const OPS_LOG_FILES = {
+  'collab-health': '.data/collab-health.log',
+  'pg-dump': '.data/pg-dump-daily.log',
+  'pg-basebackup': '.data/pg-basebackup-daily.log',
+} as const;
+export type OpsLogName = keyof typeof OPS_LOG_FILES;
+export interface OpsLogResult { name: OpsLogName; content: string; missing: boolean; truncated: boolean; truncatedBy: 'bytes' | 'lines' | null }
+
+export const LOG_TAIL_BYTES = 262_144;
+export const FULL_READ_LIMIT_BYTES = 1_048_576;
+export const LOG_TAIL_LINES = 500;
 
 export interface OpsExecResult { stdout: string; status?: number | null }
 export type OpsExecFileFn = (cmd: string, args: string[]) => Promise<OpsExecResult> | OpsExecResult;
@@ -79,6 +93,29 @@ function maxMtime(entries: Array<{ name: string; mtimeMs: number }>, prefix: str
   return max;
 }
 
+/** 带 tailBytes=尾读窗口；不带=整读（>1MiB 在读取前抛 FILE_TOO_LARGE）。 */
+export function readTail(p: string, opts: { tailBytes?: number } = {}): string {
+  const fd = openSync(p, 'r');
+  try {
+    const size = fstatSync(fd).size;
+    let offset: number;
+    let len: number;
+    if (opts.tailBytes === undefined) {
+      if (size > FULL_READ_LIMIT_BYTES) throw new Error('FILE_TOO_LARGE');
+      len = size;
+      offset = 0;
+    } else {
+      len = Math.min(opts.tailBytes, size);   // 必须夹紧：小于窗口的文件偏移才不会为负
+      offset = size - len;
+    }
+    const buf = Buffer.alloc(len);   // 不用 allocUnsafe：短读时不泄露未初始化内存
+    const bytesRead = readSync(fd, buf, 0, len, offset);
+    return buf.subarray(0, bytesRead).toString('utf8');
+  } finally {
+    closeSync(fd);
+  }
+}
+
 const CRON_HEALTH = '*/5 * * * * cd /home/ubuntu/flowweb && /usr/bin/node scripts/check-collab-health.mjs >> .data/collab-health.log 2>&1';
 const CRON_DUMP = '17 3 * * * cd /home/ubuntu/flowweb && PATH=/usr/bin:/bin /usr/bin/bash scripts/pg-dump-daily.sh >> .data/pg-dump-daily.log 2>&1';
 const CRON_BASE = '47 3 * * * cd /home/ubuntu/flowweb && PATH=/usr/bin:/bin /usr/bin/bash scripts/pg-basebackup-daily.sh >> .data/pg-basebackup-daily.log 2>&1';
@@ -99,6 +136,48 @@ export class OpsService {
       this.charter(),
     ]);
     return { health, backups, disk, archive, process, cron, charter };
+  }
+
+  async readLog(name: string): Promise<OpsLogResult> {
+    if (!Object.prototype.hasOwnProperty.call(OPS_LOG_FILES, name)) throw new BadRequestException('未知日志');
+    const logName = name as OpsLogName;
+    const rel = OPS_LOG_FILES[logName];
+    // 词法防线：先按白名单相对路径解析，再对齐文件名。
+    const dataDir = path.resolve(this.deps.root, '.data');
+    const lexical = path.resolve(this.deps.root, rel);
+    if (!lexical.startsWith(dataDir + path.sep) || path.basename(lexical) !== path.basename(rel)) throw new BadRequestException('日志路径逃逸');
+    // realpath 防线：词法通过也可能是指向别处的符号链接。
+    let dataReal: string;
+    let resolved: string;
+    try {
+      dataReal = this.deps.realpathFn(dataDir);
+      resolved = this.deps.realpathFn(lexical);
+    } catch (e) {
+      if ((e as { code?: string })?.code === 'ENOENT') return { name: logName, content: '', missing: true, truncated: false, truncatedBy: null };
+      throw e;
+    }
+    if (!resolved.startsWith(dataReal + path.sep) || path.basename(resolved) !== path.basename(rel)) throw new BadRequestException('日志路径逃逸');
+
+    const { size } = this.deps.statFn(resolved);
+    let content = this.deps.readFileFn(resolved, { tailBytes: LOG_TAIL_BYTES });
+    let truncatedBy: 'bytes' | 'lines' | null = size > LOG_TAIL_BYTES ? 'bytes' : null;
+    if (size > LOG_TAIL_BYTES) {
+      // 尾读窗口首行是半行：丢到第一个 \n 之后；无换行说明整段只有一行且被截了。
+      const nl = content.indexOf('\n');
+      content = nl < 0 ? '' : content.slice(nl + 1);
+    }
+    let lines = content.split('\n');
+    if (lines.length > LOG_TAIL_LINES) {
+      lines = lines.slice(-LOG_TAIL_LINES);
+      truncatedBy ??= 'lines';
+    }
+    // 多字节字符可能让 500 行仍超 262144 字节：从头丢整行到不超。
+    while (Buffer.byteLength(lines.join('\n'), 'utf8') > LOG_TAIL_BYTES && lines.length > 0) {
+      lines.shift();
+      truncatedBy ??= 'bytes';
+    }
+    content = lines.join('\n');
+    return { name: logName, content, missing: false, truncated: truncatedBy !== null, truncatedBy };
   }
 
   private async health(): Promise<OpsProbe<{ mtimeMs: number; ageSeconds: number }>> {
