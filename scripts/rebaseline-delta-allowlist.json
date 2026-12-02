@@ -257,6 +257,12 @@
         }
       },
       {
+        "key": "RefundObligation_intentRowId_execSeq_key",
+        "def": {
+          "indexdef": "CREATE UNIQUE INDEX \"RefundObligation_intentRowId_execSeq_key\" ON public.\"RefundObligation\" USING btree (\"intentRowId\", \"execSeq\")"
+        }
+      },
+      {
         "key": "VideoProject_pkey",
         "def": {
           "indexdef": "CREATE UNIQUE INDEX \"VideoProject_pkey\" ON public.\"VideoProject\" USING btree (id)"
@@ -566,6 +572,14 @@
           "data_type": "text",
           "column_default": null
         }
+      },
+      {
+        "key": "RefundObligation.deleteWalSeq",
+        "def": {
+          "is_nullable": "NO",
+          "data_type": "bigint",
+          "column_default": null
+        }
       }
     ],
     "constraints": [
@@ -689,6 +703,12 @@
         "key": "Media_teamId_bindCommandId_key",
         "def": {
           "indexdef": "CREATE UNIQUE INDEX \"Media_teamId_bindCommandId_key\" ON public.\"Media\" USING btree (\"teamId\", \"bindCommandId\")"
+        }
+      },
+      {
+        "key": "RefundObligation_intentRowId_execSeq_deleteWalSeq_key",
+        "def": {
+          "indexdef": "CREATE UNIQUE INDEX \"RefundObligation_intentRowId_execSeq_deleteWalSeq_key\" ON public.\"RefundObligation\" USING btree (\"intentRowId\", \"execSeq\", \"deleteWalSeq\")"
         }
       },
       {
