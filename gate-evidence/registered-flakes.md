@@ -256,3 +256,13 @@
   （`1f0a24c8`）。修复后实测量级 0.79–1.19（约 21% 余量），目标文件 5 连跑全绿。
   教训：串行两段式微基准在共享 runner 上必有顺序偏置——凡「A 是否快于 B」类断言，
   必须预热+交替，否则单侧负载窗即假红。同族再红（同用例）→ 改 per-path 中位数，禁调 1.5× 界。
+
+- 2026-12-02（admin-ops 批 CI 第三红——**非 flake：测试桩未抽干 stdin，SIGPIPE 抢跑**）：
+  `scripts/deploy-sh-bits-only.test.mjs` C1 用例（install 的 ssh 桩 255 ⇒ 函数须非零退出）在 CI 红，
+  actual 显示 `tar: Child returned status 141`（SIGPIPE）。根因=`ssh`/`scp` 桩只解析参数立即返回，
+  不消费 stdin；`tar czf - | ssh …` 形态下上游 tar 写已关闭管道即 141，`set -eo pipefail` 抢在
+  `pnpm install` 判断之前中止，断言自然落空。本机小夹具 tar 常在桩退出前写完，故 18/18 恒绿；
+  CI 快机必现。零代码交叠（该文件最后改动 `ce62f8bd`，Y7 批；本批未触 deploy 面）。
+  **处置=修测试装置**（`bb601554`）：桩首句 `cat >/dev/null 2>&1 || true` 抽干 stdin，断言零改动；
+  5 连跑绿。教训：凡 stub 会被 `cmd | stub` 管道使用，必须显式抽干 stdin，否则 SIGPIPE(141) 在
+  快速环境上会先于被测逻辑触发。
