@@ -1180,17 +1180,21 @@ model MaterializeRun {
 /// RefundObligation（spec §6.3——unique(intentRowId,execSeq)+reversesId 幂等：exact settle row 逆转；
 /// 不依据客户端 doc 字段或过期 worker 状态）。#11 退款路径：EXEC_FINALIZE 义务收口链消费（T26 生成面
 /// /T23 sweeper 消费面——迟到旧义务（pinned execSeq）对换代行 0 命中=让位零资金动作）。
+/// 义务代（deleteWalSeq）：唯一键扩到 (intentRowId,execSeq,deleteWalSeq)——同一 intent 的第二次删除
+/// 携带不同 walSeq=插入新义务行，旧代义务不被覆盖。
 model RefundObligation {
   id           String   @id @default(cuid())
   intentRowId  String
   execSeq      BigInt
   reversesId   String
   creditAmount Int
+  /// 产生本义务的那次 NODE_DELETED 的 walSeq（义务代——同一 intent 的第二次删除靠它插入新行）
+  deleteWalSeq BigInt
   state        String   @default("PENDING")
   createdAt    DateTime @default(now()) @db.Timestamptz(3)
   updatedAt    DateTime @updatedAt @db.Timestamptz(3)
 
-  @@unique([intentRowId, execSeq])
+  @@unique([intentRowId, execSeq, deleteWalSeq])
 }
 
 /// StorageReservation（spec §6.3 资源回收——上传配额预留状态机；Y1c T23 迁移三）：

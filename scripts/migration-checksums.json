@@ -28,5 +28,8 @@
   },
   "20261126120000_y6_restore_identity": {
     "migration.sql": "89b13fa9bc0fb7edefec6fc1df2080586e0521a1a8b3a85f787c432180f91af8"
+  },
+  "20261202153016_a3_refund_obligation_delete_gen": {
+    "migration.sql": "5b9695b85d234a0d09c0107219497006ebfbb05c45eb6cb1b64a9d552b48266d"
   }
 }
