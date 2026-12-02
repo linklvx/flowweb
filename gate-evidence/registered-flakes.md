@@ -241,3 +241,18 @@
   处置=CI 侧 rerun-failed-jobs（同族先例 rerun 即绿）；连续三红升级调查；禁调硬门阈值。
 
 - 2026-11-30（新机首装 gate-collab 暴露——**非 flake：Y4a 批漏删的陈旧用例**）：`apps/web/e2e/collab-recovery.e2e.spec.ts` 的 **S7 用例**（编辑器打开→杀 API→编辑触保存失败红点→重启重试回已保存）断言的 `data-testid="save-state-dot"` 已在 Y4a 批 commit `283446c9`（REST autosave 退场——`EditorTopBar.tsx` 头注明载 SAVE_DOT 状态点与 onManualRetry 随链删除）中整链移除；`editorStore.test.ts` 同批断言 `saveState` 为 undefined。该用例最后一次改动=2026-10-11 `59734a13`（Y0b-3），Y4a 删除 SAVE_DOT 未连带退役。**为何长期未暴露**：CI `e2e-collab` job 是 `workflow_dispatch`-only（`if: github.event_name == 'workflow_dispatch'`），从不随 push 自动跑；本地 `deploy.sh` preflight 的 gate-collab 才每次执行。**处置**：按用户裁定删除 S7 用例整块（注释头+测试体）——删除后全套 gate-collab 复跑验证 S8/S9 等其余用例不受影响；helper（killApi/startApi/currentNodeIds/waitForNewNode/addNodeViaMenu）均有其他用例引用，零孤儿。**同类风险**：Y4a 若还有别的 e2e 依赖已删 testid，只会在下次 gate-collab 暴露——登记在此供后续排查。
+
+- 2026-12-02（admin-ops 批 push CI——**非纯 flake：耗时断言顺序偏置，已根修**）：
+  `apps/web/src/stores/projectCanvas.increment.test.ts`「带复用投影短于同夹具全量重建对照」
+  同一行（:248 `expect(reuseMs).toBeLessThan(fullMs * 1.5)`）在 CI 三次运行里红两次
+  （比值 1.59× / 2.11×），另一次是同文件族外的 `canvasStore.t25b-binding` + `CanvasView.theme-perf`
+  两例（本机全量重跑 403/403 绿、单独跑 3/3 绿）。升级调查（连续三红纪律）结论：
+  **该用例测量方法有结构缺陷**——复用路径先跑（冷 JIT）、对照路径后跑（已热），偏置方向恰好
+  抬高比值；作者自记量级=复用 0.9ms/轮 vs 对照 0.7ms/轮（比值 1.29，对 1.5× 界只剩 16% 余量），
+  4 核 runner 上任一负载/GC 窗落在单侧即击穿。零代码交叠证据=该文件最后一次改动
+  `89f41bf0`（2026-11-18，Y2 批），本批 13 笔零触碰 web canvas 域；本机三连跑全绿。
+  **处置=根修测量方法而非放宽判据**：预热双路（`runReuse(); runFull(); runReuse(); runFull();`）
+  + 交替计时（单循环 20 轮，两路各自 `performance.now()` 计时），1.5× 量级界与语义不变
+  （`1f0a24c8`）。修复后实测量级 0.79–1.19（约 21% 余量），目标文件 5 连跑全绿。
+  教训：串行两段式微基准在共享 runner 上必有顺序偏置——凡「A 是否快于 B」类断言，
+  必须预热+交替，否则单侧负载窗即假红。同族再红（同用例）→ 改 per-path 中位数，禁调 1.5× 界。
