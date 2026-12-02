@@ -2,7 +2,7 @@
 
 > **一句话定义**：Y6 的 A3 判定（资金事务内 `lockBalance` 之后认 `NodeLifecycle` 当前行）已在代码里；本批只补它留下的那一个洞——`RefundObligation` 的 `unique(intentRowId, execSeq)` 在同一 intent 的第二次删除时静默吞掉新义务，使该笔冻结失去「删除义务即时收口」通道，直到执行完成或心跳停摆。
 
-**本批的版本史**：v1 草稿（含 `@default(0)` 与三例测试）→ 独立评审挖出八处硬伤 → v2（用户 2026-12-02 定案）：`deleteWalSeq` 改**必填无默认值**（默认值会让漏传静默成功，那正是本批要关掉的失败方式）、补 `RefundObligationRow`/`Object.keys` 断言的同步改、补两例测试（两代同 PENDING 只退一次、走清扫器钉生产路径传值）、MIN_TOTAL 按 `it` 实数而非预填。
+**本批的版本史**：v1 草稿（含 `@default(0)` 与三例测试）→ 独立评审挖出八处硬伤 → v2（用户 2026-12-02 定案）：`deleteWalSeq` 改**必填无默认值**（默认值会让漏传静默成功，那正是本批要关掉的失败方式）、补 `RefundObligationRow`/`Object.keys` 断言的同步改、补两例测试（两代同 PENDING 只退一次、走清扫器钉生产路径传值）、MIN_TOTAL 按 `it` 实数而非预填。→ v3（用户 2026-12-02 收口方案）：用例 1 断言前移（先钉槽位被烧掉，否则旧实现下最终断言也绿）、用例 4/5 时间锚写死（含 `LifecycleObligation.createdAt`）、迁移 SQL 收成单一形态（不许「可空列 + SET NOT NULL」，不许为此登记豁免）、allowlist 预期 diff 写死为三处增减。
 
 ## §0 本批的边界（先读这段，它决定其余各节读法）
 
@@ -79,7 +79,13 @@ model RefundObligation {
 | `LifecycleObligation.id` | 义务可从帧前缀重建，重建会换 id ⇒ 同一次删除被再插一笔义务 |
 | 反查 `lifecycleSeq` | 同帧内先删后恢复时两行 `NodeLifecycle` 共享一个 `walSeq`（`deriveLifecycleWrites` 93-114 行都写 `frame.walSeq`），按 walSeq 反查会命中两行。而 `EXEC_FINALIZE` 只由删除发出，`(projectId, nodeId, kind, walSeq)` 已把这一代删除定成一行——直接存这行的 walSeq 即可 |
 
+**为什么 `execSeq` 必须留在键里**：同一次删除期间若发生 rearm（新的执行代），重放必须能给新执行代再插一行；只留 `(intentRowId, deleteWalSeq)` 会把新代冻结再次吞掉。
+
 **`reversesId` 继续不是唯一列**：两代义务在收口前都先写 `intent:${id}` 占位，给它加唯一约束会让第二代插不进去。真正防双退的是收口事务里的 `RUNNING ∧ execSeq` CAS 加台账 `reversesId` 反连接。
+
+**同一次 drain 里两代都 `PENDING` 时钱只动一次**：先处理的那行命中 `RUNNING ∧ execSeq` CAS，写出 release 并把 intent 打成 `FAILED`；后处理的那行在 `team-credit.service.ts:423-426` 的前置检查里看见已非 `RUNNING`，零资金 `SETTLED`。`:472` 事务内 CAS 0 命中是并发形态，那一行暂时留在 `PENDING`，下一轮前置检查再结清——扩键之前就有的行为，本批不改 drain（详见 §9 风险 4）。
+
+**写入面是封闭的**：生产只有 `team-credit.service.ts:384` 一处 `createMany`；`refundObligation.create` 是 10 个文件 11 处；`intentRowId_execSeq` 复合输入是 2 个文件 4 处；无裸 SQL 插入。
 
 **既有 11 处 `create` 与 4 处 `intentRowId_execSeq` 按 §6.2 清单改，值用非零 bigint**（与帧序号从 1 起的事实一致；用 `0n` 会与「恢复对齐零义务」的哨兵语义混淆）。
 
@@ -176,7 +182,7 @@ cd apps/api && pnpm exec prisma migrate dev --create-only --name a3_refund_oblig
 
 （`deployment-db-baseline.md` 的「`migrate dev --create-only` 人工合并纪律」：生成后人工审阅，剔除无关 DROP INDEX——本项目历史上 `migrate dev` 产物附带过无关 DDL。）
 
-预期生成的 DDL（审阅基线）：
+预期生成的 DDL（审阅基线，**唯一允许的形态**）：
 
 ```sql
 ALTER TABLE "RefundObligation" ADD COLUMN "deleteWalSeq" BIGINT NOT NULL;
@@ -185,6 +191,8 @@ DROP INDEX "RefundObligation_intentRowId_execSeq_key";
 CREATE UNIQUE INDEX "RefundObligation_intentRowId_execSeq_deleteWalSeq_key"
   ON "RefundObligation"("intentRowId", "execSeq", "deleteWalSeq");
 ```
+
+生成物若被拆成「先可空列，再 `ALTER COLUMN … SET NOT NULL`」，**合成这一条** `ADD COLUMN … NOT NULL`——`ADD COLUMN … NOT NULL` 不命中 `check-migration-additive.mjs:34` 的 `SET NOT NULL` 破坏式正则，故不需要登记豁免。本批**不往 `EXEMPTIONS` 加任何条目**。
 
 **`NOT NULL` 无默认值时，若表里有行这条 ALTER 会直接失败**——这正是 §5.1 前置存在的理由，也是「无默认值」的机械代价。生成物若带上 `DEFAULT 0`，审阅时删掉（§3.2）。
 
@@ -209,7 +217,7 @@ CREATE UNIQUE INDEX "RefundObligation_intentRowId_execSeq_deleteWalSeq_key"
 
 | 门 | 预计表现 | 处置 |
 |---|---|---|
-| `check-rebaseline-delta` | 新增一列 + 唯一索引名变化 ⇒ 三向 allowlist 不闭合，**exit 1** | 见 §5.2 第 4 步 |
+| `check-rebaseline-delta` | 新增一列 + 唯一索引名变化 ⇒ 三向 allowlist 不闭合，**exit 1** | 见 §5.2 第 4 步；`--update` 后预期 diff 恰三处：`removed.indexes` 加旧索引名、`added.indexes` 加三列索引名、`added.columns` 加 `RefundObligation.deleteWalSeq`（`is_nullable` `NO`、`column_default` `null`）。`column_default` 非 `null` 说明默认值还在，改 SQL 后重放再 `--update`；其他表/组若一起变，停下来查生成物，**不手改门禁脚本** |
 | `check-collab-census` ㉔ 双等价索引 | schema 的唯一声明集合变了（`RefundObligation_intentRowId_execSeq_key` → 三列名）。该组纯静态：`parsePrismaUniques`（`check-collab-census.mjs:353-378`）按 `@@unique` 列集拼名，与 `deployment-db-baseline.md` 的 raw unique 锚比对；`RefundObligation` 在该文档零命中（grep 无结果），故不会撞锚 | 应自洽转绿；若红说明锚文档有未预期的同名条目 |
 | `check-collab-census` ㊲ scope 列闭包 | `RefundObligation` 新增列未登记 | 该组只判字面声明 `projectId`/`teamId` 的模型（`:1820-1873`）；`RefundObligation` 两列皆无，新 BigInt 列在闭包外。应绿 |
 | `check-int-coverage` | 新增一个 int 文件、五例 | **按 X16 纪律同步上调**：276 → 281。**plan 阶段以文件里 `it` 的实数为准**，不预填。注意这与 Y6 §10.3 的「下一笔抬到约 900」**不冲突**——那条是补齐下限到实测量级，本条只是随新增文件记账。新文件必须 `git add` 否则文件集断言红 |
@@ -227,18 +235,29 @@ CREATE UNIQUE INDEX "RefundObligation_intentRowId_execSeq_deleteWalSeq_key"
 
 新建 `apps/api/src/modules/team/team-credit-refund-second-delete.int.spec.ts`（真 PG，与 `team-credit-refund-revived` 同夹具风格）。共五例。
 
-**全部用例的夹具必须显式钉 `createdAt`**（照 `team-credit-refund-revived.int.spec.ts:106-113` 的做法给一个早值）：`drainRefundObligations()` 是全局 `batch = 50`、按 `createdAt asc` 扫描（`team-credit.service.ts:405-410`），共享 dev 库里别的用例留下的 `PENDING` 行会插入批次。`deleteWalSeq` 一律用**非零**值。
+**全部用例的夹具必须显式钉 `createdAt`**（照 `team-credit-refund-revived.int.spec.ts:106-113` 的做法给一个早值）：`drainRefundObligations()` 是全局 `batch = 50`、按 `createdAt asc` 扫描（`team-credit.service.ts:405-410`），共享 dev 库里别的用例留下的 `PENDING` 行会插入批次。**用例 5 的 `LifecycleObligation.createdAt` 同样要钉**——`claim()` 是全局 `ORDER BY createdAt LIMIT 32`，只给 `RefundObligation` 行钉时间不够，不钉这条义务清扫器可能根本 claim 不到它。`deleteWalSeq` 一律用**非零**值。
 
 **用例 1：恢复→再删除，第二代义务能建出并收口**
 
 布景：节点 `n1` 的 `DELETED` 当前行 + 一个 RUNNING intent 已 reserve + 第一代 PENDING 义务（`deleteWalSeq = A`，A 非零）。
-步骤：① 翻 ACTIVE（旧行 `isCurrent=false` + 新 ACTIVE 行）→ drain ⇒ 第一代 `SETTLED`、intent 仍 RUNNING、无 release 台账行。② 翻回 DELETED（新帧 `walSeq = B`，B > A）→ `collectExecFinalize(pid, n1, B)`。③ drain。
+步骤：① 翻 ACTIVE（旧行 `isCurrent=false` + 新 ACTIVE 行）→ drain。② 翻回 DELETED（新帧 `walSeq = B`，B > A）→ `collectExecFinalize(pid, n1, B)`。③ drain。
 
 断言顺序按「最先红」排：
-1. 步骤 ② 返回 **1**（修复前返回 0 —— 本用例的第一条红）；
-2. 该 intent 的 `refundObligation.count` 为 2（修复前 1）；
-3. 第二代的 `deleteWalSeq === B` 且 `state === 'SETTLED'`；
-4. intent `FAILED`、恰有一条 release、`frozenDelta` 归零。
+
+**步骤 ② 之前（第一次 drain 之后）：**
+1. 第一代义务 `state === 'SETTLED'`——**槽位确实被烧掉了**；
+2. intent `status === 'RUNNING'`——A3 只跳过这一笔，不放款；
+3. `referenceId: intent:${id}` 的 `release` 台账行数为 **0**。
+
+**步骤 ② 之后：**
+4. `collectExecFinalize` 返回 **1**（修复前返回 0 —— 本用例的第一条红）；
+5. 该 intent 的 `refundObligation.count` 为 2（修复前 1）；新行 `deleteWalSeq === B` 且 `state === 'PENDING'`。
+
+**最终 drain 之后：**
+6. 第二代 `SETTLED`、intent `FAILED`；
+7. `referenceId: intent:${id}` 的 `release` 恰一条，且**同一 `referenceId` 上 `frozenDelta` 之和为 0**。
+
+第 1-3 条不可省：若第一次 drain 没把第一代收成 `SETTLED`、intent 仍 `RUNNING`，旧实现下第二轮靠新键也能插行，最终断言照样绿——测不到本批要修的失败。归零看这一笔 `referenceId`，不看整个团队的冻结合计；夹具用独立团队；`lifecycleSeq` 每翻一行加一，同一时刻只有一条 `isCurrent`。
 
 **用例 2：同一代重复 collect 仍幂等**
 
@@ -252,7 +271,9 @@ CREATE UNIQUE INDEX "RefundObligation_intentRowId_execSeq_deleteWalSeq_key"
 
 同一 intent 先 `collect(A)` **不 drain**，然后恢复、再删除、`collect(B)`——此刻两代都是 `PENDING`，当前行是 `DELETED`。然后 drain 一次。
 
-期望：**恰好一条 release**、`frozenDelta` 归零、intent `FAILED`、两行义务都 `SETTLED`。
+**两代 `createdAt` 都钉在 `2020-01-01`，第一代早于第二代**（`…T00:00:00Z` / `…T00:00:01Z`）。**drain 之前先断言两行都是 `PENDING`**，再只调一次 `drainRefundObligations()`。
+
+期望：**恰好一条 release**、该 `referenceId` 的 `frozenDelta` 之和为 0、intent `FAILED`、两行义务都 `SETTLED`。
 
 这一例钉住扩键没有引入双退：drain 按 `createdAt asc` 收第一代（`RUNNING ∧ execSeq` CAS 命中 ⇒ FAILED + release），第二代随后撞上同一 CAS 的 0 命中 ⇒ 走「让位」档零资金 `SETTLED`（`team-credit.service.ts:423-427`）。扩键之后这个状态是正常可达的，必须显式覆盖。
 
@@ -301,7 +322,7 @@ cd apps/api && DATABASE_URL="…" pnpm exec vitest run -c vitest.int.config.ts \
 
 ## §8 验收
 
-1. 新 int 五例绿；用例 1 与用例 5 在修复前必红（先写测试后改代码，红相须记录）。用例 1 的红是「返回 0」；用例 5 的红是「`deleteWalSeq` 列不存在 / 传错值」。
+1. 新 int 五例绿；用例 1 与用例 5 在修复前必红（先写测试后改代码，红相须记录）。用例 1 的红是「第二轮 collect 返回 0、义务数停在 1」（其前置三条断言第一代已 `SETTLED`、intent 仍 `RUNNING`、release 0 行在旧实现下应为绿——它们的作用是证明槽位确实被烧掉，不是红相本身）；用例 5 的红是「`deleteWalSeq` 列不存在 / 传错值」。
 2. 五个既有 int 文件（§6.3 命令里的后四个 + 新文件自身）全绿，`team-credit-refund-revived` 的四条 A3 断言不变。
 3. `pnpm verify` 全量 36 步绿（含 `check-rebaseline-delta`、`check-collab-census` 37/37、`check-migration-immutability` 含新目录、`check-fresh-replay`）。
 4. 迁移在本地库 `migrate deploy` 通过；`check-migration-additive` 对该迁移输出 WARNING 已实跑贴出；迁移前 `SELECT count(*)` 的实测值已记录。
