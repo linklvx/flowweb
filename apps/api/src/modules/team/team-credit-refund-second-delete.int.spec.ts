@@ -1,18 +1,17 @@
-// apps/api/src/modules/team/team-credit-refund-second-delete.int.spec.ts —— A3 义务代插槽红测（Task 1）
-// 本批缺陷：RefundObligation 唯一键 (intentRowId, execSeq)——节点「删除→恢复→再删除」时，
-// 第二轮 collectExecFinalize 的 createMany(skipDuplicates) 命中旧键插入 0 行，冻结永远拿不到释放。
-// 修复（后续任务）：唯一键扩成 (intentRowId, execSeq, deleteWalSeq)，deleteWalSeq=产生义务的那次
-// NODE_DELETED 的 walSeq（义务代）。
+// apps/api/src/modules/team/team-credit-refund-second-delete.int.spec.ts —— A3 义务代插槽（真库五例）
+// 缺陷形态：RefundObligation 的唯一键若只是 (intentRowId, execSeq)，节点「删除→恢复→再删除」时第二轮
+// collectExecFinalize 的 createMany(skipDuplicates) 命中旧键插入 0 行，该笔冻结拿不到删除义务的即时释放。
+// 唯一键=(intentRowId, execSeq, deleteWalSeq)；deleteWalSeq=产生该义务的那次 NODE_DELETED 的 walSeq
+// （义务代）——同一 intent 的第二次删除带不同的 walSeq，因此能插入新行。
 //
-// 本文件红相记录（Task 1 对着未改实现写）：所有 collectExecFinalize 调用两参；读 deleteWalSeq 处用
-// `as unknown as { deleteWalSeq?: bigint }` cast——旧实现读到 undefined ⇒ 断言红而非编译红。
-// Task 4 已同步：调用全部三参、cast 改直读（用例 1/4 第一代 A、第二代 B；用例 2/3 同代 B）。
-// 五例（旧实现下预期红相）：
-//  1 恢复→再删除：第一次 drain 收第一代 SETTLED 且零资金动作（绿）；第二轮 collect 返回 0（红）。
-//  2 同代幂等：两次 collect ⇒ 1/0、恰 1 行（绿——旧实现本来就同代幂等）。
-//  3 两节点同 deleteWalSeq：各 collect 各 1 行、共 2 行（绿——旧键下退化为「两节点各 collect 一次」）。
-//  4 只退一次：第二轮 collect 返回 0、只有一行义务 ⇒「两行都 PENDING」前置断言即失败（红）。
-//  5 走清扫器（生产路径）：RefundObligation.deleteWalSeq 为 undefined（红）。
+// 五例：
+//  1 恢复→再删除：第一次 drain 把第一代收成 SETTLED（槽位确实被烧掉）、intent 仍 RUNNING、零资金动作；
+//    第二轮 collect 返回 1、义务两行；最终 drain 后第二代 SETTLED、intent FAILED、恰一条 release、
+//    该 referenceId 上 frozenDelta 之和为 0。
+//  2 同代幂等：同 deleteWalSeq 两次 collect ⇒ 1/0、恰 1 行。
+//  3 两节点同 deleteWalSeq：各 collect 各 1 行、共 2 行（键是三元组，不是 deleteWalSeq 独占）。
+//  4 只退一次：两代同时 PENDING，一次 drain 只动一笔钱。
+//  5 走清扫器（生产路径）：义务行的 deleteWalSeq 必须等于该 LifecycleObligation 自己的 walSeq。
 //
 // 夹具纪律：所有义务行显式钉 createdAt 早值——drainRefundObligations 是全局 batch=50、createdAt asc
 // 扫描；LifecycleObligation 的 claim 是全局 ORDER BY createdAt LIMIT 32——义务行同样要钉，否则共享
