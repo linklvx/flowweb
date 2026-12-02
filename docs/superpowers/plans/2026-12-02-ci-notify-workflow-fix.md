@@ -55,7 +55,7 @@
 - Consumes: 无
 - Produces: workflow 脚本正文含 `const run = context.payload.workflow_run;` 且不含 `github.event.`；`scripts/ci-notify-workflow.test.mjs` 导出四条 `node:test` 用例，被 Task 2 点名进 verify 链
 
-**背景（实施者需要知道的）**：`actions/github-script@v7` 注入的 `github` 是 Octokit 客户端实例（有 `.rest` / `.paginate` / `.graphql`），**没有 `.event`**。webhook 载荷在 `context.payload` 上。当前脚本正文第 23 行读 `github.event.workflow_run`，必然得到 `undefined`，下一行 `run.run_number` 抛 TypeError。
+**背景（实施者需要知道的）**：`actions/github-script@v7` 注入的 `github` 是 Octokit 客户端实例（有 `.rest` / `.paginate` / `.graphql`），**没有 `.event`**。webhook 载荷在 `context.payload` 上。当前脚本正文第 23 行读 `github.event.workflow_run`，在读取 `.workflow_run` 属性时即抛 TypeError（`Cannot read properties of undefined (reading 'workflow_run')`），`run` 从未赋值。
 
 - [ ] **Step 1: 记录基线（改动前）**
 
