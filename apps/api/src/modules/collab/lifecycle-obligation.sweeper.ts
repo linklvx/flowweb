@@ -11,7 +11,7 @@
 //    ②ArtifactProjection 投递前拦截=该节点 pending/projecting 行置 orphaned（投递主拦截在
 //      deliverArtifact fence——此处收尾在飞行，退款走 poller/R3 既有链非本 sweeper）。
 //  - **EXEC_FINALIZE → RefundObligation 收口**（Y1c T23 接线——T22 期留 T23 位）：collect
-//    （该节点在飞 RUNNING 意图逐行义务化——unique(intentRowId,execSeq) 幂等）+drain（pinned
+//    （该节点在飞 RUNNING 意图逐行义务化——unique(intentRowId,execSeq,deleteWalSeq) 同代幂等）+drain（pinned
 //    代际命中=FAILED+release 精确逆转 exact reserve 行；迟到旧义务 pinned 对换代行 0 命中=让位
 //    零资金动作——spec §6.3 退款 fencing；资金主体=TeamCreditService.collectExecFinalize/
 //    drainRefundObligations，本 sweeper 只做义务出队与驱动）。
@@ -155,7 +155,7 @@ export class LifecycleObligationSweeper implements OnApplicationShutdown {
   private async execute(row: { id: string; kind: string; projectId: string; nodeId: string; walSeq: bigint }): Promise<boolean> {
     if (row.kind === 'FEED_TOMBSTONE') return this.executeFeedTombstone(row.projectId, row.nodeId, row.walSeq);
     if (row.kind === 'NODE_DELETED') return this.executeNodeDeletedCleanup(row.projectId, row.nodeId);
-    if (row.kind === 'EXEC_FINALIZE') return this.executeExecFinalize(row.projectId, row.nodeId);
+    if (row.kind === 'EXEC_FINALIZE') return this.executeExecFinalize(row.projectId, row.nodeId, row.walSeq);
     return false;   // 结构性不可达（claim 已滤 kind）
   }
 
@@ -165,7 +165,7 @@ export class LifecycleObligationSweeper implements OnApplicationShutdown {
    *  Y6 T13-A（spec §3.3.11 表三 / Ruling 9）：先一把短事务判当前行（lockProject→读→提交），**提交之后**
    *  才进资金面——持锁期间禁调 teamCredit.*（防与「退款等生命周期行」的债权事务成环）。ACTIVE 档只跳
    *  collectExecFinalize；drainRefundObligations 无条件调（队列继续转，A3 判定在资金事务内兜底）。 */
-  private async executeExecFinalize(pid: string, nodeId: string): Promise<boolean> {
+  private async executeExecFinalize(pid: string, nodeId: string, deleteWalSeq: bigint): Promise<boolean> {
     if (!pid) return true;
     if (!this.teamCredit) return false;
     const revived = await this.prisma.$transaction(async (tx) => {
@@ -179,7 +179,7 @@ export class LifecycleObligationSweeper implements OnApplicationShutdown {
     if (revived) {
       lifecycleObligationSkippedTotal.inc({ kind: 'EXEC_FINALIZE', reason: 'node-revived' });
     } else {
-      created = await this.teamCredit.collectExecFinalize(pid, nodeId);
+      created = await this.teamCredit.collectExecFinalize(pid, nodeId, deleteWalSeq);
     }
     const drained = await this.teamCredit.drainRefundObligations();
     this.logger.log(`[obligation] EXEC_FINALIZE node=${nodeId}：collect ${created} 行义务化，drain settled=${drained.settled} collected=${drained.collected}`);

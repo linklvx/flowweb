@@ -368,14 +368,15 @@ export class TeamCreditService {
 
   // ═══ Y1c T23（spec §6.3 退款义务——EXEC_FINALIZE 消费面）：RefundObligation collect/drain ═══
   // 纪律（shared execution-chain.ts §5 LIFECYCLE_OBLIGATION_REFUND_PATH）：删除节点的在飞
-  // GenerationIntent 资金收口=精确业务记录逆转——unique(intentRowId,execSeq) 幂等+reversesId 指向
+  // GenerationIntent 资金收口=精确业务记录逆转——unique(intentRowId,execSeq,deleteWalSeq) 同代幂等+reversesId 指向
   // exact 台账行；**不依据客户端 doc 字段或过期 worker 状态**（资金记录=台账行本身）。
 
   /** collect（EXEC_FINALIZE 义务落地）：节点在飞（RUNNING）意图逐行义务化——创建 PENDING
    *  RefundObligation（pinned execSeq=执行代际族锚；creditAmount=creditCost 快照〔提示值——
    *  实际逆转金额恒以台账 exact reserve 行为准〕；reversesId 先落 `intent:<id>` 占位、drain 时回填
-   *  exact 台账行 id）。幂等：unique(intentRowId,execSeq)+skipDuplicates——重复 collect 零新行。 */
-  async collectExecFinalize(projectId: string, nodeId: string): Promise<number> {
+   *  exact 台账行 id）。幂等：unique(intentRowId,execSeq,deleteWalSeq)+skipDuplicates——同代重复
+   *  collect 零新行，跨代各建一行。 */
+  async collectExecFinalize(projectId: string, nodeId: string, deleteWalSeq: bigint): Promise<number> {
     const running = await this.prisma.generationIntent.findMany({
       where: { projectId, nodeId, status: 'RUNNING' },
       select: { id: true, execSeq: true, creditCost: true },
@@ -385,11 +386,12 @@ export class TeamCreditService {
       data: running.map((i) => ({
         intentRowId: i.id,
         execSeq: i.execSeq,
+        deleteWalSeq,
         reversesId: `intent:${i.id}`,   // 占位（幂等键族纪律同 `intent:` 前缀）——drain 回填 exact 行
         creditAmount: i.creditCost,
         state: 'PENDING',
       })),
-      skipDuplicates: true,   // unique(intentRowId,execSeq)——重扫/崩溃窗重放恰一次
+      skipDuplicates: true,   // unique(intentRowId,execSeq,deleteWalSeq)——同代重扫恰一次，跨代各建一行
     });
     return r.count;
   }
