@@ -275,14 +275,15 @@ mkdir -p "$TMP/src/apps/api/prisma/migrations" "$TMP/src/apps/api/dist" "$TMP/sr
 : > "$TMP/src/pnpm-lock.yaml"
 KEY=/tmp/fake-key; SERVER=fake-server; REMOTE_DIR=/home/ubuntu/flowweb
 MIGRATION_HEAD="$HEAD"; BITS_SRC="$TMP/src"; BITS_ONLY=1; SWITCHED=0; SWITCH_BEGUN=0
-ssh() { local cmd="\${!#}"; case "$cmd" in
+# ssh/scp 桩必须抽干 stdin：tar czf - | ssh 形态下，桩立即返回会让 tar 吃到 SIGPIPE(141)，pipefail 抢在 install 判断之前中止——CI 快机必现、本机小数据常写完才遇
+ssh() { cat >/dev/null 2>&1 || true; local cmd="\${!#}"; case "$cmd" in
   *"systemctl show"*) echo inactive ;;
   *"SELECT migration_name"*) echo "$HEAD" ;;
   *"df --output=pcent"*) echo "40" ;;
   *"pnpm install --frozen-lockfile"*) return 255 ;;
   *) : ;;
 esac; }
-scp() { :; }
+scp() { cat >/dev/null 2>&1 || true; }
 pnpm() { :; }
 npx() { :; }
 node() { :; }
