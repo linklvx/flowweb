@@ -15,20 +15,20 @@
 `actions/github-script@v7` 注入的 `github` 是 **Octokit 客户端实例**：有 `.rest`、`.paginate`、`.graphql`，**没有 `.event`**。因此 `.github/workflows/ci-notify.yml` 脚本正文的第 23 行：
 
 ```js
-const run = github.event.workflow_run;   // github.event === undefined ⇒ run === undefined
+const run = github.event.workflow_run;   // github.event === undefined ⇒ 读取 .workflow_run 即抛错，run 从未赋值
 ```
 
-下一行 `run.run_number` 必然抛 TypeError。CI 日志实证（run 46804996032 的 notify job 注解）：
+抛错就发生在第 23 行本身：读取 `workflow_run` 属性时即抛 TypeError，`run.run_number` 从未被执行到。CI 日志实证（run 46804996032 的 notify job 注解）：
 
 ```
 failure | Unhandled error: TypeError: Cannot read properties of undefined (reading 'workflow_run')
 ```
 
-**已核实不是其它形态**：`github-script` 把 webhook 载荷放在 `context.payload`。脚本里 `context.repo` 在同一对象的另一字段上被使用（第 25-26、31、33 行），说明 `context` 本身可用——但注意：**第 23 行抛错后脚本即中止，那几行本次失败日志里并未执行到**，它们只是既有代码，不是「已运行且正常」的证据。
+**已核实不是其它形态**：`github-script` 把 webhook 载荷放在 `context.payload`。脚本里 `context.repo` 在同一对象的另一字段上被使用（第 26（两处）、31、33 行），说明 `context` 本身可用——但注意：**第 23 行抛错后脚本即中止，那几行本次失败日志里并未执行到**，它们只是既有代码，不是「已运行且正常」的证据。
 
 ## §3 不动的部分（明确边界）
 
-- **`if:` 条件一字不改**。第 13-17 行的 `github.event.workflow_run.conclusion` / `.head_branch` 是 **Actions 表达式上下文**（由 runner 求值，不是 JS），该上下文里 `github.event` 是正确的 webhook 载荷。整文件禁 `github.event.` 会把这几行正确代码一起判红——所以静态测试只扫 `script:` 正文。
+- **`if:` 条件一字不改**。第 14-17 行的 `github.event.workflow_run.conclusion` / `.head_branch` 是 **Actions 表达式上下文**（由 runner 求值，不是 JS），该上下文里 `github.event` 是正确的 webhook 载荷。整文件禁 `github.event.` 会把这几行正确代码一起判红——所以静态测试只扫 `script:` 正文。
 - 通知语义不变：`failure`、`timed_out`、`cancelled` 三种结论 + `head_branch == 'master'` 都通知。
 - 幂等策略不变：按 title 找单条 tracking issue，有则评论、无则新建。
 - `cancelled` 那条注释文案不变（"可能为 concurrency cancel-in-progress 被新 push 取代"）。
@@ -89,7 +89,7 @@ const run = context.payload.workflow_run;
 ## §9 验收
 
 1. `node --test scripts/ci-notify-workflow.test.mjs` 绿（含空提取自证）。
-2. 反向对照：把第 23 行临时改回 `github.event.workflow_run`，测试必须红——证明断言真的钉住了这一处。
+2. 反向对照的**红**已在实现时对未修改的 yml 演示过：预期 tests 4 / pass 2 / fail 2，其中 ① ② 红。该证据记录在实现记录里，本验收不再重演（重演需手工改回再改回，有把修复留在工作树外的风险）。
 3. `node --test scripts/verify-chain.test.mjs` 绿（36 步序列未变，测试 ⑥ 的列举集合与磁盘一致）。
 4. **`pnpm verify:fast` 不够**：`FAST_PREFIX_LEN = 16`，`scripts-node-test` 是第 35 个 id，在 fast 之外——fast 绿不代表新测试或测试 ⑥ 跑过。验收直接跑第 1、3 条的两个命令；全量 `pnpm verify` 才包含 `scripts-node-test` 这一步。
 5. 推送到 master 后，等下一次 master CI 结束：若 `ci` 为 success，`ci-notify` 应为 **skipped**；若 `ci` 为 failure/timed_out/cancelled，`ci-notify` 应 **success** 且 tracking issue 出现新评论。**这是唯一能证明"通知链路真的活了"的验证**，静态测试只防回归。
