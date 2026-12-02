@@ -220,7 +220,7 @@ CREATE UNIQUE INDEX "RefundObligation_intentRowId_execSeq_deleteWalSeq_key"
 | `check-rebaseline-delta` | 新增一列 + 唯一索引名变化 ⇒ 三向 allowlist 不闭合，**exit 1** | 见 §5.2 第 4 步；`--update` 后预期 diff 恰三处：`removed.indexes` 加旧索引名、`added.indexes` 加三列索引名、`added.columns` 加 `RefundObligation.deleteWalSeq`（`is_nullable` `NO`、`column_default` `null`）。`column_default` 非 `null` 说明默认值还在，改 SQL 后重放再 `--update`；其他表/组若一起变，停下来查生成物，**不手改门禁脚本** |
 | `check-collab-census` ㉔ 双等价索引 | schema 的唯一声明集合变了（`RefundObligation_intentRowId_execSeq_key` → 三列名）。该组纯静态：`parsePrismaUniques`（`check-collab-census.mjs:353-378`）按 `@@unique` 列集拼名，与 `deployment-db-baseline.md` 的 raw unique 锚比对；`RefundObligation` 在该文档零命中（grep 无结果），故不会撞锚 | 应自洽转绿；若红说明锚文档有未预期的同名条目 |
 | `check-collab-census` ㊲ scope 列闭包 | `RefundObligation` 新增列未登记 | 该组只判字面声明 `projectId`/`teamId` 的模型（`:1820-1873`）；`RefundObligation` 两列皆无，新 BigInt 列在闭包外。应绿 |
-| `check-int-coverage` | 新增一个 int 文件、五例 | **按 X16 纪律同步上调**：276 → 281。**plan 阶段以文件里 `it` 的实数为准**，不预填。注意这与 Y6 §10.3 的「下一笔抬到约 900」**不冲突**——那条是补齐下限到实测量级，本条只是随新增文件记账。新文件必须 `git add` 否则文件集断言红 |
+| `check-int-coverage` | 新增一个 int 文件、五例 | **按 X16 纪律同步上调**：276 → 281。**plan 阶段以文件里 `it` 的实数为准**，不预填。注意这与 Y6 §10.3 的「下一笔抬到约 900」**不冲突**——那条是补齐下限到实测量级，本条只是随新增文件记账。新文件必须 `git add` 否则文件集断言红。**勘误（实施期实测）**：该门**不是** `pnpm verify` 的 36 步之一，而在 `scripts/deploy-preflight-int.mjs:34`——它读 `apps/api/int.json`（须先跑全量 int 池），故验收时要分别跑「int 池全量」与「该门」两步 |
 | Prisma client 生成 | `deleteWalSeq` 进类型 | 见 §5.2 第 1 步 |
 
 ### 5.4 历史基线证据文件不动
@@ -324,7 +324,7 @@ cd apps/api && DATABASE_URL="…" pnpm exec vitest run -c vitest.int.config.ts \
 
 1. 新 int 五例绿；用例 1 与用例 5 在修复前必红（先写测试后改代码，红相须记录）。用例 1 的红是「第二轮 collect 返回 0、义务数停在 1」（其前置三条断言第一代已 `SETTLED`、intent 仍 `RUNNING`、release 0 行在旧实现下应为绿——它们的作用是证明槽位确实被烧掉，不是红相本身）；用例 5 的红是「`deleteWalSeq` 列不存在 / 传错值」。
 2. 五个既有 int 文件（§6.3 命令里的后四个 + 新文件自身）全绿，`team-credit-refund-revived` 的四条 A3 断言不变。
-3. `pnpm verify` 全量 36 步绿（含 `check-rebaseline-delta`、`check-collab-census` 37/37、`check-migration-immutability` 含新目录、`check-fresh-replay`）。
+3. `pnpm verify` 全量 36 步绿（含 `check-rebaseline-delta`、`check-collab-census` 37/37、`check-migration-immutability` 含新目录、`check-fresh-replay`）。`check-int-coverage` 不在该 36 步内（见 §5.3 勘误），须先跑全量 int 池再单独跑它。
 4. 迁移在本地库 `migrate deploy` 通过；`check-migration-additive` 对该迁移输出 WARNING 已实跑贴出；迁移前 `SELECT count(*)` 的实测值已记录。
 5. `shared-test` 绿（`RefundObligationRow` 加列 + `Object.keys` 断言 + `uniqueKey` 字面量三处同步）。
 6. 线上无行为变化：`trafficTier` 维持 `dev-test`。
@@ -336,6 +336,9 @@ cd apps/api && DATABASE_URL="…" pnpm exec vitest run -c vitest.int.config.ts \
 - **风险 2**：迁移里 `DROP INDEX` + `CREATE UNIQUE INDEX` 的锁窗。开发测试档、表小、无并发写者，可接受；`check-migration-additive` 会以 WARNING 记录（§5.1）。
 - **风险 3**：Prisma 复合输入名变化会红 tsc。这是**设计内的红**，4 处调用点是封闭集（§6.2）。
 - **风险 4（两代都被 drain 并发扫到时的瞬时 PENDING）**：两代义务被两个进程同时 drain 时，输掉 CAS 的那一行会**暂时留在 `PENDING`**——`drainRefundObligation` 在 CAS 0 命中时直接 `return`，该行要等下一轮开头的「已非 RUNNING」分支才标 `SETTLED`。**钱只动一次**，因为 `lockBalance` 把同一团队串行化了。这是扩键之前就有的行为，本批不改 drain。用例 4 覆盖的是单进程按 `createdAt` 顺序收口，也就是清扫器自己的形态。
+- **风险 5（迁移在滚动部署窗内对新旧代码的兼容性——改档前必须遵守的运行约束）**：`ADD COLUMN … NOT NULL` **无默认值**时，迁移提交后、新二进制重启前的窗口内，**旧 api 的 `collectExecFinalize` 插入会 23502 失败**；sweeper 的 3s 节奏会在约 15s 内把该 `LifecycleObligation` 烧成 `DEAD`，而 `DEAD` 不会重新入队——那一代删除就失去即时收口通道（退回到执行完成/心跳停摆兜底）。
+  `check-migration-additive.mjs:34` 的破坏式正则只匹配 `SET NOT NULL`，**不匹配 `ADD COLUMN … NOT NULL`**，所以这类迁移结构性逃过门禁，不能靠它兜底。
+  本批暴露 ≈ 零：`trafficTier` 是 dev-test、表空、`deploy-guard` 先排 collab 写。**但改档到 production 后，凡「必填无默认」加列必须先停 api 或要求空表 + 零活跃用户的窗口**；本批不改部署流程，只把这条作为改档前的运行约束记录在此。
 - **代价**：一个迁移（要求表为空）、一列（无默认值）、一个入参、共享契约类型与常量、约十处夹具、一个新 int 文件五例。相对「生产上冻结挂到执行完成或进程停摆」，这是必要成本。
 
 ## §10 与既有裁定的关系

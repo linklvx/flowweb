@@ -154,7 +154,7 @@ const DATE_2 = new Date('2020-01-01T00:00:01Z');
     // 步骤 ②：翻回 DELETED（新帧 walSeq=B，B > A）→ collect 第三参传 B
     await flipCurrent(nodeId, 'DELETED', 3n, B);
     const created = await teamCredit.collectExecFinalize(PID, nodeId, B);
-    // 红点（旧键）：unique(intentRowId,execSeq) 命中第一代 ⇒ skipDuplicates 插 0 行
+    // 两列键下此行插 0 行（skipDuplicates 命中第一代）——`toBe(1)` 即本批的判据
     expect(created).toBe(1);
     expect(await prisma.refundObligation.count({ where: { intentRowId: gi.id } })).toBe(2);
     const gen2 = await prisma.refundObligation.findFirstOrThrow({
