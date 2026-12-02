@@ -211,19 +211,13 @@ describe('Y2 D3 身份复用（A2b 实化）', () => {
     const d = buildFixtureDoc();
     openRw(d);
     applyDocToStore(d);   // 暖转（模块转换+首次投影不计时）
-    // 10 轮计时取各自总和（单轮亚毫秒噪声大——循环稳化；数字记录：217 节点夹具首轮量级 ~0.5-1ms/轮）
-    let reuseMs = 0;
-    for (let i = 0; i < 10; i += 1) {
-      const t0 = performance.now();
-      const reusedOnce = recomputeRenderNodes(d);
-      reuseMs += performance.now() - t0;
-      void reusedOnce;
-    }
-    // 对照=旧 applyDocToStore 核心口径（同 doc 读+全量换新 cs+ns toAppNode 全重建+无复用投影）
     const { toAppNode } = await import('./nodeStore');
-    let fullMs = 0;
-    for (let i = 0; i < 10; i += 1) {
-      const t1 = performance.now();
+    const runReuse = (): void => {
+      const reusedOnce = recomputeRenderNodes(d);
+      void reusedOnce;
+    };
+    // 对照=旧 applyDocToStore 核心口径（同 doc 读+全量换新 cs+ns toAppNode 全重建+无复用投影）
+    const runFull = (): void => {
       const rm = readCanvasFromDoc(d);
       // 旧 :1755-1760 全形：position 默认摊开（双 alloc/节点）+ensureParentOrder 排序
       const fullNodes = ensureParentOrder(rm.nodes.map((n: any) => ({
@@ -234,8 +228,22 @@ describe('Y2 D3 身份复用（A2b 实化）', () => {
       void Object.fromEntries(rm.nodes.map((n: any) => [n.id, toAppNode(n)]));
       const { records, edges } = buildIncrementFixture();
       void projectCanvas({ readModel: { records, edges }, runtime: null, mediaFacts: new Map(), gesture: new Map(), localPreview: new Map() });
-      fullMs += performance.now() - t1;
       void fullNodes;
+    };
+    // 预热双路（冷 JIT 偏置不得只落在复用侧）+ 交替计时（负载/GC 窗在两路等分，
+    // 顺序性偏置不进比值）——该断言在 4 核 CI runner 上因负载窗落在单侧而假红
+    //（1.59×/2.11×），本机 3/3 绿。
+    // 交替计时 20 轮各计各自总和（单轮亚毫秒噪声大——循环稳化；数字记录：217 节点夹具首轮量级 ~0.5-1ms/轮）
+    runReuse(); runFull(); runReuse(); runFull();
+    let reuseMs = 0;
+    let fullMs = 0;
+    for (let i = 0; i < 20; i += 1) {
+      const t0 = performance.now();
+      runReuse();
+      reuseMs += performance.now() - t0;
+      const t1 = performance.now();
+      runFull();
+      fullMs += performance.now() - t1;
     }
     // 数字记录（217 节点夹具，三跑实测量级）：复用 ≈0.9ms/轮、对照 ≈0.7ms/轮。
     // Ruling（A2b）：D3 设计=每批全量 deriveRenderCanvas+逐字段比较——投影本体两路全跑、
