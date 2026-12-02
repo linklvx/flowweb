@@ -120,7 +120,7 @@ const balanceFrozenOf = async () => {
     await teamCredit.reserve(UID, { intentRowId: c1.intent.id, execSeq: N1 });
     // 义务先行落档（collect 面产物——drain 崩溃窗重扫等价形态）
     await prisma.refundObligation.create({
-      data: { intentRowId: c1.intent.id, execSeq: N1, reversesId: `intent:${c1.intent.id}`, creditAmount: PRICING.creditCost, state: 'PENDING' },
+      data: { intentRowId: c1.intent.id, execSeq: N1, deleteWalSeq: 1n, reversesId: `intent:${c1.intent.id}`, creditAmount: PRICING.creditCost, state: 'PENDING' },
     });
     // 时序交错前置（fixture 勘正③——前任形态缺本步：rearm 只可达于非 RUNNING 行〔claim ⓪ RUNNING 闸
     // 对异 jobId 直接 NodeBusy〕）：deadline reaper 退役旧代（rollbackRunning=VOIDED+release 旧冻结
@@ -148,9 +148,9 @@ const balanceFrozenOf = async () => {
     const row = await prisma.generationIntent.findUniqueOrThrow({ where: { id: c1.intent.id } });
     expect(row.status).toBe('RUNNING');          // 新代在飞不被旧义务终态化
     expect(row.execSeq).toBe(c2.intent.execSeq);
-    const ob = await prisma.refundObligation.findUniqueOrThrow({ where: { intentRowId_execSeq: { intentRowId: c1.intent.id, execSeq: N1 } } });
+    const ob = await prisma.refundObligation.findUniqueOrThrow({ where: { intentRowId_execSeq_deleteWalSeq: { intentRowId: c1.intent.id, execSeq: N1, deleteWalSeq: 1n } } });
     expect(ob.state).toBe('SETTLED');
-    // 幂等：重复 drain 零新动作（unique(intentRowId,execSeq)）
+    // 幂等：重复 drain 零新动作（unique(intentRowId,execSeq,deleteWalSeq)）
     const again = await (teamCredit as unknown as { drainRefundObligations: () => Promise<{ settled: number; collected: number }> })
       .drainRefundObligations();
     expect(await balanceFrozenOf()).toEqual(after);
@@ -169,12 +169,12 @@ const balanceFrozenOf = async () => {
     createdIntentRowIds.push(c1.intent.id);
     await teamCredit.reserve(UID, { intentRowId: c1.intent.id, execSeq: c1.intent.execSeq });
     const before = await balanceFrozenOf();
-    const created = await (teamCredit as unknown as { collectExecFinalize: (p: string, n: string) => Promise<number> })
-      .collectExecFinalize(PID, nodeId);
+    const created = await (teamCredit as unknown as { collectExecFinalize: (p: string, n: string, w: bigint) => Promise<number> })
+      .collectExecFinalize(PID, nodeId, 1n);
     expect(created).toBe(1);
     // 幂等：重复 collect 零新行（unique）
-    expect(await (teamCredit as unknown as { collectExecFinalize: (p: string, n: string) => Promise<number> })
-      .collectExecFinalize(PID, nodeId)).toBe(0);
+    expect(await (teamCredit as unknown as { collectExecFinalize: (p: string, n: string, w: bigint) => Promise<number> })
+      .collectExecFinalize(PID, nodeId, 1n)).toBe(0);
     const drain = await (teamCredit as unknown as { drainRefundObligations: () => Promise<{ settled: number; collected: number }> })
       .drainRefundObligations();
     expect(drain.collected).toBeGreaterThanOrEqual(1);
@@ -185,7 +185,7 @@ const balanceFrozenOf = async () => {
       where: { teamId: TID, referenceId: `intent:${c1.intent.id}`, type: 'release' },
     });
     expect(released).not.toBeNull();             // release 逆转 exact reserve 行
-    const ob = await prisma.refundObligation.findUniqueOrThrow({ where: { intentRowId_execSeq: { intentRowId: c1.intent.id, execSeq: c1.intent.execSeq } } });
+    const ob = await prisma.refundObligation.findUniqueOrThrow({ where: { intentRowId_execSeq_deleteWalSeq: { intentRowId: c1.intent.id, execSeq: c1.intent.execSeq, deleteWalSeq: 1n } } });
     expect(ob.state).toBe('SETTLED');
     expect(ob.reversesId).not.toBe(`intent:${c1.intent.id}`); // reversesId=exact 台账行证据（逆转前查询回填）
 

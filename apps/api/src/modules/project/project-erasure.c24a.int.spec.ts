@@ -151,7 +151,7 @@ maybe('C4-a 红①②⑦ project tombstone-only（真 PG）', () => {
         authorSlotFrozen: false,   // Y2 B1：NOT NULL 列（fixture 补列）
 },
     });
-    await prisma.refundObligation.create({ data: { intentRowId: gi.id, execSeq: 1n, reversesId: 'r1', creditAmount: 1 } });
+    await prisma.refundObligation.create({ data: { intentRowId: gi.id, execSeq: 1n, deleteWalSeq: 1n, reversesId: 'r1', creditAmount: 1 } });
     await expect(service.delete(idRefund, FIXTURE_USER)).rejects.toMatchObject({ errorCode: 'TEAM_HAS_ACTIVE_FUNDS', status: 409 });
     expect((await prisma.canvasProject.findUniqueOrThrow({ where: { id: idRefund } })).lifecycleState).toBe('ACTIVE');
     // 面 3：StorageReservation ACTIVE（经 Media.projectId 归属）

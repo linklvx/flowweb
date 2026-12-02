@@ -1177,7 +1177,7 @@ model MaterializeRun {
   @@index([projectId, state])
 }
 
-/// RefundObligation（spec §6.3——unique(intentRowId,execSeq)+reversesId 幂等：exact settle row 逆转；
+/// RefundObligation（spec §6.3——unique(intentRowId,execSeq,deleteWalSeq)+reversesId 幂等：exact settle row 逆转；
 /// 不依据客户端 doc 字段或过期 worker 状态）。#11 退款路径：EXEC_FINALIZE 义务收口链消费（T26 生成面
 /// /T23 sweeper 消费面——迟到旧义务（pinned execSeq）对换代行 0 命中=让位零资金动作）。
 /// 义务代（deleteWalSeq）：唯一键扩到 (intentRowId,execSeq,deleteWalSeq)——同一 intent 的第二次删除

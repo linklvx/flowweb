@@ -94,15 +94,15 @@ describe('Y1c T5b 契约冻结：交付 fencing 与退款幂等（spec §6.3—�
     expect(MATERIALIZE_FENCING_CONTRACT.anchors).toContain('materializeRunId');
     expect(MATERIALIZE_FENCING_CONTRACT.anchors).toContain('expectedExecSeq');
   });
-  it('RefundObligation：unique(intentRowId,execSeq)+reversesId 幂等——不依据客户端 doc 字段或过期 worker 状态', () => {
+  it('RefundObligation：unique(intentRowId,execSeq,deleteWalSeq)+reversesId 幂等——不依据客户端 doc 字段或过期 worker 状态', () => {
     const row: RefundObligationRow = {
-      id: 'ro-1', intentRowId: 'gi-1', execSeq: 10n, reversesId: 'settle-1',
+      id: 'ro-1', intentRowId: 'gi-1', execSeq: 10n, deleteWalSeq: 1n, reversesId: 'settle-1',
       creditAmount: 5, state: 'PENDING', createdAtMs: 1,
     };
     expect(Object.keys(row).sort()).toEqual([
-      'createdAtMs', 'creditAmount', 'execSeq', 'id', 'intentRowId', 'reversesId', 'state',
+      'createdAtMs', 'creditAmount', 'deleteWalSeq', 'execSeq', 'id', 'intentRowId', 'reversesId', 'state',
     ]);
-    expect(REFUND_IDEMPOTENCY_CONTRACT.uniqueKey).toBe('(intentRowId, execSeq)');
+    expect(REFUND_IDEMPOTENCY_CONTRACT.uniqueKey).toBe('(intentRowId, execSeq, deleteWalSeq)');
     expect(REFUND_IDEMPOTENCY_CONTRACT.reversesId).toContain('幂等');
     expect(REFUND_IDEMPOTENCY_CONTRACT.evidence).toContain('不依据客户端 doc 字段');
   });
@@ -167,10 +167,11 @@ describe('Y1c T21 #11：LifecycleObligation 队列契约（state/attempts/lease�
       expect(nextObligationQueueState({ state: terminal, attempts: 1 }, { type: 'lease-expired' })).toBeNull();
     }
   });
-  it('退款路径契约：EXEC_FINALIZE→RefundObligation（unique(intentRowId,execSeq)+reversesId）；FEED_TOMBSTONE/NODE_DELETED 无资金面', async () => {
+  it('退款路径契约：EXEC_FINALIZE→RefundObligation（unique(intentRowId,execSeq,deleteWalSeq)+reversesId）；FEED_TOMBSTONE/NODE_DELETED 无资金面', async () => {
     const { LIFECYCLE_OBLIGATION_REFUND_PATH } = await import('./execution-chain');
     expect(LIFECYCLE_OBLIGATION_REFUND_PATH.EXEC_FINALIZE).toContain('RefundObligation');
     expect(LIFECYCLE_OBLIGATION_REFUND_PATH.EXEC_FINALIZE).toContain('reversesId');
+    expect(LIFECYCLE_OBLIGATION_REFUND_PATH.EXEC_FINALIZE).toContain('deleteWalSeq');
     expect(LIFECYCLE_OBLIGATION_REFUND_PATH.FEED_TOMBSTONE).toContain('无资金面');
     expect(LIFECYCLE_OBLIGATION_REFUND_PATH.NODE_DELETED).toContain('无资金面');
   });

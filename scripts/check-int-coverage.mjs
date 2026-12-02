@@ -39,7 +39,9 @@ import { basename } from 'node:path';
 // Y6 T1-T20 增补（2026-11-28）：八新 int 文件 +41 例（canvas-doc-purge-fence 6/canvas-doc-snapshot-retention 9/
 // collab-compact-gate-wiring 2/collab-gc-shell 4/collab-maintenance-drift-count 4/collab-per-live-node 3/
 // collab-pg-backup-restore 1/collab-relations-metrics 12——X16 纪律同款）→276。
-const MIN_TOTAL = Number(process.env.INT_MIN_TOTAL ?? 276);
+// A3 义务代批（2026-12-01）：team-credit-refund-second-delete.int.spec（5 例——删除→恢复→再删除
+// 义务代插槽；X16 纪律「新增 int 文件 ⇒ 同步上调本值」）→281。
+const MIN_TOTAL = Number(process.env.INT_MIN_TOTAL ?? 281);
 
 // Y0b-1 资金门 6 文件逐文件下限（T7 标定——记录现状非拔高，初值为 plan 预估、实测全部 ≥ 初值故按实测落库：
 // ledger-invariants 14/pricing-resolver 10/funds-four-way 3/credit-ledger 10/team-lifecycle-funds 4/di-smoke 2）。

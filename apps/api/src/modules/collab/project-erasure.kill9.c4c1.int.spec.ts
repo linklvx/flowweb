@@ -69,7 +69,7 @@ const okBarrier = (): DeletionBarrierPort => ({
 },
     
     });
-    await prisma.refundObligation.create({ data: { intentRowId: intent.id, execSeq: 1n, reversesId: 'r', creditAmount: 1, state: 'SETTLED' } });
+    await prisma.refundObligation.create({ data: { intentRowId: intent.id, execSeq: 1n, deleteWalSeq: 1n, reversesId: 'r', creditAmount: 1, state: 'SETTLED' } });
     await prisma.template.create({ data: { name: 'tpl', userId: owner, projectId: pid, teamId } });
     await prisma.runtimeEvent.create({ data: { projectId: pid, generation: 1, feedSeq: 1n, kind: 'exec.status', payload: {} } });
     await prisma.videoTrimTask.create({ data: { userId: owner, workflowId: pid, nodeId: 'n1', sourceFileId: `${pid}-m-lib`, startTime: 0, endTime: 1, teamId } });

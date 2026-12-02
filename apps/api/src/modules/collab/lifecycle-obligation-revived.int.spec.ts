@@ -133,7 +133,7 @@ async function tombstonesOf(projectId: string, nodeId: string) {
       projectId: PID_B, nodeId: NODE_B, lifecycleSeq: 3n, isCurrent: true, state: 'DELETED', walSeq: 60n,
     } });
     await prisma.refundObligation.create({ data: {
-      intentRowId: intentB.id, execSeq: intentB.execSeq, reversesId: `intent:${intentB.id}`,
+      intentRowId: intentB.id, execSeq: intentB.execSeq, deleteWalSeq: 60n, reversesId: `intent:${intentB.id}`,
       creditAmount: intentB.creditCost, state: 'PENDING',
     } });
 
@@ -168,7 +168,7 @@ async function tombstonesOf(projectId: string, nodeId: string) {
       const intentBAfter = await prisma.generationIntent.findUniqueOrThrow({ where: { id: intentB.id } });
       expect(intentBAfter.status).toBe('FAILED');
       const obB = await prisma.refundObligation.findUniqueOrThrow({
-        where: { intentRowId_execSeq: { intentRowId: intentB.id, execSeq: intentB.execSeq } },
+        where: { intentRowId_execSeq_deleteWalSeq: { intentRowId: intentB.id, execSeq: intentB.execSeq, deleteWalSeq: 60n } },
       });
       expect(obB.state).toBe('SETTLED');
       const releaseB = await prisma.teamCreditTransaction.findFirst({
@@ -233,7 +233,7 @@ async function tombstonesOf(projectId: string, nodeId: string) {
     const refundsAfter = await prisma.refundObligation.count({ where: { intentRowId: intentAId } });
     expect(refundsAfter).toBeGreaterThan(refundsBefore);   // collect 造义务 + drain 收口
     const ob = await prisma.refundObligation.findUniqueOrThrow({
-      where: { intentRowId_execSeq: { intentRowId: intentAId, execSeq: intentAExecSeq } },
+      where: { intentRowId_execSeq_deleteWalSeq: { intentRowId: intentAId, execSeq: intentAExecSeq, deleteWalSeq: 52n } },
     });
     expect(ob.state).toBe('SETTLED');
   }, 30_000);

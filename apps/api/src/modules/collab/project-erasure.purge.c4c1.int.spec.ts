@@ -98,7 +98,7 @@ const okBarrier = (): DeletionBarrierPort => ({
       authorSlotFrozen: false,   // Y2 B1：NOT NULL 列（fixture 补列）
 } });
     await prisma.executionInput.create({ data: { requestId: request.id, encoding: 'json+gzip', content: Buffer.from('x'), contentHash: 'c'.repeat(64), rawBytes: 1, storedBytes: 1, schemaVersion: 1, expiresAt: new Date() } });
-    await prisma.refundObligation.create({ data: { intentRowId: intent.id, execSeq: 1n, reversesId: 'r1', creditAmount: 1, state: 'SETTLED' } });
+    await prisma.refundObligation.create({ data: { intentRowId: intent.id, execSeq: 1n, deleteWalSeq: 1n, reversesId: 'r1', creditAmount: 1, state: 'SETTLED' } });
     await prisma.reconcileAction.create({ data: { intentRowId: intent.id, action: 'settle-backfill' } });
     // registry 直列族
     await prisma.template.create({ data: { name: 'tpl', userId: owner, projectId: pid, teamId } });

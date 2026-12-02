@@ -4,10 +4,9 @@
 // 修复（后续任务）：唯一键扩成 (intentRowId, execSeq, deleteWalSeq)，deleteWalSeq=产生义务的那次
 // NODE_DELETED 的 walSeq（义务代）。
 //
-// 本文件对着**未改实现**写（schema 尚无 deleteWalSeq、collectExecFinalize 仍两参）：
-//  - 所有 collectExecFinalize 调用两参；Task 4 再补第三参（用例 1/4 第一代 A、第二代 B；用例 2/3 同代 B）。
-//  - 需读 deleteWalSeq 处用 `as unknown as { deleteWalSeq?: bigint }` cast——旧实现读到 undefined
-//    ⇒ 断言红而非编译红（那是本任务要的红证据）。
+// 本文件红相记录（Task 1 对着未改实现写）：所有 collectExecFinalize 调用两参；读 deleteWalSeq 处用
+// `as unknown as { deleteWalSeq?: bigint }` cast——旧实现读到 undefined ⇒ 断言红而非编译红。
+// Task 4 已同步：调用全部三参、cast 改直读（用例 1/4 第一代 A、第二代 B；用例 2/3 同代 B）。
 // 五例（旧实现下预期红相）：
 //  1 恢复→再删除：第一次 drain 收第一代 SETTLED 且零资金动作（绿）；第二轮 collect 返回 0（红）。
 //  2 同代幂等：两次 collect ⇒ 1/0、恰 1 行（绿——旧实现本来就同代幂等）。
@@ -136,10 +135,10 @@ const DATE_2 = new Date('2020-01-01T00:00:01Z');
     const nodeId = 'n1';
     await seedDeleted(nodeId, A, 1n);
     const gi = await makeReservedIntent(nodeId);
-    // 第一代 PENDING 义务（deleteWalSeq=A 的语义来源=初始 DELETED 帧；列尚不存在，不写）
+    // 第一代 PENDING 义务（deleteWalSeq=A 的语义来源=初始 DELETED 帧）
     const gen1 = await prisma.refundObligation.create({
       data: {
-        intentRowId: gi.id, execSeq: gi.execSeq, reversesId: `intent:${gi.id}`, creditAmount: 5,
+        intentRowId: gi.id, execSeq: gi.execSeq, deleteWalSeq: A, reversesId: `intent:${gi.id}`, creditAmount: 5,
         state: 'PENDING', createdAt: DATE_1,
       },
     });
@@ -153,17 +152,19 @@ const DATE_2 = new Date('2020-01-01T00:00:01Z');
     expect((await prisma.generationIntent.findUniqueOrThrow({ where: { id: gi.id } })).status).toBe('RUNNING');
     expect(await releaseCountOf(gi.id)).toBe(0);
 
-    // 步骤 ②：翻回 DELETED（新帧 walSeq=B，B > A）→ collect（Task 4 起第三参传 B；当前两参）
+    // 步骤 ②：翻回 DELETED（新帧 walSeq=B，B > A）→ collect 第三参传 B
     await flipCurrent(nodeId, 'DELETED', 3n, B);
-    const created = await teamCredit.collectExecFinalize(PID, nodeId);
-    // ← 旧实现红点：unique(intentRowId,execSeq) 命中第一代 ⇒ skipDuplicates 插 0 行
+    const created = await teamCredit.collectExecFinalize(PID, nodeId, B);
+    // 红点（旧键）：unique(intentRowId,execSeq) 命中第一代 ⇒ skipDuplicates 插 0 行
     expect(created).toBe(1);
     expect(await prisma.refundObligation.count({ where: { intentRowId: gi.id } })).toBe(2);
     const gen2 = await prisma.refundObligation.findFirstOrThrow({
       where: { intentRowId: gi.id, id: { not: gen1.id } },
     });
-    expect((gen2 as unknown as { deleteWalSeq?: bigint }).deleteWalSeq).toBe(B);
+    expect(gen2.deleteWalSeq).toBe(B);
     expect(gen2.state).toBe('PENDING');
+    // SETTLED 不重新武装：第二轮 collect 不得把第一代义务打回 PENDING
+    expect((await prisma.refundObligation.findUniqueOrThrow({ where: { id: gen1.id } })).state).toBe('SETTLED');
     await pinCreatedAt(gen2.id, DATE_2);
 
     // 步骤 ③：最终 drain——第二代收口（FAILED + release 恰一条；该 referenceId 上 frozenDelta 归零）
@@ -180,9 +181,9 @@ const DATE_2 = new Date('2020-01-01T00:00:01Z');
     await seedDeleted(nodeId, B, 1n);
     const gi = await makeReservedIntent(nodeId);
 
-    // Task 4 起两次调用用同一 deleteWalSeq B；当前两参
-    expect(await teamCredit.collectExecFinalize(PID, nodeId)).toBe(1);
-    expect(await teamCredit.collectExecFinalize(PID, nodeId)).toBe(0);
+    // 两次调用用同一 deleteWalSeq B
+    expect(await teamCredit.collectExecFinalize(PID, nodeId, B)).toBe(1);
+    expect(await teamCredit.collectExecFinalize(PID, nodeId, B)).toBe(0);
     expect(await prisma.refundObligation.count({ where: { intentRowId: gi.id } })).toBe(1);
     const ob = await prisma.refundObligation.findFirstOrThrow({ where: { intentRowId: gi.id } });
     await pinCreatedAt(ob.id, DATE_1);
@@ -197,9 +198,9 @@ const DATE_2 = new Date('2020-01-01T00:00:01Z');
     const giA = await makeReservedIntent(nodeA);
     const giB = await makeReservedIntent(nodeB);
 
-    // Task 4 起两节点的 collect 用同一 deleteWalSeq B；当前两参
-    expect(await teamCredit.collectExecFinalize(PID, nodeA)).toBe(1);
-    expect(await teamCredit.collectExecFinalize(PID, nodeB)).toBe(1);
+    // 两节点的 collect 用同一 deleteWalSeq B
+    expect(await teamCredit.collectExecFinalize(PID, nodeA, B)).toBe(1);
+    expect(await teamCredit.collectExecFinalize(PID, nodeB, B)).toBe(1);
     expect(await prisma.refundObligation.count({ where: { intentRowId: giA.id } })).toBe(1);
     expect(await prisma.refundObligation.count({ where: { intentRowId: giB.id } })).toBe(1);
     expect(await prisma.refundObligation.count({
@@ -217,15 +218,15 @@ const DATE_2 = new Date('2020-01-01T00:00:01Z');
     await seedDeleted(nodeId, A, 1n);
     const gi = await makeReservedIntent(nodeId);
 
-    // collect(A) 不 drain（Task 4 起第三参 A；当前两参）
-    expect(await teamCredit.collectExecFinalize(PID, nodeId)).toBe(1);
+    // collect(A) 不 drain
+    expect(await teamCredit.collectExecFinalize(PID, nodeId, A)).toBe(1);
     const gen1 = await prisma.refundObligation.findFirstOrThrow({ where: { intentRowId: gi.id } });
     await pinCreatedAt(gen1.id, DATE_1);
 
-    // 恢复 → 再删除（新帧 walSeq=B）→ collect(B)（Task 4 起第三参 B；当前两参）
+    // 恢复 → 再删除（新帧 walSeq=B）→ collect(B)
     await flipCurrent(nodeId, 'ACTIVE', 2n, 0n);
     await flipCurrent(nodeId, 'DELETED', 3n, B);
-    await teamCredit.collectExecFinalize(PID, nodeId);
+    await teamCredit.collectExecFinalize(PID, nodeId, B);
 
     // drain 之前：两代都 PENDING（旧实现第二轮插 0 行，只有一行义务——红点在下一行）
     const beforeDrain = await prisma.refundObligation.findMany({
@@ -249,7 +250,8 @@ const DATE_2 = new Date('2020-01-01T00:00:01Z');
   // ── 用例 5（生产路径）：走清扫器，RefundObligation 携带义务自己的 walSeq ──
   it('用例 5：走清扫器——RefundObligation.deleteWalSeq 等于义务自身 walSeq（7n）', async () => {
     const nodeId = 'n5';
-    await seedDeleted(nodeId, 7n, 1n);
+    // 节点当前行 walSeq 故意与义务 walSeq 不同（9n≠7n）：读节点行而非 row.walSeq 的实现必红
+    await seedDeleted(nodeId, 9n, 1n);
     const gi = await makeReservedIntent(nodeId);
     await prisma.lifecycleObligation.create({
       data: {
@@ -269,7 +271,6 @@ const DATE_2 = new Date('2020-01-01T00:00:01Z');
 
     // 意图确实被义务化；该义务行携带产生它的那次删除的 walSeq
     const ob = await prisma.refundObligation.findFirstOrThrow({ where: { intentRowId: gi.id } });
-    // ← 旧实现红点：属性不存在，读到 undefined
-    expect((ob as unknown as { deleteWalSeq?: bigint }).deleteWalSeq).toBe(7n);
+    expect(ob.deleteWalSeq).toBe(7n);
   }, 30_000);
 });

@@ -259,7 +259,7 @@ maybe('C4-a 红④⑤⑤-b⑥-a team tombstone-only+会合（真 PG）', () => {
         authorSlotFrozen: false,   // Y2 B1：NOT NULL 列（fixture 补列）
 },
     });
-    await prisma.refundObligation.create({ data: { intentRowId: gi.id, execSeq: 1n, reversesId: 'r1', creditAmount: 1 } });
+    await prisma.refundObligation.create({ data: { intentRowId: gi.id, execSeq: 1n, deleteWalSeq: 1n, reversesId: 'r1', creditAmount: 1 } });
     await expect(fundsGate.assertSettled(prisma as any, { teamId: t2 })).rejects.toMatchObject({ errorCode: 'TEAM_HAS_ACTIVE_FUNDS' });
     await prisma.refundObligation.deleteMany({ where: { intentRowId: gi.id } });
     await prisma.generationIntent.deleteMany({ where: { id: gi.id } });

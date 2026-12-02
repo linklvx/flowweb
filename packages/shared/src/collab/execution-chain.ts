@@ -105,6 +105,8 @@ export interface RefundObligationRow {
   /** 指向 GenerationIntent 行（intentRowId——资金审计 join 键） */
   intentRowId: string;
   execSeq: bigint;
+  /** 义务代：产生本义务的那次 NODE_DELETED 的 walSeq（同 intent 第二次删除靠它插新行） */
+  deleteWalSeq: bigint;
   /** 逆转指向的 exact settle 行 id——同 reversesId 二次逆转拒绝（幂等） */
   reversesId: string;
   creditAmount: number;
@@ -113,7 +115,7 @@ export interface RefundObligationRow {
 }
 
 export const REFUND_IDEMPOTENCY_CONTRACT = {
-  uniqueKey: '(intentRowId, execSeq)',
+  uniqueKey: '(intentRowId, execSeq, deleteWalSeq)',
   reversesId: 'reversesId 指向 exact settle 行——同键二次逆转拒绝（幂等）',
   evidence: '不依据客户端 doc 字段或过期 worker 状态（资金记录=精确业务记录）',
 } as const;
@@ -222,10 +224,11 @@ export function nextObligationQueueState(
 }
 
 /** 义务退款路径（#11——EXEC_FINALIZE 义务的收口链）：删除节点的在飞 GenerationIntent 资金收口经
- *  §3 RefundObligation 精确逆转（unique(intentRowId,execSeq)+reversesId 幂等——**execSeq=执行代际族**，
- *  与 walSeq/lifecycleSeq 两无关）；FEED_TOMBSTONE/NODE_DELETED 无资金面（投递/清扫即 DONE）。 */
+ *  §3 RefundObligation 精确逆转（unique(intentRowId,execSeq,deleteWalSeq)+reversesId 幂等——
+ *  `(intentRowId, execSeq)` 定位执行代，`deleteWalSeq` 定位删除代；两者合起来才是义务的唯一身份）；
+ *  FEED_TOMBSTONE/NODE_DELETED 无资金面（投递/清扫即 DONE）。 */
 export const LIFECYCLE_OBLIGATION_REFUND_PATH = {
-  EXEC_FINALIZE: 'EXEC_FINALIZE→RefundObligation（unique(intentRowId,execSeq)+reversesId 幂等逆转 exact settle row——删除节点在飞意图资金收口）',
+  EXEC_FINALIZE: 'EXEC_FINALIZE→RefundObligation（unique(intentRowId,execSeq,deleteWalSeq)+reversesId 幂等逆转 exact settle row——删除节点在飞意图资金收口）',
   FEED_TOMBSTONE: 'FEED_TOMBSTONE 无资金面（投递 node.deleted 事件即 DONE）',
   NODE_DELETED: 'NODE_DELETED 无资金面（MediaBinding/ArtifactProjection 两消费面清扫即 DONE——Y4a T8：VideoProject 级联随表整删退场）',
 } as const;

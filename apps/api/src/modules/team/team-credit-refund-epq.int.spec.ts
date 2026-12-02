@@ -97,7 +97,7 @@ async function waitForLifecycleWaiter(timeoutMs = 10_000): Promise<boolean> {
     await teamCredit.reserve(UID, { intentRowId: gi.id, execSeq: gi.execSeq });
     const ob = await prisma.refundObligation.create({
       data: {
-        intentRowId: gi.id, execSeq: gi.execSeq, reversesId: `intent:${gi.id}`, creditAmount: 5, state: 'PENDING',
+        intentRowId: gi.id, execSeq: gi.execSeq, deleteWalSeq: 1n, reversesId: `intent:${gi.id}`, creditAmount: 5, state: 'PENDING',
         createdAt: new Date('2020-01-01T00:00:00Z'),
       },
     });

@@ -129,7 +129,7 @@ const okBarrier = (): DeletionBarrierPort => ({
       data: { requestId: `rq-${pid}`, projectId: pid, generation: 1, historyId: 'h', docSeq: 1n, frozenDocSeq: 1n, userId: owner, teamId, kind: 'text', state: 'DONE', reservedCredit: 0, totalCredit: 4, planHash: 'a'.repeat(64), inputHash: 'b'.repeat(64), expiresAt: new Date(Date.now() + 3_600_000) },
     });
     await prisma.executionInput.create({ data: { requestId: request.id, encoding: 'json+gzip', content: Buffer.from('x'), contentHash: 'c'.repeat(64), rawBytes: 1, storedBytes: 1, schemaVersion: 1, expiresAt: new Date() } });
-    await prisma.refundObligation.create({ data: { intentRowId: intent.id, execSeq: 1n, reversesId: 'r1', creditAmount: 1, state: 'SETTLED' } });
+    await prisma.refundObligation.create({ data: { intentRowId: intent.id, execSeq: 1n, deleteWalSeq: 1n, reversesId: 'r1', creditAmount: 1, state: 'SETTLED' } });
     if (opts.withFeed) {
       // C1 互斥 fixture：cursor lastSeq=200k+feedSeq=1（边界法可删档——ACTIVE join 应过滤 DELETING）
       await prisma.runtimeFeedCursor.create({ data: { projectId: pid, lastSeq: 200_000n } });

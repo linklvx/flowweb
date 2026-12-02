@@ -311,7 +311,7 @@ maybe('Y6 T10 生命周期对齐搬进 vacuumReplace.inTx（真 PG——用例 3
     await seedLifecycle([{ nodeId: 'n1', seq: 1n, state: 'DELETED' }]);   // 让对齐确有写入（甲被恢复）
     await seedFence('n1', 1n, 'DELETED');
     await prisma.refundObligation.create({
-      data: { intentRowId: `${PID}-intent`, execSeq: 1n, reversesId: `${PID}-rev`, creditAmount: 42, state: 'DONE' },
+      data: { intentRowId: `${PID}-intent`, execSeq: 1n, deleteWalSeq: 1n, reversesId: `${PID}-rev`, creditAmount: 42, state: 'DONE' },
     });
     await prisma.lifecycleObligation.create({
       data: { projectId: PID, nodeId: 'n1', kind: 'EXEC_FINALIZE', walSeq: 5n, state: 'DONE', attempts: 3 },

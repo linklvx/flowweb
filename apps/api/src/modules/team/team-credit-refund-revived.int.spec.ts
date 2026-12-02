@@ -105,13 +105,13 @@ const balanceFrozenOf = async () => {
     // 按 createdAt asc 取批，保证甲必在本批且先于乙；共享库若有他残留义务也不挡本批取到甲乙）
     const obA = await prisma.refundObligation.create({
       data: {
-        intentRowId: giA.id, execSeq: giA.execSeq, reversesId: `intent:${giA.id}`, creditAmount: 5,
+        intentRowId: giA.id, execSeq: giA.execSeq, deleteWalSeq: 1n, reversesId: `intent:${giA.id}`, creditAmount: 5,
         state: 'PENDING', createdAt: new Date('2020-01-01T00:00:00Z'),
       },
     });
     const obB = await prisma.refundObligation.create({
       data: {
-        intentRowId: giB.id, execSeq: giB.execSeq, reversesId: `intent:${giB.id}`, creditAmount: 5,
+        intentRowId: giB.id, execSeq: giB.execSeq, deleteWalSeq: 1n, reversesId: `intent:${giB.id}`, creditAmount: 5,
         state: 'PENDING', createdAt: new Date('2020-01-01T00:00:01Z'),
       },
     });
