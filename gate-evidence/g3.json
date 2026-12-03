@@ -1,8 +1,8 @@
 {
   "gate": "G3",
-  "commit": "107b0b70e3583ac0287817fbd44fe2d73782e663",
+  "commit": "b724d029510db3874a2b3d274f9dbd29a10d3f24",
   "env": {
-    "date": "2026-12-03T03:39:36.240Z",
+    "date": "2026-12-03T05:00:09.539Z",
     "runtime": "windows 10.0.26300（Git Bash）+ Node vitest 2.1.9；web=jsdom（真 @tiptap/react 2.10.0 Editor 实例×双 Y.Doc 帧交换——非单 doc 模拟）+y-prosemirror 1.3.7 exact pin（S3 结论②）+yjs 13.6.32；int 池=真 PostgreSQL（localhost:5432/flowweb，vitest.int.config）",
     "suite": "T16 面=apps/web src/collab/t16-g3-dual-end.spec（真编辑器双端 6）+src/stores/canvasIntents.t16-xml-domains.spec（容器 seam 7）+src/collab/xmlSchemaParity.spec（6）+apps/api src/modules/collab/collab-t16-xml-l1.spec（L1 对抗语料 11）+packages/shared src/canvas/xml-schema.spec（单表契约 14）；T15 面=canvasIntents.t15-text-domains.spec（17）；T17 面=canvasIntents.t17-array-domains.spec（26）；T18 面=canvasUndo.test（9）+canvasUndo.nested-scope.spec（7）+canvasCollabRuntime.t18.spec（8，已随 Y5 41c71d5d「旧 per-tab 快照层整层退役」删除——T34 重认证 2026-12-03 起其语义由 local-yjs-store*.spec+canvasCollabRuntime.t21-barrier.spec 承载，见 G3-C15）；T19 面=api read-model-census.fixtures.spec（29）+read-model-exit.t19.spec（3）+web read-model-census.fixtures.spec（4）+shared read-model-census.spec（6）",
     "scope": "P2 内容门全量形态（spec §9.1 G3 行+plan 门禁总览「G3=T16-T20 含 XML L1」+spec §10「P2 内容→G3 过→用户确认点③」）：Y.Text 三域（T15）/嵌套 XmlFragment+mention+双端并发+XML L1（T16）/媒体 Y.Array 相邻域（T17）/undo-redo 全形态含栈≤100 整栈 clear 收口（T18）；per-tab 快照层已随 Y5 §0.1.1 退役，savedSeq 不变式改由 t21-barrier 承载/读者面相邻收编（T19——归属注记见 C16）；L2/全类型矩阵=T24",

@@ -1,10 +1,10 @@
 {
   "gate": "G2",
-  "commit": "107b0b70e3583ac0287817fbd44fe2d73782e663",
+  "commit": "b724d029510db3874a2b3d274f9dbd29a10d3f24",
   "env": {
     "pg": "PostgreSQL 16.13 (localhost:5432/flowweb)",
     "migration": "20261024140000_y1c_t10_drop_canvas_doc_update_seq",
-    "date": "2026-12-03T03:39:36.240Z",
+    "date": "2026-12-03T05:00:09.539Z",
     "suite": "apps/api/src/modules/collab/collab-t10-g2.int.spec.ts（真 PG/真 spool tmpdir/真 repo——vitest.int.config；kill -9=进程内 seam 注入+服务重实例化+recoverScan 本地路径模拟——生产 boot 接线归 T13）+C1 lease-fence：canvas-doc-update.repository.append.int.spec.ts（facet A 真 PG——vitest.int.config）+canvas-doc-update.repository.spec.ts（facet B 词法 sim+形状锚——默认池）；barrier/unload=collab-t10-barrier-unload.spec.ts（默认池）；F7=packages/shared collab-close-code.test.ts+recovery-flow.spec.ts"
   },
   "cases": [
