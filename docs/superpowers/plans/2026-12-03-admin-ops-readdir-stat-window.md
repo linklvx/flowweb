@@ -1,4 +1,4 @@
-# 备份采集 readdir/stat 瞬时窗 Implementation Plan（v1）
+# 备份采集 readdir/stat 瞬时窗 Implementation Plan（v2）
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
@@ -6,9 +6,11 @@
 
 **Architecture:** 把 `admin.module.ts:63` 内联的 `readdirFn` 实现提取成 `apps/api/src/modules/admin/ops/readdir.ts` 的 `readBackupEntries()`（因为内联在模块装饰器工厂里的函数测不到），先用**原样照抄的旧函数体**跑红，再用 `statSync(path, { throwIfNoEntry: false })` + `flatMap` 跳过消失条目。`readDirProbe` 的三分类、`maxMtime`、三句文案、`scripts/` 全部冻结。
 
-**Tech Stack:** NestJS 11 + TypeScript 5（target ES2022）、vitest 2（默认单测池）、node:fs。
+**Tech Stack:** NestJS 10.4.18 + TypeScript 5（target ES2022）、vitest 2（默认单测池）、node:fs。
 
 **Spec:** `docs/superpowers/specs/2026-12-03-admin-ops-readdir-stat-window-design.md`（v2 定案，commit `55ff6825`）
+
+**版本史**：v1（`44c32ccc`）→ v2（用户 2026-12-03 审阅后五处收口）：①Task 4 边界预期的文件集改正——`55ff6825..HEAD` 区间里第四份文件是**计划本身**（`44c32ccc`），不是 spec 勘误；代码面仍是三份。②Review Focus 第 2 条（`EACCES` 仍须抛出）改指 Task 2 第 4 例——第 4 例钉的正是「`readdirSync` 的 ENOENT 不被吞」；spec §5.2 只有四条测试，不为 EACCES 单加一例。③第 2 例的 mtime 断言从「有限且大于 0」改成与 `statSync` 逐项相等。④技术栈 NestJS 11 → 10.4.18（仓库实际版本；本批不碰 Nest API）。⑤Task 4 的 `cd /d/flowweb` 是 Git Bash 写法，执行时用仓根 `D:\flowweb`。
 
 ## Global Constraints
 
@@ -25,7 +27,7 @@
 ## Review Focus
 
 1. **红相是不是行为红**：搬移后、改函数体前，那条悬空符号链接测试必须因 `code === 'ENOENT'` 而红，且其余三条绿。
-2. **窄化有没有过宽**：`EACCES` 等仍须抛出（不被跳过），否则「采集失败」会退化成「看起来正常」。
+2. **窄化有没有过宽**：`EACCES` 等仍须抛出（不被跳过），否则「采集失败」会退化成「看起来正常」。判据是函数体不用 `try/catch`，且 `throwIfNoEntry: false` 只把 ENOENT 变成 `undefined`；spec §5.2 固定四条测试，不为 EACCES 单加一例（Task 2 第 4 例钉的是「`readdirSync` 的 ENOENT 不被吞」，与本条同源）。
 3. **目录不存在仍归 envMissing**：`readdirSync` 的 ENOENT 不得被吞。
 4. **import 收敛正确**：`readdirSync` 删掉、`statSync` 留着并仍被 `statFn` 使用（tsc 与 eslint 都会抓未使用/未定义）。
 5. **零越界**：`ops.service.ts`、`scripts/` 零 diff。
@@ -142,7 +144,7 @@ git commit -m "refactor(admin-ops): readdirFn 提取为 ops/readdir.ts 的 readB
 // 真 fs（不用 mock）：钉住 readBackupEntries 对「条目在遍历中消失」的跳过语义。
 // 悬空符号链接 = 确定性复现「名字在目录项里、目标不可解析」——与备份轮转/原子发布撞窗同形态。
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { readBackupEntries } from './readdir';
@@ -176,12 +178,14 @@ describe('readBackupEntries', () => {
     expect(rows.map((r) => r.name)).toEqual(['daily-real.dump']);
   });
 
-  it('正常目录：全部条目返回且 mtime 可读', () => {
-    writeFileSync(path.join(dir, 'daily-a.dump'), 'a');
-    writeFileSync(path.join(dir, 'base-b'), 'b');
+  it('正常目录：全部条目返回且 mtime 与 statSync 逐项相等', () => {
+    const daily = path.join(dir, 'daily-a.dump');
+    const base = path.join(dir, 'base-b');
+    writeFileSync(daily, 'a');
+    writeFileSync(base, 'b');
     const rows = readBackupEntries(dir).sort((x, y) => x.name.localeCompare(y.name));
     expect(rows.map((r) => r.name)).toEqual(['base-b', 'daily-a.dump']);
-    expect(rows.every((r) => Number.isFinite(r.mtimeMs) && r.mtimeMs > 0)).toBe(true);
+    expect(rows.map((r) => r.mtimeMs)).toEqual([statSync(base).mtimeMs, statSync(daily).mtimeMs]);
   });
 
   it('空目录返回 []（不是抛，也不是 null）', () => {
@@ -274,16 +278,16 @@ git commit -m "fix(admin-ops): readBackupEntries 跳过遍历中消失的条目�
 - [ ] **Step 1: 定向确认**
 
 ```bash
-cd /d/flowweb && node scripts/doc-gate.mjs
-cd /d/flowweb && node scripts/check-spec-consistency.mjs
-cd /d/flowweb && node scripts/check-int-coverage.mjs
+cd D:/flowweb && node scripts/doc-gate.mjs
+cd D:/flowweb && node scripts/check-spec-consistency.mjs
+cd D:/flowweb && node scripts/check-int-coverage.mjs
 ```
 
 Expected: 三道都 exit 0（`check-int-coverage` 读 `apps/api/int.json`；`MIN_TOTAL` 未变、本次无新增 int 文件，应仍绿）。
 
 - [ ] **Step 2: 全量 verify**
 
-Run: `cd /d/flowweb && pnpm verify`
+Run: `cd D:/flowweb && pnpm verify`
 
 Expected: `verify-chain: PASS（36 步，tier=full）`，exit 0。
 
@@ -295,7 +299,7 @@ Expected: `verify-chain: PASS（36 步，tier=full）`，exit 0。
 git diff --stat 55ff6825..HEAD
 ```
 
-Expected: 恰好四个文件——`admin/ops/readdir.ts`、`admin/ops/readdir.spec.ts`、`admin/admin.module.ts`，加上 spec 若有勘误。**若出现 `ops.service.ts`、任何 `scripts/` 下的文件、或 `admin.module.ts` 的其他 provider 键变动，停下来报告。**
+Expected: 恰好四个文件——`docs/superpowers/plans/2026-12-03-admin-ops-readdir-stat-window.md`（本计划，`44c32ccc` 起就在区间内）、`admin/ops/readdir.ts`、`admin/ops/readdir.spec.ts`、`admin/admin.module.ts`。**代码面是三份**；第四份是计划本身，不是 spec 勘误（spec 在区间起点 `55ff6825`，不再变动）。**若出现 `ops.service.ts`、任何 `scripts/` 下的文件、`admin.module.ts` 里除 import 与 `readdirFn` 以外的 provider 键变动，或 spec 文件出现在区间里，停下来报告。**
 
 - [ ] **Step 4: Commit（仅当 Step 2 需要改动时；否则跳过）**
 
@@ -323,7 +327,7 @@ Expected: 恰好四个文件——`admin/ops/readdir.ts`、`admin/ops/readdir.sp
 
 **3. Type consistency**：`readBackupEntries(p: string): Array<{ name: string; isDirectory(): boolean; mtimeMs: number }>` 在 Task 1 定义，与 `OpsService.Deps.readdirFn`（`ops.service.ts:50`）的类型逐字一致——Task 1 Step 3 直接引用它必须能过 tsc，这是最强的形状校验。
 
-**4. Review Focus coverage**：1→Task 2 Step 2；2→Task 2 第 4 例 + Task 3 Step 1 注释；3→Task 2 第 4 例；4→Task 1 Step 2 与 tsc；5→Task 4 Step 3。
+**4. Review Focus coverage**：1→Task 2 Step 2；2→Task 3 Step 1 的注释（不用 `try/catch`）+ spec §5.2 四条边界（不为 EACCES 加例）；3→Task 2 第 4 例；4→Task 1 Step 2 与 tsc；5→Task 4 Step 3。
 
 **5. Proportion**：四个任务、约 40 行新测试 + 约 12 行新实现 + 3 行改动。与 spec 的「一个瞬时窗」体量相称。
 
@@ -334,6 +338,6 @@ Expected: 恰好四个文件——`admin/ops/readdir.ts`、`admin/ops/readdir.sp
 1. `readdir.spec.ts` 四例绿；第 1 例在 Task 1 之后的旧行为上必红，且红相 `code === 'ENOENT'` 已记录。
 2. `pnpm --filter @flowweb/api test` 绿。
 3. `pnpm verify` 36 步绿。
-4. `git diff --stat` 只含本批四个文件；`ops.service.ts` 与 `scripts/` 零 diff。
+4. `git diff --stat` 只含本批四个文件（三份代码面 + 本计划）；`ops.service.ts` 与 `scripts/` 零 diff。
 5. `trafficTier` 维持 `dev-test`；本批不含 T34、不含改档。
 6. T34 可在本批落地后开始（`apps/` 面已稳定）。
