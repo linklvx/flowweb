@@ -460,6 +460,15 @@ export function evaluate(sample, last, now, env) {
 /** 环境值缺省判定（与 api 侧 exec-file.ts blankToDefault 判定同款：未设/空串/纯空白折缺省；差异：返回值取 trim）。 */
 const blankToDefault = (v, d) => (v == null || v.trim() === '' ? d : v.trim());
 
+/** 采集失败只留错误码（ENOENT/EACCES/ETIMEDOUT…）——异常原文含 socket 路径/角色名/绝对路径，不进巡检日志。
+ *  psql 认证失败这类无 code 的失败退成 unknown（实测 execFileSync 的 message 是整段 stderr：
+ *  `Command failed: /usr/bin/psql …\npsql: error: … role "ubuntu" does not exist`）——unknown 促人上机查，
+ *  而不是把身份信息写进磁盘。 */
+export function errCode(e) {
+  const code = e?.code;
+  return code === undefined || code === null || code === '' ? 'unknown' : String(code);
+}
+
 /** psql 执行器工厂（-X 不读 .psqlrc；HOME 随 process.env 继承——libpq .pgpass 由它定位；10s 超时；
  *  stdio 显式 ignore/pipe/pipe——psql stderr 被捕获不转发本进程 stderr（cron 2>&1 日志尾随面不得出现认证原文））。 */
 export function makePsqlRunner({ execFileFn = execFileSync } = {}) {
@@ -585,8 +594,8 @@ export async function runCheck(opts) {
   let archive = null; let backups = null; let opsError = null;
   // 两项采集各自 try/catch——psql 失败不拖累备份年龄判定（反之亦然），合并成一个 else 会把
   // 「psql 挂了但 daily/base 都在」这种健康路径判死。
-  try { archive = await archiverQuery(); } catch (e) { opsError = `archiver: ${e?.message ?? e}`; }
-  try { backups = await backupsQuery(); } catch (e) { opsError = `${opsError ? opsError + '; ' : ''}backups: ${e?.message ?? e}`; }
+  try { archive = await archiverQuery(); } catch (e) { opsError = `archiver: ${errCode(e)}`; }
+  try { backups = await backupsQuery(); } catch (e) { opsError = `${opsError ? opsError + '; ' : ''}backups: ${errCode(e)}`; }
 
   const { findings, nextLast } = evaluate({ metricsOk, metrics, readyOk, ready, workerOk, workerMetrics, workerSkipped, archive, backups, opsError }, last, now, env);
   fs.writeFileSync(lastPath, JSON.stringify(nextLast));

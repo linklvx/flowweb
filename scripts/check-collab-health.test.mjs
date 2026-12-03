@@ -1092,3 +1092,38 @@ test('runbook：号码在运维看板写入；.env 与 ALERT_SMS_TO 不得同行
   assert.ok(!rb.includes('cd /home/ubuntu/flowweb && node scripts/check-collab-health.mjs'),
     '不得留裸 node 版本（按 runbook 重装后看板会一直显示不在）');
 });
+
+test('采集 catch 只留错误码：psql 认证失败原文（socket/角色名）与备份绝对路径都不进 opsError detail', async () => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'collab-health-'));
+  const now = 1_000_000;
+  const base = { now, stateDir, env: {}, smsSender: async () => {}, fetchImpl: makeFetch({ metricsText: promText() }) };
+  const detailOf = (r) => r.findings.find((f) => f.check === 'backup-observability-unavailable')?.detail ?? '';
+
+  // ① 有 code：留码，不留原文（原文含 flowweb_backup 与 FATAL）
+  const a = await runCheck({ ...base,
+    archiver: async () => { throw Object.assign(new Error('psql: FATAL: role "flowweb_backup" does not exist'), { code: 'ECONNREFUSED' }); },
+    backups: async () => ({ dailyMaxMtimeMs: now - 60_000, baseMaxMtimeMs: now - 60_000 }) });
+  const da = detailOf(a);
+  assert.ok(da.includes('ECONNREFUSED'), `detail 应含错误码：${da}`);
+  assert.ok(!da.includes('flowweb_backup'), `detail 不得含角色名：${da}`);
+  assert.ok(!da.includes('FATAL'), `detail 不得含认证原文：${da}`);
+
+  // ② 备份采集：留 ENOENT，不留绝对路径
+  const b = await runCheck({ ...base,
+    archiver: async () => ({ failedCount: 0, lastArchivedAtMs: now - 60_000, archiveTimeoutS: 300, checkpointTimeoutS: 300 }),
+    backups: async () => { throw Object.assign(new Error('ENOENT: no such file or directory, scandir /home/ubuntu/backups'), { code: 'ENOENT' }); } });
+  const db = detailOf(b);
+  assert.ok(db.includes('ENOENT'), `detail 应含错误码：${db}`);
+  assert.ok(!db.includes('/home/ubuntu/backups'), `detail 不得含绝对路径：${db}`);
+
+  // ③ 无 code（psql 认证失败的真实形态）：退成 unknown，原文不外泄
+  const c = await runCheck({ ...base,
+    archiver: async () => { throw new Error('Command failed: /usr/bin/psql\npsql: error: FATAL: role "ubuntu" does not exist'); },
+    backups: async () => ({ dailyMaxMtimeMs: now - 60_000, baseMaxMtimeMs: now - 60_000 }) });
+  const dc = detailOf(c);
+  assert.ok(dc.includes('unknown'), `无 code 应退成 unknown：${dc}`);
+  assert.ok(!dc.includes('ubuntu'), `detail 不得含角色名：${dc}`);
+  assert.ok(!dc.includes('psql: error'), `detail 不得含 stderr 原文：${dc}`);
+
+  fs.rmSync(stateDir, { recursive: true, force: true });
+});
