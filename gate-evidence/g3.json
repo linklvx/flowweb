@@ -126,7 +126,7 @@
       "command": "cd apps/web && npx vitest run src/collab/local-yjs-store.spec.ts src/collab/local-yjs-store.deletegate.spec.ts src/stores/canvasCollabRuntime.t21-barrier.spec.ts",
       "status": "pass",
       "expect": "本地真源=单一 update 日志（Y5 §0.1.1 撤旧 per-tab 快照层后）：库名五维+names 行先写后开库+删除闸/墓碑；savedSeq 只由服务端持久化回执推进（provider synced 恒不推进——回执双门 nonce 在飞匹配+成功档 {clientSeq,committedSeq}，错误档/旧 committedSeq 不回退）",
-      "detail": "T34 重认证（2026-12-03）：原 id=G3-C15-per-tab-cache-multi-tab-savedseq，命令指向 src/stores/canvasCollabRuntime.t18.spec.ts；该文件已随 Y5 41c71d5d「旧 per-tab 快照层整层退役（spec §0.1.1 撤旧层非迁移）」删除，其行为不在本 build。本条改指 Y5 之后的存活承载面（local-yjs-store 29/29+deletegate+barrier 34/34=63/63 绿，本机实跑）。case 不删：savedSeq 只由服务端回执推进这条不变式仍在本 build 生效，由 t21-barrier 承载",
+      "detail": "T34 重认证（2026-12-03）：原 id=G3-C15-per-tab-cache-multi-tab-savedseq，命令指向 src/stores/canvasCollabRuntime.t18.spec.ts；该文件已随 Y5 41c71d5d「旧 per-tab 快照层整层退役（spec §0.1.1 撤旧层非迁移）」删除，其行为不在本 build。本条改指 Y5 之后的存活承载面（local-yjs-store.spec 17 + local-yjs-store.deletegate.spec 17 + canvasCollabRuntime.t21-barrier.spec 9 = 43/43 绿，本机实跑）。case 不删：savedSeq 只由服务端回执推进这条不变式仍在本 build 生效，由 t21-barrier 承载",
       "artifacts": []
     },
     {
@@ -195,7 +195,7 @@
     },
     {
       "id": "INV7-local-log-family-safety",
-      "sql": "本地真源=单一 update 日志（Y5 §0.1.1 撤旧 per-tab 快照层后）：库名五维+names 行先写后开库（写失败则本会话不开库，fail-closed）+删除闸/墓碑（hold 与 tombstone 互斥）∧ savedSeq 只由服务端持久化回执推进（{type:'durable',committedSeq}——provider synced/连接态恒不推进，偏离 36），回执双门=nonce 在飞匹配∧成功档 {clientSeq,committedSeq}，错误档与旧 committedSeq 不回退",
+      "sql": "本地真源=单一 update 日志（Y5 §0.1.1 撤旧 per-tab 快照层后）：库名五维+names 行先写后开库（写失败则本会话不开库，fail-closed）+删除闸/墓碑（hold 与 tombstone 互斥）∧ savedSeq 只由服务端持久化回执推进（provider synced/连接态恒不推进，偏离 36）——回执消费形态 {nonce, clientSeq, committedSeq}：nonce 在飞匹配∧两字段都在才 advanceSavedSeq(committedSeq)，错误档与旧 committedSeq 不回退；{type:'durable', pgSeq} 是预留第二入口，服务端当前无发射源",
       "expect": "C15 = local-yjs-store.spec + local-yjs-store.deletegate.spec（34/34）+ canvasCollabRuntime.t21-barrier.spec（savedSeq 单调/错误回执不推进/旧回执不回退）全绿"
     },
     {
