@@ -266,3 +266,20 @@
   **处置=修测试装置**（`bb601554`）：桩首句 `cat >/dev/null 2>&1 || true` 抽干 stdin，断言零改动；
   5 连跑绿。教训：凡 stub 会被 `cmd | stub` 管道使用，必须显式抽干 stdin，否则 SIGPIPE(141) 在
   快速环境上会先于被测逻辑触发。
+
+- 2026-12-04（gate-collab 六例红批 push CI——collab-binding 并发超限档 CI 面首击，**机制未证**）：
+  `collab-binding.int.spec.ts:579`「★并发超限恰一笔过门」于 run 47174889353 attempt1 红
+  （int 池 1008/1009 唯一红，断言 `expected 409 to be 400`——败方应得配额超限 400，实得 409）。
+  定性证据链=①attempt2（rerun-failed-jobs，fresh runner+fresh PG）全绿；②本机同码同库
+  26 连跑不可复现（全文件 5 轮 105/105+单用例 20 轮全绿）；③批 diff（gateway 广播/feed 节流/
+  web 投影/锚表 manifest）与粘贴受理链（binding controller/配额门/槽写）零代码路径交集；
+  ④前一推 `9c61910a` 同 job CI success。**机制如实标注=未证**：409 三可达分支中
+  BIND_COMMAND_MISMATCH（两腿 commandId 不同）与 BIND_COMPLETION_CONFLICT（两腿各建各行）
+  被结构性排除，唯一 code-coherent 分支=SLOT_OCCUPIED（败方过门后槽上撞车）——但 Team 行
+  已播种（spec :383）+lockTeamQuota FOR UPDATE 锁真行，READ COMMITTED 串行化下双过门
+  理论不可达；锁逃逸具体机制 attempt1 日志无法唯一确定（BusinessException 不经 Nest logger，
+  日志无 errorCode 留痕）。**再红取证升级路径**：int.json artifact 的 failureMessages 不含
+  reason.errorCode——若再红，先加一行测试断言消息打印 reason.errorCode（SLOT_OCCUPIED vs
+  BIND_COMPLETION_CONFLICT 分支定性，测试面小改另行裁定），禁凭推断升级。
+  处置=CI 侧 rerun-failed-jobs（P4 首立形态）——attempt2 success 已收口；同族再红先单跑归因，
+  连续三红升级调查；禁调判据（败方 400+恰一过门语义不动）。
