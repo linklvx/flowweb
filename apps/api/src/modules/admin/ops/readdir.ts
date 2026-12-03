@@ -4,11 +4,12 @@
 import { readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 
-/** 备份目录条目（name + mtime）。 */
+/** 备份目录条目（name + mtime）。遍历期间消失的条目跳过——备份轮转（rm）与原子发布（mv）
+ *  落在这个窗里时 statSync 会抛 ENOENT，那不代表目录不存在（目录由 readdirSync 成功证明存在）。
+ *  只窄化「不存在」：throwIfNoEntry 不吞 EACCES/ELOOP/ENOTDIR，那些仍照抛（→ 采集失败）。 */
 export function readBackupEntries(p: string): Array<{ name: string; isDirectory(): boolean; mtimeMs: number }> {
-  return readdirSync(p, { withFileTypes: true }).map((d) => ({
-    name: d.name,
-    isDirectory: () => d.isDirectory(),
-    mtimeMs: statSync(path.join(p, d.name)).mtimeMs,
-  }));
+  return readdirSync(p, { withFileTypes: true }).flatMap((d) => {
+    const st = statSync(path.join(p, d.name), { throwIfNoEntry: false });
+    return st === undefined ? [] : [{ name: d.name, isDirectory: () => d.isDirectory(), mtimeMs: st.mtimeMs }];
+  });
 }
