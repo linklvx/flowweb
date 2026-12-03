@@ -1,6 +1,6 @@
-<!-- doc-status: draft | created: 2026-12-03 | v1=初稿（用户 2026-12-03 裁定：单独短批，排在 T34 之前，不写进 A3 资金 spec） -->
+<!-- doc-status: draft | created: 2026-12-03 | v2=定案（用户 2026-12-03 逐条核对 §0 代码面/§5.2 红相判据/§3.4 :589 原句/§2 两行脚本 后签字）；v1=初稿（单独短批，排在 T34 之前，不写进 A3 资金 spec） -->
 
-# 运维看板备份采集的 readdir/stat 瞬时窗 设计 spec v1
+# 运维看板备份采集的 readdir/stat 瞬时窗 设计 spec v2（定案）
 
 > **一句话定义**：`admin.module.ts:63` 的 `readdirFn` 在「`readdirSync` 列出名字」与「逐个 `statSync` 取 mtime」之间有一个瞬时窗。备份轮转（`rm`）或原子发布（`mv`）落在这个窗里时，`statSync` 抛 `ENOENT`，该异常冒泡到 `readDirProbe`，把整个备份面板判成「这台环境没有」——而目录本身完全正常。
 
