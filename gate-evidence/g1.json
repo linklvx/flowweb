@@ -1,10 +1,10 @@
 {
   "gate": "G1",
-  "commit": "1bbf078c8117711de8fa4a6eabe641aba119d5ff",
+  "commit": "107b0b70e3583ac0287817fbd44fe2d73782e663",
   "env": {
     "pg": "PostgreSQL 16.13 (localhost:5432/flowweb)",
     "migration": "20261024120000_y1c_t7_carrier_genesis",
-    "date": "2026-11-06T16:18:12.833Z"
+    "date": "2026-12-03T03:37:51.851Z"
   },
   "cases": [
     {
@@ -135,7 +135,7 @@
   ],
   "skipped": 0,
   "notes": [
-    "commit 字段=证据认证对象=commit 1bbf078c8117711de8fa4a6eabe641aba119d5ff（探针修复代码落点）；本 g1.json 于其后的独立证据 commit 落盘（A=代码修复 → G1_COMMIT=<A hash> 重跑探针 → B=证据再生——消除 manifest 自引用循环）",
+    "commit 字段=证据认证对象=commit 107b0b70e3583ac0287817fbd44fe2d73782e663（探针修复代码落点）；本 g1.json 于其后的独立证据 commit 落盘（A=代码修复 → G1_COMMIT=<A hash> 重跑探针 → B=证据再生——消除 manifest 自引用循环）",
     "updateHash 去重 no-op 探针 deferred-to-T9（勘误方案 B：CanvasDocUpdate 表改形+帧协议归 T9 同切片——卡文 CanvasDocUpdate 块=T9 形态参考非本卡交付）",
     "快照发布事务的真实发布者=T11（本门只证 PG 事务形态：行锁授权+条件指针更新+跨表不变量事务内成立）",
     "CanvasDoc.state/stateSeq/preVacuumSv/schemaVersion@default(3) 与 CanvasDocUpdate 旧形态过渡保留（勘误：T9/T10/T11 各自同可编译切片拆除）",
