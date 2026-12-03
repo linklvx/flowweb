@@ -298,6 +298,8 @@ location /api/ {
 
 发布纪律：**发布应在无人编辑时进行**。单人项目同栈代价（J1/R6/R7）：部署者即用户，窗口内自己的画布也受影响；付费执行与克隆请求落在窗口内会吃 503（通用失败态可手动重试，不丢已提交数据）。
 
+**A3 迁移窗风险（2026-12-02 登记，改档前必读）**：迁移 `20261202153016_a3_refund_obligation_delete_gen` 含 `ALTER TABLE "RefundObligation" ADD COLUMN "deleteWalSeq" BIGINT NOT NULL`（无默认值）。**在 migrate 成功到新二进制接管的窗口内，旧 api 进程写入该表会 23502 失败**；这会打穿 `EXEC_FINALIZE` 义务的收口——sweeper 消费失败约 15s 后把 `LifecycleObligation` 烧成 `DEAD`，而 `DEAD` 永不重投，该笔冻结失去即时释放通道（只能等执行完成或心跳停摆）。`check-migration-additive.mjs:34` 的 BREAKING 正则匹配 `SET NOT NULL` 但**不匹配** `ADD COLUMN … NOT NULL`，门禁对此结构性盲——不能指望 verify 拦。应对：部署窗口放在 drain 之后、且确认 spool 为空（`./deploy.sh full` 自带 drain+四零核验即为该形态）；`--bits-only` 不跑 migrate，不触发此窗。
+
 ## §5 回滚
 
 **快路径（默认，30 秒）**：`./deploy.sh api --rollback` = dist.prev 翻回 + startOrReload + post 段，跳过 preflight/verify/int（事故路径，runbook 与 deploy.sh 分派层一致）。

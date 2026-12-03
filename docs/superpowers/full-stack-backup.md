@@ -134,6 +134,8 @@ sudo -u postgres psql -tAc "SELECT name, setting, unit FROM pg_settings WHERE na
 
 **不把 WAL 拷到同机 MinIO**——那不是异地。主机丢失面=腾讯云磁盘快照；登记快照策略**是否已开**。本窗口不测 RTO（不做生产数据目录对换），**不得写任何 RTO 实测结论**。
 
+**快照策略记录（2026-12-03 核实，改档前置第 4 项）**：实例 `ins-dq46ohs1`（`ap-shanghai`），单盘 `vda` 70G ext4 挂 `/`，PG 数据目录 / WAL 归档 / dump / MinIO 全在同一块盘。服务器上没有任何快照或备份代理（`systemctl` 全量检索 `snapshot|backup|qcloud|tat` 无命中），本机与服务器均无云 API 凭据，**控制台侧策略未能核实——按「未开」登记**，主机丢失 / 整盘丢失维持「未设防」。改判条件：在控制台确认该实例存在快照策略后，需写入策略名、保留份数/周期与最近一次快照时间——缺这三项不据此宣称受保护。详见 `gate-evidence/y7-cloud-disk-snapshot-policy.txt`。
+
 ### 5.4 备份观测：四条 finding 的判定
 
 载体=`scripts/check-collab-health.mjs`（cron `*/5`）；判据文本以本节为准。
