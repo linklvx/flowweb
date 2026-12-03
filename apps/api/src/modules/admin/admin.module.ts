@@ -1,11 +1,12 @@
 import { Module } from '@nestjs/common';
 import { execFile } from 'node:child_process';
-import { readdirSync, realpathSync, statSync } from 'node:fs';
+import { realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { PrismaService } from '../../prisma/prisma.service';
 import { blankToDefault, settleExecFile } from './ops/exec-file';
 import { OpsController } from './ops/ops.controller';
 import { readTail, OpsService } from './ops/ops.service';
+import { readBackupEntries } from './ops/readdir';
 import { NodeTypeService } from './node-type/node-type.service';
 import { NodeTypeController } from './node-type/node-type.controller';
 import { ModelService } from './model/model.service';
@@ -60,7 +61,7 @@ import { AuditService } from '../../common/audit/audit.service';
           });
         }),
         readFileFn: readTail,   // 带 tailBytes=尾读；不带=整读（1 MiB 上限）
-        readdirFn: (p) => readdirSync(p, { withFileTypes: true }).map((d) => ({ name: d.name, isDirectory: () => d.isDirectory(), mtimeMs: statSync(path.join(p, d.name)).mtimeMs })),
+        readdirFn: readBackupEntries,
         realpathFn: (p) => realpathSync(p),
         statFn: (p) => { const s = statSync(p); return { mtimeMs: s.mtimeMs, size: s.size }; },
       }),
