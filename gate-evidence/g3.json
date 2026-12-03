@@ -194,9 +194,9 @@
       "expect": "C13（栈上限/溢出 clear/200 次编辑栈恒≤100/合并窗口/异 origin 隔离）+C14（三族域 Y.Text/Y.Map/XmlFragment 嵌套捕获+scope 精度）绿"
     },
     {
-      "id": "INV7-per-tab-cache-family-safety",
-      "sql": "boot 并集=mergeUpdates 全记录 CRDT 回放（坏记录逐条隔离 fail-soft——单条坏 snapshot/diverged 不毒化 boot〔Q-I-1 T18 收口〕）∧ clean 不覆盖 dirty ∧ 同步成功删己（删己≠删族）∧ 换代清整族先导出可回灌 .yjs（禁静默丢）∧ savedSeq 只由服务端持久化回执（{type:'durable',pgSeq}）推进——provider synced/连接态恒不推进（偏离 36）",
-      "expect": "C15 八用例全绿（boot 并集/legacy 迁移/坏记录隔离/diverged 族/删己/savedSeq 口径/换代族保全导出）"
+      "id": "INV7-local-log-family-safety",
+      "sql": "本地真源=单一 update 日志（Y5 §0.1.1 撤旧 per-tab 快照层后）：库名五维+names 行先写后开库（写失败则本会话不开库，fail-closed）+删除闸/墓碑（hold 与 tombstone 互斥）∧ savedSeq 只由服务端持久化回执推进（{type:'durable',committedSeq}——provider synced/连接态恒不推进，偏离 36），回执双门=nonce 在飞匹配∧成功档 {clientSeq,committedSeq}，错误档与旧 committedSeq 不回退",
+      "expect": "C15 = local-yjs-store.spec + local-yjs-store.deletegate.spec（34/34）+ canvasCollabRuntime.t21-barrier.spec（savedSeq 单调/错误回执不推进/旧回执不回退）全绿"
     },
     {
       "id": "INV8-reader-single-source-adjacent",
