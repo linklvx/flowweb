@@ -70,7 +70,7 @@ const CLASSIFICATION: Record<'A' | 'B', Record<string, number[]>> = {
     // 屏幕空间 UI+RF internals（measured 权威禁进投影）=27 行：六 Toolbar 12 + ImageGen setCenter 2 +
     // Banner setCenter 2 + VideoGen 落位 1 + TextInput 盒镜像 2 + addOutput 6（B6-2 屏幕空间 +号/连线）+
     // RemoteCursors 2（Y0b-4 T12 selection 高亮层——presence 节点框 overlay 不进投影，width 第一档三档链）
-    'pages/canvas/components/groups/GroupToolbar.tsx': [83, 84],
+    'pages/canvas/components/groups/GroupToolbar.tsx': [92, 93],   // gate-collab 六例红修复批：geo useMemo 帧来源双档注释+回退源 +9——83,84→92,93 行号机械同步（集合不变——T5b 根修「组帧回退源=renderNodes 派生帧」）
     'pages/canvas/components/nodes/AnnotationToolbar.tsx': [117, 118],
     'pages/canvas/components/nodes/EditToolbar.tsx': [301, 302],
     'pages/canvas/components/nodes/ImageNodeToolbar.tsx': [363, 364],
