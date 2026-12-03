@@ -144,14 +144,15 @@ maybe('Y6 T14 门限接线（真 PG——维护关闸/stats-error 重试）', ()
     const svc = new CollabPersistenceService(r as never, spoolForTest(dir));
     svc.bindHost(makeHost());
     await svc.maybeCompact(MAIN);
-    expect(r.compact).not.toHaveBeenCalled();
+    // 项目作用域断言：tick/maybeCompact 走全局扫描，共享 dev 库里其他项目（collab-gate-canvas 等）compact 合法
+    expect(r.compact).not.toHaveBeenCalledWith(MAIN);
     expect(await metricValue('collab_compact_gate_total', { key: 'result', value: 'maintenance' })).toBe(g0 + 1);
 
     // 清闸+清义务 → 下一 tick：旧代扫描收敛（rev1 删 / rev2=MAX 留），fold 判定 below-threshold 不折
     await prisma.canvasDoc.update({ where: { projectId: MAIN }, data: { maintenanceId: null, purgeBelowSeq: null } });
     await poller.tick();
     expect(await oldGenRevs()).toEqual([2n]);
-    expect(r.compact).not.toHaveBeenCalled();
+    expect(r.compact).not.toHaveBeenCalledWith(MAIN);
     expect(await prisma.canvasDocUpdate.count({ where: { projectId: MAIN } })).toBe(5);   // 未折（字节不足）
   });
 
@@ -174,7 +175,7 @@ maybe('Y6 T14 门限接线（真 PG——维护关闸/stats-error 重试）', ()
     expect(calls).toBe(1);
     expect(await metricValue('collab_compact_poll_tick_total', { key: 'result', value: 'stats-error' })).toBe(e0 + 1);
     expect(lastMap.has(MAIN)).toBe(false);
-    expect(r.compact).not.toHaveBeenCalled();
+    expect(r.compact).not.toHaveBeenCalledWith(MAIN);
 
     await poller.tick();   // 立即重试：段一再次被读（台账未落 ⇒ 不落 60s 静默窗）
     expect(calls).toBe(2);

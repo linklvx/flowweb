@@ -41,7 +41,9 @@ import { basename } from 'node:path';
 // collab-pg-backup-restore 1/collab-relations-metrics 12——X16 纪律同款）→276。
 // A3 义务代批（2026-12-01）：team-credit-refund-second-delete.int.spec（5 例——删除→恢复→再删除
 // 义务代插槽；X16 纪律「新增 int 文件 ⇒ 同步上调本值」）→281。
-const MIN_TOTAL = Number(process.env.INT_MIN_TOTAL ?? 281);
+// 杂务抬底（2026-12-03，Y6 §10.3 遗留项）：281 相对实测盖不住成片丢测试——全量实跑 135 文件 1009 例
+// 全绿零 skip，按「留一成余量、不要抬到实测值」取 900（下限防静默缩水，不是当前快照）。
+const MIN_TOTAL = Number(process.env.INT_MIN_TOTAL ?? 900);
 
 // Y0b-1 资金门 6 文件逐文件下限（T7 标定——记录现状非拔高，初值为 plan 预估、实测全部 ≥ 初值故按实测落库：
 // ledger-invariants 14/pricing-resolver 10/funds-four-way 3/credit-ledger 10/team-lifecycle-funds 4/di-smoke 2）。
