@@ -6,7 +6,20 @@
 
 ## §0 本批的边界
 
-**只动一处生产代码**：`apps/api/src/modules/admin/admin.module.ts:63` 的 `readdirFn` 实现。它的签名、`OpsService` 的 `readDirProbe` 分类逻辑、`maxMtime` 的匹配规则、以及三句固定失败文案**全部不动**。
+**行为只改一处**：备份采集遍历「列出名字 → 逐个取 mtime」这一步对「条目在遍历中消失」的处理。`readDirProbe` 的分类逻辑、`maxMtime` 的匹配规则、三句固定失败文案**全部不动**。
+
+**代码面的改动是这几笔，一笔不多**：
+
+| 文件 | 改动 |
+|---|---|
+| `apps/api/src/modules/admin/ops/readdir.ts`（新建） | 承接从工厂里提出来的一行实现，并按 §3.1 窄化 |
+| `apps/api/src/modules/admin/admin.module.ts:63` | `readdirFn: readBackupEntries,` |
+| `apps/api/src/modules/admin/admin.module.ts:3` 附近 | 补 `readBackupEntries` 的 import；删掉因此闲置的 `readdirSync` |
+| `apps/api/src/modules/admin/ops/readdir.spec.ts`（新建） | 四条测试（§5.2） |
+
+**提取的理由**：内联在模块装饰器工厂里的函数无法直接调用，测不到。这与该目录既有的 `exec-file.ts` 同款——纯函数、`export`、供 `admin.module.ts` 引用、有自己的 `.spec.ts`。
+
+**`admin.module.ts:3` 的 import 行改后是 `import { realpathSync, statSync } from 'node:fs';`**——`statSync` 必须保留：同工厂的 `statFn`（`:65`）仍在用它，只有 `readdirSync` 因搬走而闲置。
 
 **本批不改的行为（冻结）**：
 
@@ -15,9 +28,9 @@
 | 目录不存在 → `OPS_ERROR.envMissing`（「这台环境没有」） | **正确**，今天就是对的——`readdirSync` 本身抛 ENOENT，说明目录真不在 |
 | 目录不可读（EACCES 等）→ `OPS_ERROR.failed`（「采集失败」） | **正确** |
 | 目录空、无 `daily-*.dump`、无 `base-*` → `{ dailyMaxMtimeMs: null, baseMaxMtimeMs: null }` | **正确**，今天已经是两个 null |
-| `check-collab-health.mjs:588` 归档 catch 的 `e?.message` | **冻结**（admin-ops spec §3.3 锁定，要新 spec 才能动）；且它在 `scripts/`，不进 T34 漂移集 |
+| `check-collab-health.mjs:588` 归档 catch 的 `e?.message` | **冻结**（admin-ops spec §3.3「归档查询那个既有 catch 不动」已锁定，要新 spec 才能动）；且它在 `scripts/`，不进 T34 漂移集 |
 
-**本批只补第三种形态**：目录可读、列目录成功，但**遍历期间某个条目消失了**。这不是环境缺失，也不是权限问题，是采集瞬态。
+**本批只补第四种形态**：目录可读、列目录成功，但**遍历期间某个条目消失了**。这不是环境缺失，也不是权限问题，是采集瞬态。
 
 ## §1 为什么现在做，为什么单独成批
 
@@ -41,7 +54,16 @@ readdirFn: (p) => readdirSync(p, { withFileTypes: true }).map((d) => ({ name: d.
 2. `.map(...)` 逐个展开；
 3. `statSync(path.join(p, d.name))` — **对每个名字再发一次系统调用**。
 
-第 1 步与第 3 步之间，条目可能被别的进程删掉。此时 `statSync` 抛 `ENOENT`（实测：对悬空符号链接同样抛 ENOENT；`statSync(..., { throwIfNoEntry: false })` 返回 `undefined` 而不抛）。
+第 1 步与第 3 步之间，条目可能被别的进程删掉或改名。此时 `statSync` 抛 `ENOENT`（实测：对悬空符号链接同样抛 ENOENT；`statSync(..., { throwIfNoEntry: false })` 返回 `undefined` 而不抛）。
+
+**谁会在这个窗里动条目**——两种来源，都会踩进来：
+
+| 来源 | 脚本 | 动作 | 涉及的名字 |
+|---|---|---|---|
+| 保留滚动 | `pg-dump-daily.sh:44-48`、`pg-basebackup-daily.sh:39` | `rm` / `rm -rf` 最旧的一份 | `daily-*.dump`、`base-*` |
+| 原子发布 | `pg-dump-daily.sh:40`、`pg-basebackup-daily.sh:34` | `mv` 把进行中的产物转正 | `.daily-*.dump.tmp`、`.base-*.partial` |
+
+后一行值得一提：`.daily-*.dump.tmp` 与 `.base-*.partial` **本来就不会进 `maxMtime`**（前缀不匹配 `daily-`/`base-`），但它们同样出现在 `readdirSync` 的返回里，也同样要在第 3 步被 `statSync`。它们在窗里消失时，今天一样会把整块备份面板判成「这台环境没有」。跳过消失条目把这条一并盖住——而且这是**唯一**会让 `.tmp`/`.partial` 影响面板的路径，因为它们的名字从不参与统计。
 
 该异常沿 `map` 冒泡出 `readdirFn`，落进 `ops.service.ts:88-91` 的 `readDirProbe`：
 
@@ -95,11 +117,21 @@ readdirFn: (p) => readdirSync(p, { withFileTypes: true }).flatMap((d) => {
 
 ### 3.4 与脚本体孪生实现的关系
 
-`scripts/check-collab-health.mjs:514-525` 的 `readBackupMtimes` 有**同一个形态**（`readdirSync` 后逐个 `statSync`），但**本批不改**：
+`scripts/check-collab-health.mjs:514-525` 的 `readBackupMtimes` 有**同一个形态**（`readdirSync` 后逐个 `statSync`），但**本批不改**。
+
+**它的失败路径原文**（`check-collab-health.mjs:589`）：
+
+```js
+try { backups = await backupsQuery(); } catch (e) { opsError = `${opsError ? opsError + '; ' : ''}backups: ${e?.message ?? e}`; }
+```
+
+即：拼成一条 `backups: <message>` 字符串放进 `opsError`，与归档那条（`:588`）用 `'; '` 分隔后进巡检日志与告警评估，**不是**面向运维的面板分类。危害形态不同——它不会把「备份目录正常」说成「这台环境没有」，只会让巡检报告带一条错误文本。所以本批不动它，理由三条：
 
 - 它在 `scripts/`，不在 T34 的漂移集（`apps/` + `packages/`）；
-- 它的失败路径是 `opsError = 'backups: ' + e.message` 进巡检日志，不是面向运维的面板分类，危害形态不同；
+- 失败路径是上面那条日志字符串，不是 `readDirProbe` 的三分类；
 - 用户已裁定本批排在 T34 之前，而 T34 只认证 `apps/`/`packages/`——动 `scripts/` 不改变认证目标但扩大 diff 面。
+
+**`:588` 是归档那条 catch**（`opsError = \`archiver: ${e?.message ?? e}\``），被 admin-ops spec §3.3「归档查询那个既有 catch 不动」冻结——本批逐字不碰，包括它同款的 `e?.message` 拼装方式。
 
 **这是一个已识别、有意不修的同源点**，登记在 §7 非目标里；将来若 `scripts/` 面要动，用同一手法。
 
@@ -110,8 +142,8 @@ readdirFn: (p) => readdirSync(p, { withFileTypes: true }).flatMap((d) => {
 - **不改 `backups()`**（`:221-225`）的调用形态。
 - **不改 `OpsService` 的 `Deps` 接口**（`:44-53`）：`readdirFn` 的返回类型 `Array<{ name: string; isDirectory(): boolean; mtimeMs: number }>` 不变。
 - **不改三句失败文案**（`OPS_ERROR`，`:8`）。
-- **不动 `check-collab-health.mjs` 的任何一行**（含 `:588` 归档 catch 的 `e?.message`——admin-ops spec §3.3 冻结）。
-- **不动 `admin.module.ts` 的其他 provider**（`OpsService` 的工厂里除 `readdirFn` 外的所有键）。
+- **不动 `check-collab-health.mjs` 的任何一行**（含 `:588` 归档 catch 与 `:589` 备份 catch 的 `e?.message` 拼装——`:588` 由 admin-ops spec §3.3 冻结，`:589` 由 §3.4 裁定不修）。
+- **不动 `admin.module.ts` 的其他 provider**（`OpsService` 的工厂里除 `readdirFn` 外的所有键，含 `statFn` 的 `statSync` 用法）。
 - **不加环境变量、不加配置项、不加重试参数。**
 
 ## §5 测试
@@ -158,13 +190,17 @@ symlinkSync(path.join(dir, 'nonexistent-target'), path.join(dir, 'daily-broken.d
 // readdirSync 会列出 'daily-broken.dump'；statSync（默认）对它抛 ENOENT
 ```
 
-**旧实现的红**：`readBackupEntries(dir)` 抛 `ENOENT`。**新实现的绿**：返回只有 `daily-real.dump` 一项。
+**红相必须判到成因**：旧实现下 `readBackupEntries(dir)` 抛出的错误，`(e as { code?: string }).code === 'ENOENT'`。这是唯一可记的红相。
 
-为什么悬空符号链接等价于「遍历中消失」：两者对 `statSync` 是同一个形态——名字在目录项里、目标不可解析。而 `throwIfNoEntry: false` 对两者的行为也一致（返回 `undefined`）。实测已确认（`statSync` 默认抛 `ENOENT`；`throwIfNoEntry: false` 返回 `undefined`）。
+**`symlinkSync` 自己抛错不是行为红**。若夹具建不起来（Windows 无开发者模式/非管理员会抛 `EPERM`），那是**夹具失败**，不是本批缺陷的证明——此时应在报告里记「夹具不可用」，不得把该轮记成红。本机（Node 24.14.1）与 CI（Ubuntu + Node 22）都能建悬空符号链接；本机已实测：悬空链接的 `statSync` 默认抛 `ENOENT`，`{ throwIfNoEntry: false }` 返回 `undefined`，而 `ELOOP`（自引用环）两者都照抛——`ELOOP` 不在本批窄化面内。
+
+**新实现的绿**：返回只有 `daily-real.dump` 一项。
+
+为什么悬空符号链接等价于「遍历中消失」：两者对 `statSync` 是同一个形态——名字在目录项里、目标不可解析。
 
 **共四条测试**：
 
-1. 悬空符号链接被跳过，其余条目照常返回（**旧实现必红**）；
+1. 悬空符号链接被跳过，其余条目照常返回（**旧实现必红，且红相须断言 `code === 'ENOENT'`**）；
 2. 正常目录：两个文件都在，返回 2 项且 mtime 正确；
 3. 空目录：返回 `[]`（不是抛，也不是 `null`）；
 4. 目录不存在：抛 `ENOENT`（**必须继续抛**——这是 `readDirProbe` 判「这台环境没有」的唯一依据）。
