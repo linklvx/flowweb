@@ -15,7 +15,7 @@
 //
 // 夹具纪律：所有义务行显式钉 createdAt 早值——drainRefundObligations 是全局 batch=50、createdAt asc
 // 扫描；LifecycleObligation 的 claim 是全局 ORDER BY createdAt LIMIT 32——义务行同样要钉，否则共享
-// dev 库里的他行会插批，红相会变成「没跑到」而不是「传错值」。
+// dev 库里的他行会插批，用例会败在「没跑到」而不是「值不对」。
 // 运行：cd apps/api && DATABASE_URL="postgresql://flowweb:flowweb_dev@localhost:5432/flowweb" \
 //   pnpm exec vitest run -c vitest.int.config.ts src/modules/team/team-credit-refund-second-delete.int.spec.ts
 // 前提：真 PG（dev 库）；无 DATABASE_URL 整档 skip；用例自带独立团队，afterAll 精确清理零残留。
@@ -154,7 +154,7 @@ const DATE_2 = new Date('2020-01-01T00:00:01Z');
     // 步骤 ②：翻回 DELETED（新帧 walSeq=B，B > A）→ collect 第三参传 B
     await flipCurrent(nodeId, 'DELETED', 3n, B);
     const created = await teamCredit.collectExecFinalize(PID, nodeId, B);
-    // 两列键下此行插 0 行（skipDuplicates 命中第一代）——`toBe(1)` 即本批的判据
+    // 第二次 collect 必须插入：义务代不同 ⇒ 新行，而不是被 skipDuplicates 吞掉
     expect(created).toBe(1);
     expect(await prisma.refundObligation.count({ where: { intentRowId: gi.id } })).toBe(2);
     const gen2 = await prisma.refundObligation.findFirstOrThrow({
@@ -227,7 +227,7 @@ const DATE_2 = new Date('2020-01-01T00:00:01Z');
     await flipCurrent(nodeId, 'DELETED', 3n, B);
     await teamCredit.collectExecFinalize(PID, nodeId, B);
 
-    // drain 之前：两代都 PENDING（旧实现第二轮插 0 行，只有一行义务——红点在下一行）
+    // drain 之前：两代都必须是 PENDING——一次 drain 才有「两笔待收口」这个前提
     const beforeDrain = await prisma.refundObligation.findMany({
       where: { intentRowId: gi.id }, orderBy: { createdAt: 'asc' },
     });
@@ -255,14 +255,14 @@ const DATE_2 = new Date('2020-01-01T00:00:01Z');
     await prisma.lifecycleObligation.create({
       data: {
         projectId: PID, nodeId, kind: 'EXEC_FINALIZE', walSeq: 7n, state: 'PENDING',
-        // claim() 全局 ORDER BY createdAt LIMIT 32——不钉可能 claim 不到（红相会变成「没跑到」）
+        // claim() 全局 ORDER BY createdAt LIMIT 32——不钉可能 claim 不到（用例会败在「没跑到」）
         createdAt: DATE_1,
       },
     });
 
     await sweeper.tick();
 
-    // 布景守卫：义务确实被 claim 并消费（否则后面的红相不是「传错值」）
+    // 布景守卫：义务确实被 claim 并消费——否则下面的失败会是「没跑到」而不是「传错值」
     const lo = await prisma.lifecycleObligation.findFirstOrThrow({
       where: { projectId: PID, nodeId, kind: 'EXEC_FINALIZE', walSeq: 7n },
     });
