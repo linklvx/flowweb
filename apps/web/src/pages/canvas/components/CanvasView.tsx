@@ -502,17 +502,22 @@ function CanvasViewComponent(_props: Props) {
   const handleDragRelease = useCanvasStore((s) => s.handleDragRelease);
 
   // 选中组节点时显示 GroupToolbar；多选（≥2）、Shift 加选意图或框选拖拽中不显示（spec §5-1 消费点 2）
+  // T5b 根修：读渲染列表而非作者缓存。作者缓存是 doc 读模型（Y2 A3 两份数据），与 RF 实际渲染的
+  // renderNodes 之间存在同步窗口；组刚建/刚 reload 时作者缓存可能尚未含该组，导致工具栏整块不渲染
+  // （gate-collab 实证：nodes 只有 textInput、renderNodes 有 3 个含组）。选中态两份同源（onNodesChange
+  // 结构批双写），故读 renderNodes 语义等价且与 RF 一致。
   const selectedGroup = useMemo(() => {
+    const rn = renderNodes as unknown as Array<{ id: string; type: string; selected?: boolean; data: Record<string, unknown> }>;
     let count = 0;
-    for (const n of nodes) {
+    for (const n of rn) {
       if (!n.selected) continue;
       count++;
       if (count > 1) return undefined;
     }
     return count === 1 && !lastPointerShiftKey && !marqueeSelecting
-      ? nodes.find((n) => n.type === NODE_TYPES.GROUP && n.selected)
+      ? rn.find((n) => n.type === NODE_TYPES.GROUP && n.selected)
       : undefined;
-  }, [nodes, lastPointerShiftKey, marqueeSelecting]);
+  }, [renderNodes, lastPointerShiftKey, marqueeSelecting]);
 
   // 计算组是否可转为分镜组：仅当普通组且子节点全部是完成图片节点时
   const isConvertible = useMemo(() => {

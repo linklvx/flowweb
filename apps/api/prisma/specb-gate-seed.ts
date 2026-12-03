@@ -158,8 +158,11 @@ async function main() {
         storyboard: { aspectRatio: '16:9', gridRows: 1, gridCols: 3, showIndex: false, stitchResolution: '2K' },
       },
     },
-    { id: 'c1', type: 'imageGen', parentId: 'sb1', width: 320, height: 180, data: { status: 'done', fileId: medias[0].id } },
-    { id: 'c2', type: 'imageGen', parentId: 'sb1', width: 320, height: 180, data: { status: 'done', fileId: medias[1].id } },
+    // 作者键=mediaId（Y2 B3 起 resolvePrimaryMediaId 只认 data.mediaId；旧 fileId 回落已随身份剥离
+    // 退役）。写 fileId 会让 computeThumbnailUrls 取不到身份 ⇒ 公开 payload 无 thumbnailUrl ⇒
+    // 宫格 img 的 naturalWidth 恒 0（gate-collab specb-public 隔离实证）。
+    { id: 'c1', type: 'imageGen', parentId: 'sb1', width: 320, height: 180, data: { status: 'done', mediaId: medias[0].id } },
+    { id: 'c2', type: 'imageGen', parentId: 'sb1', width: 320, height: 180, data: { status: 'done', mediaId: medias[1].id } },
   ];
   const publicDoc = new Y.Doc();
   fillDocShapes(toDocLike(publicDoc), publicRecords, []);   // T18：meta 零写（版本=PG 列 @default(3)）

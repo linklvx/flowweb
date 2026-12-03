@@ -177,3 +177,31 @@ describe('恢复链重开逐位不变（Task 18 沿革——S1 停写后结构�
     expect(m.get('height')).toBe(130);
   });
 });
+
+describe('渲染列表 UI 会籍字段保留（gate-collab S3 :145 / r2 :170 同根）', () => {
+  afterEach(() => _setIntentDocForTest(null));
+
+  it('选中的组经设色落 doc 后，渲染列表副本保留 selected（RF 按对象身份采纳——换新对象=剥选）', () => {
+    const d = new Y.Doc();
+    _setIntentDocForTest(d);
+    openRwWindow();
+    fillDoc(d, [
+      { id: 'g1', type: 'group', position: { x: 0, y: 0 }, width: 140, height: 130, data: { groupType: 'normal' } },
+    ] as any, []);
+    applyDocToStore(d);
+    // 选中=RF onNodesChange 结构批真实路径（cs.nodes 与 renderNodes 同批写 selected）
+    useCanvasStore.getState().onNodesChange([{ type: 'select', id: 'g1', selected: true } as any]);
+    const selectedOf = () => {
+      const s = useCanvasStore.getState();
+      return {
+        author: (s.nodes as any[]).find((n) => n.id === 'g1')?.selected,
+        render: (s.renderNodes as any[]).find((n) => n.id === 'g1')?.selected,
+      };
+    };
+    expect(selectedOf()).toEqual({ author: true, render: true });
+    // 设色（runCommand→patchGroupDataInner→dispatchProjectionDiff→漏斗尾统一快照）
+    useCanvasStore.getState().setGroupColor('g1', 'purple');
+    expect((d.getMap('nodes').get('g1') as any).get('data').get('color')).toBe('purple'); // 补丁确已落 doc
+    expect(selectedOf()).toEqual({ author: true, render: true });
+  });
+});

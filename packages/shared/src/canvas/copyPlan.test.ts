@@ -143,7 +143,22 @@ describe('buildCopyPlan（副本构造体——分工单点：participation 裁�
     const kids = plan.copies.filter((c) => c.parentId === newG.id);
     expect(kids.map((k) => k.data.slot).sort()).toEqual([0, 1]);
   });
-  it('hidden 保真：折叠组成员随组入副本集（parentId=组副本 id、rel 保留）+ 副本组继承 collapsed；分镜子副本 position 归零 {0,0}', () => {
+  it('auto 组副本：子坐标随组平移（abs 域——组+offset 后子必须同量平移，否则副本帧精确重叠源组）', () => {
+    // 红测来源：gate-collab r2-commands 隔离轮实证——组副本 +40 而子原样，auto 组帧由子 bbox
+    // 派生（deriveGroupFrame auto 档）⇒ 副本帧与源组完全重合 ⇒ 副本挡住原组点击。
+    // Y2 A3 坐标域：doc/cs 的子 position 是绝对坐标（deriveRenderCanvas 直取为 childrenAbs）。
+    const records: any[] = [
+      G('g1', { position: { x: 335, y: 280 } }),
+      { ...N('a', 'g1'), position: { x: 335, y: 330 } },
+      { ...N('b', 'g1'), position: { x: 695, y: 330 } },
+    ];
+    const plan = buildCopyPlan(records, dupIds(records, ['g1']), { offset: { x: 40, y: 0 } }, () => 'c');
+    const newG = plan.copies.find((c) => c.type === 'group')!;
+    expect(newG.position).toEqual({ x: 375, y: 280 });
+    const kids = plan.copies.filter((c) => c.parentId === newG.id);
+    expect(kids.map((k) => k.position)).toEqual([{ x: 375, y: 330 }, { x: 735, y: 330 }]);
+  });
+  it('hidden 保真：折叠组成员随组入副本集（parentId=组副本 id、坐标随组平移）+ 副本组继承 collapsed；分镜子副本 position 归零 {0,0}', () => {
     const records: any[] = [
       G('g2', { collapsed: true }), N('x', 'g2'),
       G('s1', { groupType: 'storyboard' }), { ...N('p', 's1'), data: { fileId: 'f', slot: 0 } },
@@ -154,7 +169,7 @@ describe('buildCopyPlan（副本构造体——分工单点：participation 裁�
     expect((newG.data as any).collapsed).toBe(true);                            // 副本继承 collapsed
     const st = buildCopyPlan(records, dupIds(records, ['s1']), { offset: { x: 40, y: 0 } }, () => 's');
     const child = st.copies.find((c) => c.parentId !== undefined)!;
-    expect(child.position).toEqual({ x: 0, y: 0 });                              // 分镜子 rel 恒 0
+    expect(child.position).toEqual({ x: 0, y: 0 });                              // 分镜子 position 恒 0（无坐标语义）
   });
   it('detached 副本顶层化：parentId=undefined + 绝对坐标（父位置+rel）+offset + extent=undefined（F41）', () => {
     const records: any[] = [G('g1', { position: { x: 100, y: 100 } }), N('a', 'g1')];

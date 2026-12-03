@@ -68,6 +68,7 @@ function GroupToolbarComponent(p: Props) {
   const setGroupColorAction = useCanvasStore((s) => s.setGroupColor);
   const arrangeGroupChildrenAction = useCanvasStore((s) => s.arrangeGroupChildren);
   const csNodes = useCanvasStore((s) => s.nodes);
+  const renderNodes = useCanvasStore((s) => s.renderNodes);   // T5b 根修：组帧回退源（派生 wh 在此）
   const nsNodes = useNodeStore((s) => s.nodes);
   // 组色读点：仅订阅 color 原始值（nodes 数组高频重建——返回对象会破坏 memo 等值）
   const groupColor = useCanvasStore((s) => {
@@ -80,10 +81,19 @@ function GroupToolbarComponent(p: Props) {
   const [metrics, setMetrics] = useState({ toolbarW: 0, viewportW: 0 });
 
   const geo = useMemo(() => {
-    const w = internalNode?.measured?.width ?? internalNode?.width ?? 0;
-    const h = (internalNode?.measured?.height ?? internalNode?.height ?? 0) * zoom;
-    if (!internalNode || w === 0) return null;
-    const abs = internalNode.internals.positionAbsolute;
+    // 帧来源双档（gate-collab T5b 根修）：优先 RF 内部节点（含 measured 实测尺寸），缺席时回退
+    // 渲染列表的派生帧。RF 的 nodeLookup 与 <ReactFlow nodes> 的同步是 layout-effect 级——
+    // 选组瞬间（尤其刚建组/刚 reload）store 可能还是上一帧（实测：renderNodes 3 个、RF store 2 个、
+    // nodeLookup 无组）⇒ 只读 internalNode 会让工具栏整块不渲染，用户看不到「排列子节点/折叠」。
+    // 回退源=useCanvasStore.renderNodes（同一份组帧派生真值，w/h/position 齐备）。
+    const rendered = (renderNodes ?? []).find((n) => n.id === p.groupId) as
+      | { position?: { x: number; y: number }; width?: number; height?: number }
+      | undefined;
+    const w = internalNode?.measured?.width ?? internalNode?.width ?? rendered?.width ?? 0;
+    const rawH = internalNode?.measured?.height ?? internalNode?.height ?? rendered?.height ?? 0;
+    if (w === 0 || rawH === 0) return null;
+    const h = rawH * zoom;
+    const abs = internalNode?.internals.positionAbsolute ?? rendered?.position ?? { x: 0, y: 0 };
     // R2d-5 分带：storyboard 工具条带上移（offset 32 = 标题带 gap 12 + titleRowH 20，给屏幕层标题让位）；
     // normal 分支维持 GROUP_TOOLBAR.offset 12。偏移/高度为屏幕常量，变换后外加不乘 zoom
     const offset = p.groupType === 'storyboard' ? STORYBOARD_TOOLBAR_OFFSET : GROUP_TOOLBAR.offset;
@@ -96,7 +106,7 @@ function GroupToolbarComponent(p: Props) {
       // x 分量移除（left 即最终左缘，clamp 直接夹取）——transform 仅保留纵向翻转
       transform: isAbove ? 'translateY(-100%)' : 'translateY(0)',
     };
-  }, [internalNode, vpX, vpY, zoom, p.groupType]);
+  }, [internalNode, renderNodes, vpX, vpY, zoom, p.groupType]);
 
   // 水平夹取（§4.3）：x 为不含 translate 的原始左缘——centerX - toolbarW/2 直接夹取
   const toolbarLeft = geo ? clampToolbarX(geo.centerX - metrics.toolbarW / 2, metrics.toolbarW, metrics.viewportW) : 0;

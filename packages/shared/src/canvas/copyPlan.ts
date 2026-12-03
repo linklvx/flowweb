@@ -124,14 +124,17 @@ export function buildCopyPlan(
       data,
     };
     if (inClosure) {
-      // 闭包内子：parentId=组副本 id、rel 原样；分镜组子 position 归零 {0,0}（纯 DOM 宫格，坐标无意义）
+      // 闭包内子：parentId=组副本 id；坐标随组平移（Y2 A3 坐标域=abs——doc/cs 的子 position 是
+      // 绝对坐标，deriveRenderCanvas 直取为 childrenAbs）。组副本已 +offset，子不同量平移则
+      // auto 组帧按子 bbox 派生会与源组精确重合：副本盖住原组，用户看不到复制发生。
+      // 分镜组子 position 归零 {0,0}（纯 DOM 宫格，坐标无意义）。
       const storyboardChild = parent!.type === 'group' && (parent!.data as Record<string, unknown> | undefined)?.groupType === 'storyboard';
       copies.push({
         id: idMap.get(id)!,
         type: rec.type,
         parentId: idMap.get(rec.parentId!)!,
         ...base,
-        position: storyboardChild ? { x: 0, y: 0 } : { ...rec.position },
+        position: storyboardChild ? { x: 0, y: 0 } : { x: rec.position.x + dx, y: rec.position.y + dy },
         selected: false,   // 子副本不入选（新选区=组/顶层副本）
       });
     } else {

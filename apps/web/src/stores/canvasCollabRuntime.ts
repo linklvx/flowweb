@@ -1505,13 +1505,23 @@ export function recomputeRenderNodes(d: Y.Doc): RenderNode[] {
     for (const id of sess.draggingIds) gestureLive.add(id);
     if (sess.resizeTargetId != null) gestureLive.add(sess.resizeTargetId);
   }
-  const prevById = new Map(prev.map((n) => [n.id, n]));
+  const prevById = new Map(prev.map((n) => [n.id, n as RenderNode & RenderNodeUiFields]));
   return next.nodes.map((n) => {
     if (gestureLive.has(n.id)) return prevById.get(n.id) ?? n;
     const p = prevById.get(n.id);
-    return p !== undefined && renderNodeValueEqual(p, n) ? p : n;
+    if (p === undefined) return n;
+    if (renderNodeValueEqual(p, n)) return p;
+    // 值变换新对象：UI 会籍字段（selected/dragging——非 doc 面，onNodesChange 结构批写面）从旧对象
+    // 携带（buildAuthorCache/refreshNodeStoreFromDoc 同款纪律）。RF adoptUserNodes 按对象身份采纳
+    // 内部节点——换新对象即剥选：选中的节点经 data 补丁落 doc 后丢选中 ⇒ 配置面板/组工具条卸载。
+    const carried: RenderNode & RenderNodeUiFields = { ...n };
+    if (p.selected !== undefined) carried.selected = p.selected;
+    if (p.dragging !== undefined) carried.dragging = p.dragging;
+    return carried;
   });
 }
+
+type RenderNodeUiFields = { selected?: boolean; dragging?: boolean };
 
 /** 空覆盖常量（gesture/localPreview 不经 projectCanvas 重算通道——活值/预览均为覆盖层）。 */
 const EMPTY_RENDER_OVERLAYS = {

@@ -18,6 +18,7 @@ import { CollabSessionGuardService } from './collab-session-guard.service';
 import { CollabProjectActorService } from './collab-project-actor.service';   // Y1c T9：spool-first 写管线核心（偏离 38③）
 import { CollabFrameGateService } from './collab-frame-gate.service';   // Y1c T9：guardSyncFrame 收编重写（偏离 38①③）
 import { CollabMaintenanceService } from './collab-maintenance.service';   // Y1c T27：维护窗口+世代切换状态机（单换代入口）
+import { RuntimeFeedService } from './runtime-feed.service';   // feed-hint 扇出缝（依赖反转——feed 不得依赖本类）
 import { BindingRebuildService, needsBindingRebuild } from './binding-rebuild.service';   // C3a-6：水位不变量闭环（C3a-8：boot 判定经 BackfillRunner 队列；rebuild 仅 runner 直构兜底依赖）
 import { ProjectionBackfillRunner } from './projection-backfill.runner';   // C3a-8：恢复四路统一入队（boot/replay/import/vacuum/drift→rebuild）
 import { VACUUM_QUIESCE_POLL_MS, VACUUM_THAW_SETTLE_MS } from './collab-doc-registry.service';   // Y1c T27：维护 thaw settle 段（beginVacuumEra ⓪ 同参）
@@ -212,8 +213,10 @@ export class CollabGateway implements OnModuleInit, OnApplicationShutdown {
   broadcastStatelessToProject(projectId: string, payload: string): void {
     const doc = this.server.hocuspocus.documents.get(this.docRegistry.liveDocName(projectId));
     if (!doc) return;
-    for (const conn of doc.connections.values()) {
-      try { (conn as { sendStateless?: (p: string) => void }).sendStateless?.(payload); } catch { /* 已断——心跳 sweep 摘除兜底 */ }
+    // Hocuspocus 4.8：Document.connections 是 Map<Connection,{clients}>（连接对象为键）——
+    // 必须取键（getConnections）；按 values() 遍历拿到的是 { clients } 包装，零字节扇出。
+    for (const conn of doc.getConnections()) {
+      try { conn.sendStateless(payload); } catch { /* 已断——心跳 sweep 摘除兜底 */ }
     }
   }
   /** Y0c T17（Z129）：常驻会话统一释放回调公有注册点（CollabResidencyService 构造期注册——
@@ -319,6 +322,9 @@ export class CollabGateway implements OnModuleInit, OnApplicationShutdown {
     // C3a-8：binding backfill runner 尾参注入（DI 单例；直构缺省自建 prisma/repo→rebuild→runner 链
     // ——W3a 尾参先例同款）。boot 判定经 enqueue（C3a-6 直调 rebuild 形态退役）。
     @Optional() bindingBackfill?: ProjectionBackfillRunner,
+    // feed-hint 扇出缝接线（DI 单例；直构缺省 undefined=无 feed-hint 面〔测试形态〕）。显式 @Inject
+    // ——DI 真装配 spec 的可验证面（vitest 转译不产 design:paramtypes）。
+    @Optional() @Inject(RuntimeFeedService) feed?: RuntimeFeedService,
   ) {
     // W3b：sessionSvc 所有权迁 SG（原 this.sessionSvc 字段退役——局部构造后直通 SG 构造器；gateway
     // 不再直持〔authenticateInner/recheckConnection 消费面随域迁 SG〕）。批3-3：手写 findUnique 收口语义不变。
@@ -431,6 +437,12 @@ export class CollabGateway implements OnModuleInit, OnApplicationShutdown {
     });
     // Y1c T27：维护状态机 host 接线（DR/SG 能力 1 行转发族——thaw 段=beginVacuumEra ⓪ 同语义内联）
     this.maintenanceService = maintenance ?? null;
+    // feed-hint 扇出缝接线（依赖反转：RuntimeFeedService 不得依赖本类——gateway→maintenance→feed
+    // →gateway 为 ES 环兼 provider 环，急切 token 随求值序取 undefined ⇒ @Optional 吞成 null ⇒
+    // sink 不装、feed-hint 永不广播〔CJS 生产序实测〕；直构缺省 undefined=无 feed-hint 面）。
+    feed?.setNotifySink((projectId, payload) => {
+      try { this.broadcastStatelessToProject(projectId, payload); } catch { /* 广播失败无害——心跳/次事件再追平 */ }
+    });
     // C3a-8：backfill runner 尾参注入（DI 单例；直构缺省同 prisma/repo 实例自建 rebuild+runner——
     // persistence/actor 尾参先例同款）
     this.bindingBackfill = bindingBackfill ?? new ProjectionBackfillRunner(prisma, new BindingRebuildService(prisma, repo));

@@ -24,7 +24,6 @@ import {
 } from '@flowweb/shared';
 import { PrismaService } from '../../prisma/prisma.service';
 import { parseDocName } from './doc-name.util';
-import { CollabGateway } from './collab.gateway';
 import { CollabSessionGuardService } from './collab-session-guard.service';
 import { retentionUnknownNodeIds } from './runtime-feed.retention.service';
 
@@ -64,8 +63,10 @@ export interface RuntimeFeedSnapshotEnvelope {
 @Injectable()
 export class RuntimeFeedService {
   private readonly logger = new Logger(RuntimeFeedService.name);
-  /** per-project 通知节流（进程内——合并窗；通知丢失无害：心跳/次事件再追平）。 */
+  /** per-project 通知节流（进程内——合并窗；窗口内到达的挂起补发，窗到期扇出一次最新水位）。 */
   private readonly lastNotifyAt = new Map<string, number>();
+  /** 尾沿补发挂起面（projectId→定时器；窗内新通知只挂不丢——见 notifyProject）。 */
+  private readonly pendingNotify = new Map<string, ReturnType<typeof setTimeout>>();
   /** 事务提交后通知回调（gateway 注入——sendStateless 广播；缺省 no-op 供测试/独立构造）。 */
   private notifySink: ((projectId: string, payload: string) => void) | null = null;
 
@@ -75,24 +76,21 @@ export class RuntimeFeedService {
 
   constructor(
     @Inject(PrismaService) private readonly prisma: PrismaService,
-    /** T22 通知/心跳接线（同模块——@Optional 供直构测试）。 */
-    @Optional() @Inject(CollabGateway) private readonly gateway?: CollabGateway | null,
     @Optional() @Inject(CollabSessionGuardService) private readonly sessionGuard?: CollabSessionGuardService | null,
   ) {}
 
-  /** gateway 通知缝（sendStateless 广播注入——运行时接线；测试可覆写）。 */
+  /** gateway 通知缝（sendStateless 广播——由 CollabGateway 构造期接线；测试可覆写）。
+   *  本类**不得**依赖 CollabGateway：gateway→maintenance→本类→gateway 是 ES 环兼 provider 环，
+   *  急切 token 随求值序取 undefined（CJS 生产序实测）⇒ @Optional 吞成 null ⇒ sink 不装、
+   *  feed-hint 永不广播；forwardRef 亦不可（被依赖者被打 forwardRef 标志后，其余依赖方拿到
+   *  半成品实例）。依赖反转经本缝落地。 */
   setNotifySink(sink: (projectId: string, payload: string) => void): void { this.notifySink = sink; }
 
   /** 进程内 lastKnown 读面（心跳 enricher 同步快照——null=本进程未写过）。 */
   peekLatestFeedSeq(projectId: string): bigint | null { return this.lastKnown.get(projectId) ?? null; }
 
-  /** T22 接线：通知 sink（gateway stateless 扇出）+心跳 latestFeedSeq 增补（SG enricher）。 */
+  /** T22 接线：心跳 latestFeedSeq 增补（SG enricher）。通知 sink 归 CollabGateway 构造期接线。 */
   onModuleInit(): void {
-    if (this.gateway) {
-      this.setNotifySink((projectId, payload) => {
-        try { this.gateway!.broadcastStatelessToProject(projectId, payload); } catch { /* 广播失败无害——心跳/次事件再追平 */ }
-      });
-    }
     this.sessionGuard?.setHeartbeatEnricher((conn) => {
       const pid = conn.document?.name ? parseDocName(conn.document.name)?.projectId : undefined;
       if (!pid) return null;
@@ -201,12 +199,36 @@ export class RuntimeFeedService {
     return rows.length > 0;
   }
 
-  /** 业务事务提交后通知（spec §7「通知在业务事务提交后发」——调用方在 tx 提交后调；节流 ≤1/s/project）。 */
+  /**
+   * 业务事务提交后通知（spec §7「通知在业务事务提交后发」——调用方在 tx 提交后调；节流 ≤1/s/project）。
+   * 尾沿合并节流：前沿立即扇出并起 1s 窗；窗内到达不丢只挂起，窗到期补发**一次**（取补发时刻
+   * latestFeedSeq——窗内多事件天然并成一个水位）。修前=前沿丢弃：S3 实证 seq19(loading :55.122)
+   * 落 seq18(error :54.731) 窗内（391ms）被整条丢弃且无补发，B 端 30s 未见「生成中」——「窗内事件
+   * 等心跳/次事件再追平」在「本事件即窗口末班车、次事件要 1.5s 后」的链路上把 loading 可见期
+   * 整段吞掉。补发失败无害（心跳兜底不变）。
+   */
   notifyProject(projectId: string): void {
     const now = Date.now();
     const last = this.lastNotifyAt.get(projectId) ?? 0;
-    if (now - last < NOTIFY_THROTTLE_MS) return;
+    if (now - last < NOTIFY_THROTTLE_MS) {
+      // 窗内：挂尾沿补发（已挂不重挂——补发读到期时刻水位，多次到达并成一次）
+      if (!this.pendingNotify.has(projectId)) {
+        const dueAt = last + NOTIFY_THROTTLE_MS;
+        const t = setTimeout(() => {
+          this.pendingNotify.delete(projectId);
+          this.dispatchNotify(projectId);
+        }, Math.max(0, dueAt - Date.now()));
+        t.unref?.();   // 不养事件循环（关停不被挂起补发卡死）
+        this.pendingNotify.set(projectId, t);
+      }
+      return;
+    }
     this.lastNotifyAt.set(projectId, now);
+    this.dispatchNotify(projectId);
+  }
+
+  /** 水位扇出（前沿与尾沿共用——latestFeedSeq>0 才发；失败静默）。 */
+  private dispatchNotify(projectId: string): void {
     try {
       void this.latestFeedSeq(projectId).then((s) => {
         if (this.notifySink && s > 0n) this.notifySink(projectId, feedHintPayload(s));

@@ -138,7 +138,11 @@ test('S3 AI 执行态对齐：loading 双端可见→完成收敛；外呼中断
   await expect(pageA.getByTestId('canvas-node-image-model-select')).toBeVisible({ timeout: 10_000 });
   // settle：面板可见 ≠ model 已落 doc（fetchModels→applyNodeDataPatch 异步）——enqueue 早于补丁
   // 会让服务端 validation 静默拒（"模型不存在"，无 loading 窗口——探针对比实证）
-  await pageA.waitForTimeout(3_000); // settle：model 补丁落 doc（1s 在高负载下不足——validation 静默拒竞态，job 102-110 VOIDED/intent=null 实证 2026-10-11）
+  // 2026-12-03：固定 waitForTimeout(3_000) 换成事件驱动——轮询 ModelSelector 的按钮文本从
+  // 「选择模型」变成具体模型名（ModelSelector.tsx:29 `selectedModel?.name || '选择模型'`）。
+  // 该文本是「model 已落 doc 且回显」的可见投影：补丁落 doc→投影→面板重渲染，机器速度无关。
+  // 固定等待在负载下会不足（S3 隔离轮实证：3s 仍 intent=null，服务端静默拒）。
+  await expect(pageA.getByTestId('canvas-node-image-model-select')).not.toHaveText('选择模型', { timeout: 30_000 });
 
   // 3a 完成路径：enqueue（真实链路 enqueue→BullMQ→execute→exec map/doc）→ B 见 loading → 收敛
   const jobId = await enqueueExecution(pageA, PROJECT, nodeId);
@@ -160,12 +164,16 @@ test('S3 AI 执行态对齐：loading 双端可见→完成收敛；外呼中断
   // 3b 中断路径：**新图片节点**再发起——同一节点复用会被 exec map 终态防倒退吞掉 loading
   // （批0.5-5 设计："迟到 loading 不倒退终态"——新执行在该节点上 loading 不可见，换节点才是
   // 真实"再次发起"链路）→ loading 在飞 → 杀 API → 重启 → stalled 重跑收敛
+  // 先取消节点 1 的选中：选中节点 z 序抬高，同位新加的节点 2 落在其下方、点击被拦截
+  // （修前节点 1 在 model 补丁落 doc 后被渲染列表重建错误地剥选——旧脚本不知情地依赖了该缺陷）。
+  await pageA.mouse.click(180, 600); // 空白 pane（避开 FAB x≤77/顶栏/底部工具条——r2 spec 同选址）
+  await expect(pageA.locator('.react-flow__node.selected')).toHaveCount(0);
   const known2 = await currentNodeIds(pageA);
   await addNodeViaMenu(pageA, '图片');
   const nodeId2 = await waitForNewNode(pageA, known2);
   await pageA.locator(`.react-flow__node[data-id="${nodeId2}"]`).click();
   await expect(pageA.getByTestId('canvas-node-image-model-select')).toBeVisible({ timeout: 10_000 });
-  await pageA.waitForTimeout(3_000); // settle：model 补丁落 doc（同 3a——3s）
+  await expect(pageA.getByTestId('canvas-node-image-model-select')).not.toHaveText('选择模型', { timeout: 30_000 }); // settle：同 3a（事件驱动）
   await enqueueExecution(pageA, PROJECT, nodeId2);
   await expectNodeLoading(pageB, nodeId2);
   await pageA.waitForTimeout(300); // 稳定进入外呼在飞窗口（fake 延迟 1.5~2s）

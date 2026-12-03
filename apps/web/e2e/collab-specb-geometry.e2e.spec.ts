@@ -448,7 +448,7 @@ test.fixme('T1b 零提交分支：拖回原位松手⇒零 undo 项（Ctrl+Z 回
 });
 
 // ── T2：拖动中远端写入让位锚 ──────────────────────────────────────────────────
-test('T2a A 拖子中：A 帧冻结恒等，松手后双端按新成员集收敛', async ({ browser }) => {
+test('T2a A 拖子中：保持期 A 帧按 doc 成员集重派生（Y2 D1），松手后双端按新成员集收敛', async ({ browser }) => {
   const { ctxA, ctxB, pageA, pageB } = await dual(browser);
   try {
     await openFreshCanvas(pageA, pageB);
@@ -462,15 +462,20 @@ test('T2a A 拖子中：A 帧冻结恒等，松手后双端按新成员集收敛
 
     const aFrameBefore = await groupFrame(pageA, groupId);
     const c2AbsBefore = await childAbsOn(pageB, c2, groupId);
+    const c1AbsBefore = await childAbsOn(pageA, c1, groupId);   // 手势期 doc 零写——c1 的 doc 位置停在这里
 
     await startDrag(pageA, c1); // A 持拖 c1
     const frozen = await groupFrame(pageA, groupId);
     // B 拖同组兄弟 c2（1/8 格值）并松手——远端写入到达 A
     await dragNodeBy(pageB, c2, 55.125, 33.375);
-    await expectChildAbsConverged(pageA, pageB, c2); // c2 的 B 提交已到 A（c2 不在让位集）——保持期按 abs 判（A 帧冻结/B 帧派生，rel 字符串此期不收敛=设计内）
-    // A 帧仍冻结（让位硬规则：frozenFrames 组帧不随成员位移重算）
-    expect(await groupFrame(pageA, groupId)).toEqual(frozen);
-    expect(frozen).toEqual(aFrameBefore);
+    await expectChildAbsConverged(pageA, pageB, c2); // c2 的 B 提交已到 A（c2 不在让位集）
+    // 保持期帧语义（Y2 D1 终裁，2026-12-03 裁定维持）：父组帧不冻结，按**当时 doc 成员集**重派生。
+    // 此刻 c1 的 doc 位置仍在提交前（手势期零写，DOM 随指针移动但帧读 doc）、c2 已是 B 的新位置——
+    // 帧 = 这套成员的 bbox+padding。用现成判据钉住，不断言具体增量（本夹具 55.125×33.375 越出旧框，
+    // 所以该帧必然 ≠ startDrag 后捕获的 frozen）。
+    const c2NowAbs = await childAbsOn(pageA, c2, groupId);
+    expectFrameEqualsBounds(await groupFrame(pageA, groupId), [c1AbsBefore, c2NowAbs]);
+    expect(frozen).toEqual(aFrameBefore); // 起拖瞬间帧尚未变（此后才吃进 c2）
 
     await continueDrag(pageA, c1, 30.25, 12.5);
     await pageA.mouse.up();
@@ -718,6 +723,7 @@ test.fixme('T5a 拖 c1→拖 c2：redo 帧逐位=提交时值（双端）', asyn
 
 test('T5b 固化后 undo 尺寸不回退（resize[Origin.Geometry]不入栈）+redo 组帧≡bbox', async ({ browser }) => {
   const { ctxA, ctxB, pageA, pageB } = await dual(browser);
+  pageA.on('console', (m) => { const t = m.text(); if (t.includes('selectedGroup-null') || t.includes('GroupToolbar-geo-null') || t.includes('onNodesChange-remove') || t.includes('buildAuthorCache-no-group')) console.log('[T5b-diag]', t); });
   try {
     await openFreshCanvas(pageA, pageB);
     const { groupId, childIds } = await createGroupOfTwo(pageA);
