@@ -54,7 +54,7 @@ async function readDirProbe<T>(read, to): Promise<OpsProbe<T>> {
 
 `ENOENT` 被归为 `OPS_ERROR.envMissing` = 「这台环境没有」。**这是错的**：`readDirProbe` 的这条分类本来是给「备份目录本身不存在」用的，而这里目录存在、只是某个条目在遍历中消失了。
 
-注意 `readDirProbe` 的分类**不能改**：目录真不存在时它也走 ENOENT，那条路径必须继续返回「这台环境没有」（§0 冻结表第二行，现有测试 `ops.service.spec.ts:156-158` 钉着）。所以修复必须在**产生异常的源头**——`readdirFn` 实现——把「条目在遍历中消失」与「目录不存在」区分开。
+注意 `readDirProbe` 的分类**不能改**：目录真不存在时它也走 ENOENT，那条路径必须继续返回「这台环境没有」（§0 冻结表第二行，现有测试 `ops.service.spec.ts:156-159` 钉着）。所以修复必须在**产生异常的源头**——`readdirFn` 实现——把「条目在遍历中消失」与「目录不存在」区分开。
 
 ## §3 修复方案
 
@@ -118,7 +118,7 @@ readdirFn: (p) => readdirSync(p, { withFileTypes: true }).flatMap((d) => {
 
 ### 5.1 一条新单测（真 fs，不用 mock）
 
-测的是 `admin.module.ts:63` 的**真实实现**，不是 `OpsService` 对已 mock 的 `readdirFn` 的分类（那条 `ops.service.spec.ts:136-147` 已经覆盖）。
+测的是 `admin.module.ts:63` 的**真实实现**，不是 `OpsService` 对已 mock 的 `readdirFn` 的分类（那条 `ops.service.spec.ts:137-144` 已经覆盖）。
 
 但 `readdirFn` 目前**内联在模块装饰器的工厂里**，无法直接调用。最简单的可测形态：把这一行提取成一个具名导出函数 `readBackupEntries(p: string)`，放在 `apps/api/src/modules/admin/ops/` 下（与该目录既有 `exec-file.ts` 同款：纯函数、`export`、供 `admin.module.ts` 引用、有自己的 `.spec.ts`）。这是本批唯一的文件结构变更。
 
@@ -171,7 +171,7 @@ symlinkSync(path.join(dir, 'nonexistent-target'), path.join(dir, 'daily-broken.d
 
 ### 5.3 不加 `ops.service.spec.ts` 的集成断言
 
-理由：`readDirProbe` 的分类语义已有两条测试钉住——全成功（`:136-139`，三条目含 `base-` 目录与 `.tmp` 后缀不匹配）与空目录（`:140-141`）；`ENOENT ⇒ envMissing` 与 `EACCES ⇒ failed` 也各有一条（`:142`、`:156-158`）。“部分条目存在” 的输入等价于「小于 N 项的数组」，而 `maxMtime` 的匹配规则与空数组路径都已覆盖。再加一条同形断言不新增覆盖，属噪音。
+理由：`readDirProbe` 的分类语义已有测试钉住——全成功（`:138-139`）、空目录无匹配（`:140-141`）、`EACCES ⇒ failed`（`:142-143`）、`ENOENT ⇒ envMissing`（`:157-158`）。“部分条目存在” 的输入等价于「小于 N 项的数组」，而 `maxMtime` 的匹配规则与空数组路径都已覆盖。再加一条同形断言不新增覆盖，属噪音。
 
 ### 5.4 不新增 int 文件
 
