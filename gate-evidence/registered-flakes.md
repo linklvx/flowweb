@@ -32,6 +32,14 @@
   c3b5-r3（2026-11-14 00:16）36/36 绿中该 spec 文件 21.7s vs 失败轮 41.2s+池 collect 8.55s vs 820.69s
   ——本机用户态应用负载（视频/直播类常驻）放大池轮窗；处置=冷却重跑：run3 36/36 PASS
   （.verify-logs/c3b6-verify-full.log——T24/T28 同款先例，禁以环境态调阈值维持）。
+  **2026-12-04 CI 面双击实录（21dee372 run）**：同用例于 markdown-only 台账笔（与绿跑 b0be4991
+  零代码差异）attempt1/attempt2 连续 20s 超时（19:25–19:39 UTC 窗·两 fresh runner）、attempt3
+  fresh runner 绿（19:52 后窗）；本机同码隔离 375ms+全文件 101/101 绿。按「同行红两次即升级」
+  执行升级调查：定性=同码同日红绿红绿时间窗形态+在册族多击史，**非** managed-redis 先例的预算
+  性确定性红（其反例形态=四轮连续红+隔离复跑也红）；维持「rerun 收口、禁调 20s 预算」处置。
+  ★CI 面背靠背复击后此前的「CI-only 偶发」定性减弱——同窗两次同例在 CI 侧已成模式，第三次
+  CI 面复击（不限 attempt）即按 managed-redis 同款升级路径开预算根修窗（先测隔离复跑形态
+  判定，禁直接调预算）。
 - 2026-10-27（Y1c T24 收口批）：collab-rate-gate 两例（「成对用例 maxDocBytes+30B SS2」与「红门⑧
   8MB 回灌」）满载并行下 pollUntil 超时——spec 评审机满载触发（ms 级时序窗）；单独重跑 9/9 绿
   （口径同 Y7/soak 行——环境负载态非回归，禁以环境态调阈值）。
@@ -212,6 +220,9 @@
   两例（同函数 mtime/fsync 时序窗——NTFS 取整可后移一 tick；CI 形态=返回空而非 rmdir 竞态）。
   处置=CI 侧 rerun-failed-jobs（rerun① 73/73 转绿）——偶发定性成立；同族再红先单跑归因、
   连续三红升级调查；禁调判据。
+  **2026-12-04 复击中（21dee372 run attempt1·CI 面第三击）**：同函数同断言 expected [] length 1
+  got 0（「干净分支收养」:745）attempt1 红、attempt2 即绿消；同码前推 b0be4991 run test job 绿
+  ——窗口敏感性维持，处置照旧。
 
 - 2026-11-19（Y2 批 push CI 登记②——bench-load-smoke CI runner 磁盘争抢首例）：
   bench-load-smoke 硬门 2 项于 rerun① 红（WAL fsync p95=50ms>20ms+慢项目隔离 p95=215ms）——
