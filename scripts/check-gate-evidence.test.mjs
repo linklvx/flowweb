@@ -2,8 +2,13 @@
 // scripts-node-test 步消费——防漂移面：清单/判据/负控）。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { checkGateEvidence, GATE_MANIFESTS, EVIDENCE_FILES, main as gateMain } from './check-gate-evidence.mjs';
 import { decideGateEvidence } from './lib/gate-decision.mjs';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 const A40 = 'a'.repeat(40);
 const B40 = 'b'.repeat(40);
@@ -90,10 +95,12 @@ test('main() 夹具退出码：violations 非空 dev-test→0；beta→0；produ
   assert.equal(gateMain({ charter: { trafficTier: 'nope' }, violations: [] }), 1);
 });
 
-test('main() 不传 charter 依赖时读 charter 文件；当前档位 dev-test ⇒ 退出码 0（不静默当 production）', () => {
-  // 不注入 charter ⇒ 必须从 scripts/production-charter.json 读 trafficTier。今天值为 dev-test，
-  // 有/无违规都应退出码 0（有违规打印 red-honest，无违规打印 PASS（dev-test））。
-  // 若实现把缺省档当 production，这条会红。不断言「今天六份 manifest 红」——那只属于本次干跑。
+test('main() 不传 charter 依赖时读 charter 文件；退出码随实档与违规组合（不静默当 production）', () => {
+  // 不注入 charter ⇒ 必须从 scripts/production-charter.json 读 trafficTier，而不是硬编码缺省档。
+  // 断言与实档自洽（不硬钉历史 dev-test 值——改档是显式留痕的独立一笔，硬钉会让改档本身红）：
+  // 无违规恒 0；有违规时 dev-test/beta=red-honest 0、production=fail 1。production 档要 0 的前提
+  // 是六门零违规（由 check-gate-evidence.mjs 本体在真实仓库上执法，不属于本夹具断言面）。
+  const realTier = JSON.parse(readFileSync(path.join(ROOT, 'scripts/production-charter.json'), 'utf8')).trafficTier;
   assert.equal(gateMain({ violations: [] }), 0);
-  assert.equal(gateMain({ violations: ['v'] }), 0);
+  assert.equal(gateMain({ violations: ['v'] }), realTier === 'production' ? 1 : 0);
 });

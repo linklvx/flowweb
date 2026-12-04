@@ -231,7 +231,10 @@ test('charter 四项 evidence 整段换新且不含作废标记', () => {
     assert.ok(!it.evidence.includes('证据作废'), `${id} evidence 不得含作废标记`);
     assert.match(it.evidence, /gate-evidence\/y7-/, `${id} 引用 y7 证据文件`);
   }
-  assert.equal(c.trafficTier, 'dev-test');
+  // 档位取值防漂移：只断言合法档（不硬钉历史值——改档是显式留痕的独立一笔；硬钉 dev-test 会
+  // 让改档提交本身把本测试打红、CI 无法绿）。未知档的 fail-closed 由 deploy-guard.test 三档枚举
+  // 覆盖；production 档全项过由 check-production-charter 在 deploy preflight 执法。
+  assert.ok(['dev-test', 'beta', 'production'].includes(c.trafficTier), `trafficTier 合法值，实得 ${c.trafficTier}`);
 });
 
 test('两份 y7 证据文件在位且不含作废/RTO 实测宣称', () => {
