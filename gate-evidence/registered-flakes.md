@@ -294,3 +294,19 @@
   BIND_COMPLETION_CONFLICT 分支定性，测试面小改另行裁定），禁凭推断升级。
   处置=CI 侧 rerun-failed-jobs（P4 首立形态）——attempt2 success 已收口；同族再红先单跑归因，
   连续三红升级调查；禁调判据（败方 400+恰一过门语义不动）。
+
+- 2026-12-04（批 A exec 错误投影批末 verify full 登记——t25b-binding + theme-perf 合成行，本族
+  **第二次**）：`apps/web/src/stores/canvasStore.t25b-binding.spec.ts`（断言 `expected +0 to be 1`）
+  与 `apps/web/src/pages/canvas/components/CanvasView.theme-perf.test.tsx`（30s 超时）于 20 核满池
+  全量轮红；定性证据=两例单跑均绿 + 限线程全量绿（`--poolOptions.threads.minThreads=1
+  --poolOptions.threads.maxThreads=6`，405 文件 4381 passed/5 skipped）+ 与批 A diff（exec 投影/
+  fake 物化/付费队列门禁）零代码交集。族先例勘正=2026-12-02 同文件登记行的处置对象是 increment
+  微基准根修，仅在其旁证里点过这两例、**不构成本两例的处置**，故本行为第二次独立观测。
+  处置=隔离重跑绿即过，禁调超时。
+
+- 2026-12-04（批 A exec 错误投影批末 verify full 登记——ModelsPage / PlansPage 首例）：
+  `apps/web/src/pages/admin/pages/ModelsPage.test.tsx`（2 例）与 `PlansPage.test.tsx`（1 例）同轮
+  20 核满池全量轮超时红；定性证据=单跑均绿 + 限线程全量绿（同上 405 文件 4381 passed/5 skipped）+
+  与批 A 零代码交集。既有 admin 族行（2026-10-28 T28 出口登记）=TeamPage/TeamBillingPage/
+  TeamSidebar/AdminLayout，**不含这两页**——本行为首例。处置与上一行相同=隔离重跑绿即过，
+  禁调超时；**连续三红再升级**。
