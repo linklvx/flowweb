@@ -84,6 +84,7 @@
 - **来源**：文档治理批 1.5 措辞三定（2026-10-05）——attempts 现状=分层精准覆盖（全局 app.module.ts:49=3；execution/ai-image-edit 付费队列显式=1〔批 0c 防重复扣费〕；storyboard=2、subscription=3），但分层靠**逐队列显式覆盖**，无机制兜底
 - **风险**：新增付费能力队列若忘写 `attempts: 1`，静默继承全局 3——失败重试可能造成重复扣费/重复外呼
 - **修复方向**：守卫断言提案——静态扫描（AST 或 lint-gate 规则）：`@nestjs/bullmq` registerQueue 落在付费域模块（execution/ai-image-edit 等）时必须显式携带 `attempts: 1`，缺失即红
+- **已收口（2026-12-04，批 A `725dafbb`）**：`scripts/check-paid-queue-attempts.mjs` 已落地并按提案形态执行——付费队列名从 `PAID_QUEUE_NAMES` 派生，扫 `apps/api/src/**/*.module.ts` 每一处 `registerQueue(` 的对象实参，能解出名字的付费队列其 `defaultJobOptions.attempts` 必须求值为 1（名解不出=exit 2 结构错误）；接进 `pnpm verify` 索引 26（verify 36→37 步），fixture 测试 `check-paid-queue-attempts.test.mjs` 同在 `scripts-node-test` 步。本条目核销关闭。
 
 ### TD-26 验证链的静默失败面
 

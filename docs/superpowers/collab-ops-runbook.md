@@ -845,11 +845,13 @@ ORDER BY "updatedAt" DESC;
 3. 改 `trafficTier`=`production` 并 commit（显式改档留痕）。
 4. 部署——`deploy.sh` preflight charter 门机器判定，FAIL 即中止；PASS 后 charter 判定行随部署记录留档。
 
+**本序已执行（2026-12-05，`8e3cbf56`）**：第 3 步落讫——`trafficTier` 由 `dev-test` 改 `production`（`production-charter.json` 单字段 + 两处档位钉随档自洽，未知档仍 fail-closed）；`production` 档下 `check-production-charter` 13 项全过、`check-gate-evidence` PASS（认证点 `725dafbb` 零漂移）、`pnpm verify` 37/37。第 4 步是下次部署的自然动作，本次改档提交不含部署。**再改档或回退档位同样走本序第 3-4 步，不得只改 JSON 不跑 preflight 验证。**
+
 **重取纪律（证据环境失效后退回 `pending` 的项）**：保留原文作历史段 → **去掉含「证据作废」的前缀** → 在原文后追加新服务器窗（证据文件路径 + 观察日晚于 2026-11-14）→ 再把 `status` 改回 `passed`。**只删前缀、仍用 2026-11-11 旧窗当通过理由，禁止。**（`restore-drill` 中间那句「以下服务器形态复演腿作废…」不含「证据作废」，重取时**保留**——它只否定 2026-11-11 的服务器腿。）永久测试不锁 `pending`，重取后无需改测试。
 
 **与后续卡的联动**（evidence 供给线，避免空挂）：`restore-drill` 两用例证据可由 T31 故障演练矩阵产出（本地实弹形态——pg_dump 恢复→bump historyId→旧 WAL 段 quarantine 不复活+忘 bump 时间戳栅栏拦截；同代恢复 SS2 拦截）；`http-seed`/`exec-input-bundle` 实测裁决由 T33 负载基准产出（cold p95/loop block/input 表规模实测）；`slo` 数值与 T33 硬门同源（save barrier p95≤2s）。备份/恢复现状基线见 §13（现状以权威文档 full-stack-backup.md §5「当前状态」段为准）。
 
-**Y7 服务器窗口证据八项**（`gate-evidence/y7-pitr-server-window.txt` 与 `gate-evidence/y7-minio-versioning-probe.txt` 两份承载；窗口内**不改** charter 四项 `passed`——charter 换新是窗口收尾后的一次独立提交，`trafficTier` 仍 `dev-test`）：
+**Y7 服务器窗口证据八项**（`gate-evidence/y7-pitr-server-window.txt` 与 `gate-evidence/y7-minio-versioning-probe.txt` 两份承载；窗口内**不改** charter 四项 `passed`——charter 换新是窗口收尾后的一次独立提交。窗口当时 `trafficTier` 仍 `dev-test`；2026-12-05 已由 `8e3cbf56` 独立改档 `production`，与本窗口无关）：
 
 1. **归档目录与组权限**：`/var/lib/postgresql/wal-archive` 2770、`postgres:walarchive`；postgres 写入探针与 ubuntu 侧 `sg walarchive -c` 写探针**两条**都通过（失败先 `systemctl restart cron` 再探一次）。
 2. **drop-in 生效三值**：`SHOW archive_mode`=on、`SHOW archive_timeout`=5min、`SHOW checkpoint_timeout`（5min 形态原样落证据）+ `pg_settings.setting` 的两个纯秒整数（算术口径）。
@@ -1210,7 +1212,7 @@ C1-1 起新 init 含 `set_updated_at()` 触发器（每 updatedAt 表）——�
 | A 停止证明 | 生产 unit | 摘 cron（空表 `\|\| true`，有内容才 `crontab -r`）→ `systemctl stop flowweb-pm2` → 立刻写 `restore.lock` → 连续 30 秒 `ActiveState=inactive`，且下面那条进程检查为空 → 删锁 → `systemctl start` → ready → 装回 cron | unit 在跑，锁已删 |
 | B 锁探针 | 生产 unit，不 bump | 先看 spool。没有当前代、且 `lastWriteAtMs` 严格大于 `epochStartedAt` 的段：记「第二闸本次无对象」，本段到此结束。有对象：先 `systemctl stop`，再写锁，再 `systemctl start`，断言 `/api/ready` 非 ready 且日志有 `wal_recovery_blocked`，再 `systemctl stop`、删锁、`systemctl start`、ready。不 bump、不清生产队列、不换数据目录 | unit 在跑，未改 historyId，未清队列 |
 | C SQL | 55432 另起的可写实例（pause 演练实例停掉并删目录**之后**另起；**起之前确认 `ss -tln \| grep -q ':55432 '` 为空**） | 复制一份已转正的 `base-*`，**删 `postmaster.pid`，保留 `backup_label`**；**不放 `recovery.signal`，不写 `restore_command` 和 `recovery_target_*`**（备份一致性恢复结束后实例自己可写——`pause` 态的 55432 是只读 hot standby，DO 块的 UPDATE 会报 `25006`）；自带 `hba_file`/`ident_file`，端口 55432，**socket 目录 `/tmp`（`unix_socket_directories = '/tmp'`，psql 用 `-h /tmp`）**，只听 `127.0.0.1`。只用 postgres 跑 DO 块（`target_port` ≠ 5432），**三份 SQL**：①原文 DO——提交后断言 `historyId` 已变、`scope='primary'` 的 `owner` 为空；②把 `WHERE id = 1` 改成 `WHERE id = 2` 跑一份——必须 RAISE、`historyId` 与执行前相同（零行回滚）；③先把 `owner` 写成非空、`expiresAt` 拨到未来，再跑一份去掉 `SET owner = NULL`、只留 EXISTS 检查的 DO——必须 RAISE、`historyId` 不变，然后再跑原文 DO、断言 `owner IS NULL`。第 8 步的迁移集合比对在这里只做只读 SELECT；`--bits-only` 只做文本锚与测试，不在生产产物上覆盖。生产库不碰，生产 `DATABASE_URL` 不指向 55432。做完停实例、删目录 | 生产库未碰，实例目录已删 |
-| D 清队列 | 服务器 Redis | 先 `systemctl stop flowweb-pm2` 并确认 `inactive`。跑 `clear-bull-prefix.mjs`（脚本测试先绿才允许这一步；这台机是 `dev-test`、无用户数据）直到 `bull:*` 为 0。再 `systemctl start`，等 ready。不重投 job | unit 在跑，队列已空 |
+| D 清队列 | 服务器 Redis | 先 `systemctl stop flowweb-pm2` 并确认 `inactive`。跑 `clear-bull-prefix.mjs`（脚本测试先绿才允许这一步；2026-12-01 窗口实跑时这台机是 `dev-test`、无用户数据，因此可直接扫空。**2026-12-05 已改档 `production`**——再演练或事故时须先确认无在飞付费 job、且已按事故工序摘 cron，不能用「dev-test」当清空理由）直到 `bull:*` 为 0。再 `systemctl start`，等 ready。不重投 job | unit 在跑，队列已空 |
 
 段 A 的进程检查只有这一条命令：
 

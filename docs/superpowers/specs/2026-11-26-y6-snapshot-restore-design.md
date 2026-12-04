@@ -1490,10 +1490,10 @@ if (curRows[0]?.state === 'ACTIVE') {
 
 ### 10.3 本批不动、留给后续的三件
 
-1. **`check-int-coverage` 的 `MIN_TOTAL`**：235→276（本批 +41 例）可过本次门禁，但相对实测 1004 盖不住成片丢测试。**下一笔杂务抬到约 900（留一成余量），不要抬到 1004。**
-2. **模块级控制器注册缺门禁锚**：`collab.module.ts` 的 `controllers` 清单无任何门禁断言；decorator 层摘除仍能变红（T21 门禁证据行 20 实证）。另案补锚。
+1. **`check-int-coverage` 的 `MIN_TOTAL`**：235→276（本批 +41 例）可过本次门禁，但相对实测 1004 盖不住成片丢测试。**下一笔杂务抬到约 900（留一成余量），不要抬到 1004。** **已落地（2026-12-03 `b724d029`）**：`check-int-coverage.mjs:46` 缺省 `INT_MIN_TOTAL ?? 900`，负控用例 `INT_MIN_TOTAL=1010` 红已验。
+2. **模块级控制器注册缺门禁锚**：`collab.module.ts` 的 `controllers` 清单无任何门禁断言；decorator 层摘除仍能变红（T21 门禁证据行 20 实证）。另案补锚。 **已落地（2026-12-04 `725dafbb`）**：`collab.module.spec.ts:29-40` 断言 `@Module` 实参逐项相等（缺失/冗余/换序都红）。
 3. **`collab-env-single-source` 数字后缀缺口**：正则 `COLLAB_[A-Z_]+` 现无带数字键，`COLLAB_Y6_*` 会被截成 `COLLAB_Y` 然后变红（无害）。**真正缺口=带数字后缀且字母前缀恰等于已注册键**（例 `COLLAB_MAX_DOC_BYTES_2` 会被当成 `COLLAB_MAX_DOC_BYTES`）→ **第一个这类键出现的那个 commit 里把字符类改掉**。
 
 ### 10.4 一条工艺遗留（下次碰到该文件时补）
 
-`collab-pg-backup-restore.int.spec.ts` 的 `pgRestoreTolerant` 谓词（跨版本 GUC 单类放行）目前只有本地三档实证，未入仓测试；且函数头注释提到 `errors ignored on restore` 而代码无该判断（**以代码为准**）。下次碰到该文件时，把「真错误抛 / 单类 GUC 放行 / 混合抛」收成同目录纯函数测试。
+`collab-pg-backup-restore.int.spec.ts` 的 `pgRestoreTolerant` 谓词（跨版本 GUC 单类放行）目前只有本地三档实证，未入仓测试；且函数头注释提到 `errors ignored on restore` 而代码无该判断（**以代码为准**）。下次碰到该文件时，把「真错误抛 / 单类 GUC 放行 / 混合抛」收成同目录纯函数测试。 **已落地（2026-12-04 `725dafbb`）**：纯函数提取到 `apps/api/src/test-utils/pg-restore-tolerant.ts`（生产代码零引用，tsconfig 与 dist 守卫同向排除），四档用例在 `pg-restore-tolerant.spec.ts`（普通 error 抛 / 仅 GUC 放行+warn / GUC 混真错抛 / 无 error 行抛）；头注同步改为「与代码一致，不是注释里的 errors ignored on restore」。

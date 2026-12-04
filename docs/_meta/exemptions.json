@@ -178,34 +178,27 @@
   },
   {
    "file": "docs/superpowers/tech-debt.md",
-   "line": 112,
+   "line": 113,
    "symbol": "deleteRefs",
    "reason": "TD 台账已清账行的历史记录（退役指针已落地）",
    "expires_at": "2027-01-02"
   },
   {
    "file": "docs/superpowers/tech-debt.md",
-   "line": 113,
+   "line": 114,
    "symbol": "syncNodes",
    "reason": "TD-1 清账行的历史记录（REST 批量同步已随画布 REST 链路退役）",
    "expires_at": "2027-01-02"
   },
   {
    "file": "docs/superpowers/tech-debt.md",
-   "line": 113,
+   "line": 114,
    "symbol": "syncEdges",
    "reason": "TD-1 清账行的历史记录（同上）",
    "expires_at": "2027-01-02"
   },
   {
    "file": "docs/superpowers/tech-debt.md",
-   "line": 117,
-   "symbol": "isHydrating",
-   "reason": "TD 台账已清账行的历史记录（TD-4/5/6/15 指针已落地）",
-   "expires_at": "2027-01-02"
-  },
-  {
-   "file": "docs/superpowers/tech-debt.md",
    "line": 118,
    "symbol": "isHydrating",
    "reason": "TD 台账已清账行的历史记录（TD-4/5/6/15 指针已落地）",
@@ -213,7 +206,14 @@
   },
   {
    "file": "docs/superpowers/tech-debt.md",
-   "line": 118,
+   "line": 119,
+   "symbol": "isHydrating",
+   "reason": "TD 台账已清账行的历史记录（TD-4/5/6/15 指针已落地）",
+   "expires_at": "2027-01-02"
+  },
+  {
+   "file": "docs/superpowers/tech-debt.md",
+   "line": 119,
    "symbol": "isHydrating",
    "reason": "TD 台账已清账行的历史记录（TD-4/5/6/15 指针已落地）",
    "expires_at": "2027-01-02"
@@ -451,21 +451,21 @@
   },
   {
    "file": "docs/superpowers/specs/2026-10-06-canvas-yjs-arch-upgrade-review.md",
-   "line": 225,
+   "line": 232,
    "symbol": "zundo",
    "reason": "同上——旧方案退役历史注记（spec 标 historical 体裁）",
    "expires_at": "2027-02-18"
   },
   {
    "file": "docs/superpowers/specs/2026-10-06-canvas-yjs-arch-upgrade-review.md",
-   "line": 283,
+   "line": 290,
    "symbol": "zundo",
    "reason": "同上——旧方案退役历史注记（评估结论叙述）",
    "expires_at": "2027-02-18"
   },
   {
    "file": "docs/superpowers/specs/2026-10-06-canvas-yjs-arch-upgrade-review.md",
-   "line": 296,
+   "line": 303,
    "symbol": "zundo",
    "reason": "同上——旧方案退役历史注记（enhancements spec 引述）",
    "expires_at": "2027-02-18"
@@ -479,14 +479,14 @@
   },
   {
    "file": "docs/superpowers/specs/2026-10-06-canvas-yjs-arch-upgrade-review.md",
-   "line": 225,
+   "line": 232,
    "symbol": "video-editor/timeline/history.ts",
    "reason": "Y4a T7 整删 history.ts——canonical 审查文档历史记录性提及（行级锚）",
    "expires_at": "2027-02-19"
   },
   {
    "file": "docs/superpowers/specs/2026-10-06-canvas-yjs-arch-upgrade-review.md",
-   "line": 308,
+   "line": 315,
    "symbol": "timeline/history.ts",
    "reason": "Y4a T7 整删 history.ts——canonical 审查文档历史记录性提及（行级锚）",
    "expires_at": "2027-02-19"

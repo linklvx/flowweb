@@ -1,4 +1,4 @@
-<!-- doc-status: draft | created: 2026-11-30 | v12=2026-12-01 第六轮勘正（四处先改正文+窗口三条，裁定见 §16 末尾）；v11=48d1033d v10=88262b1e v9=aac56eda v8=edc5571e v7=173aa1c0 v6=daacbb9e v5=3bfeb589 v4=96cfb6cd v3=c27cedb5 v2=b2e02996 v1=b39f39c4 均为历史记录。正文是唯一有效规则，头注不复述正文 -->
+<!-- doc-status: draft | created: 2026-11-30 | v13=2026-12-05 时态补注（§12 四项前置已齐 + 改档由 8e3cbf56 独立完成，不改原裁定）；v12=2026-12-01 第六轮勘正（四处先改正文+窗口三条，裁定见 §16 末尾）；v11=48d1033d v10=88262b1e v9=aac56eda v8=edc5571e v7=173aa1c0 v6=daacbb9e v5=3bfeb589 v4=96cfb6cd v3=c27cedb5 v2=b2e02996 v1=b39f39c4 均为历史记录。正文是唯一有效规则，头注不复述正文 -->
 
 # Y7 上线前运维批 设计 spec v12
 
@@ -934,6 +934,8 @@ decideGateEvidence(tier, violations) →
 2. T34 六份 manifest 重认证（G）；
 3. A3 SETTLED 槽位那份资金 spec 落地（D）；
 4. 云盘快照策略有明确「开」或「未开」的记录（§3.5）。
+
+**时态补注（2026-12-05 回填，不改本节原文）**：四项前置已齐——①本批 2026-12-01 窗口八块交付（两份证据 `gate-evidence/y7-pitr-server-window.txt`/`y7-minio-versioning-probe.txt`）；②T34 第四轮重认证 `a47b0e49`（认证点 `725dafbb`）；③A3 义务代批 `a8cfb6f4..6e27958f`（`deleteWalSeq` 进唯一键）；④云盘快照按「未开」登记（`gate-evidence/y7-cloud-disk-snapshot-policy.txt`）。改档由 `8e3cbf56`（2026-12-05）单独完成（`production-charter.json` 改 `production` + 两处档位钉随档自洽，`check-production-charter` 13 项全过、`check-gate-evidence` PASS）——**改档不在 Y7 批内**，本窗口交付的是证据。
 
 ---
 
