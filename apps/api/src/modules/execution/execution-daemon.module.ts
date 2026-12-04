@@ -4,6 +4,8 @@ import { BullModule } from '@nestjs/bullmq';
 import { IntentReconcileService } from './intent-reconcile.service';
 import { EXECUTION_QUEUE_NAME, EXECUTION_CONNECTION_NAME } from './execution.constants';
 import { AI_IMAGE_EDIT_QUEUE_NAME } from '../ai-image-edit/ai-image-edit.constants';
+import { EXECUTION_JOB_OPTIONS } from './execution.queue-options';
+import { AI_IMAGE_EDIT_JOB_OPTIONS } from '../ai-image-edit/ai-image-edit.queue-options';
 import { TempCleanupSchedulerService } from '../temp-cleanup/temp-cleanup.scheduler.service';
 import { TEMP_CLEANUP_QUEUE_NAME } from '../temp-cleanup/temp-cleanup.constants';
 import { SubscriptionSchedulerService } from '../subscription/task/subscription-scheduler.service';
@@ -54,9 +56,11 @@ export class ExecutionDaemonModule {
         BullModule.registerQueue({
           name: EXECUTION_QUEUE_NAME,
           configKey: EXECUTION_CONNECTION_NAME,
+          // 批 A：付费队列每一处注册都显式 attempts:1（漏写即回落 forRoot 的 3——付费外呼自动重投）
+          defaultJobOptions: { ...EXECUTION_JOB_OPTIONS },
         }),
         // 批0.5-8b 语义随迁：IntentReconcileService A 路径按 kind 路由查 ai-image-edit 队列
-        BullModule.registerQueue({ name: AI_IMAGE_EDIT_QUEUE_NAME }),
+        BullModule.registerQueue({ name: AI_IMAGE_EDIT_QUEUE_NAME, defaultJobOptions: { ...AI_IMAGE_EDIT_JOB_OPTIONS } }),
         BullModule.registerQueue({ name: TEMP_CLEANUP_QUEUE_NAME }),
         // F1 语义随迁（评审）：bullmq addJob 以 {...jobsOpts, ...opts} 合并——注册不带 defaultJobOptions
         // 会使两 repeatable 扫描 attempts 静默 3→1（原 SubscriptionTaskModule 注册形态对照）

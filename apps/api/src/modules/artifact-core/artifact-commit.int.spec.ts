@@ -32,7 +32,8 @@ const PNG_BUFFER = Buffer.concat([
   Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), // PNG 魔数（sniff 可判 image/png）
   Buffer.alloc(64, 0x42),
 ]);
-const fakeMinio = { upload: vi.fn(async () => undefined) };
+/** 批 A：upload 记录实参（vi.fn 无参签名在 strict 下取 calls[0][1] 报 TS2493）。 */
+const fakeMinio = { upload: vi.fn(async (_key: string, _buf: Buffer, _mime: string) => undefined) };
 const fakeFetch = { fetchBuffer: vi.fn(async () => ({ buffer: PNG_BUFFER, contentType: 'image/png' })) };
 const registration = new MediaRegistrationService(prisma as unknown as PrismaService, fakeMinio as any);
 const artifactCommit = new ArtifactCommitService(
@@ -326,6 +327,23 @@ const restoreBalance = async () => {
     // C2 卡出口门补钉：image 终态 completed state fact 钉值（video〔materialize〕/上传〔confirm〕路径已钉——本格补 image 分支）
     expect((await prisma.mediaFact.findUnique({ where: { mediaId_factType: { mediaId: stage.mediaId, factType: 'state' } } }))?.payload).toEqual({ status: 'completed' });
     expect(await prisma.media.count({ where: { teamId: TID, sourceIntentRowId: c.intent.id } })).toBe(1);
+  });
+
+  it('批 A：fake 生产者 URL（COLLAB_FAKE_AI=1）→ 零下载+上传夹具 PNG+committed', async () => {
+    vi.stubEnv('COLLAB_FAKE_AI', '1');
+    try {
+      const c = await claimIntent({ jobId: 't10ac-fake' });
+      await teamCredit.reserve(UID, { intentRowId: c.intent.id, execSeq: c.intent.execSeq });
+      fakeFetch.fetchBuffer.mockClear();
+      fakeMinio.upload.mockClear();
+      const out = await commitFor(c, { sourceUrl: '/mock/collab-fake-ai-image_1024x1024.jpg' });
+      expect(fakeFetch.fetchBuffer).not.toHaveBeenCalled();   // 红相：现状会下载
+      expect(out.outcome).toBe('committed');
+      const uploaded = fakeMinio.upload.mock.calls[0];
+      expect((uploaded[1] as Buffer).subarray(0, 4)).toEqual(Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('text kind 分支：finalizeText——NodeArtifact resultText/state=stored（无 Media）+投影 pending+settle', async () => {

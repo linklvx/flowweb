@@ -2,6 +2,8 @@ import { memo, useState, useEffect, useCallback, useRef } from 'react';
 import { useViewport } from '@xyflow/react';
 import { useNodeStore, isImageExtNode } from '@/stores/nodeStore';
 import { selectExecStatus, selectExecEntry } from '@/stores/execStatusView';
+import { retryLabelOf } from './config-panel/retryLabel';
+import { execErrorText } from './config-panel/execErrorText';
 import { useCanvasStore } from '@/stores/canvasStore';
 import { gestureToken, storedToken, rotateToken, markGestureConsumed, restoreRotatedToken, isGestureConsumed } from '@/utils/regen-token';
 import { ModelSelector } from './config-panel/ModelSelector';
@@ -330,10 +332,13 @@ function ImageExtConfigPanelComponent({ nodeId }: Props) {
               loading={executing}
               onClick={handleGenerate}
               disabled={status === 'loading'}
-              label={entry?.status === 'error' ? `重试（剩 ${Math.max(0, 3 - (entry.attempts ?? 1))} 次）` : status === 'done' ? '重新生成' : '执行'}
+              label={retryLabelOf(entry) ?? (status === 'done' ? '重新生成' : '执行')}
             />
           </div>
         </div>
+        {(execErrorText(entry) ?? submitError) && (
+          <p role="alert" className="text-xs text-red-400 mt-1">{execErrorText(entry) ?? submitError}</p>
+        )}
       </div>
     </div>
   );

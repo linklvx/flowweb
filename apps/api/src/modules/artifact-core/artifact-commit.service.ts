@@ -34,6 +34,8 @@ import { SafeRemoteFetchService } from '../media/safe-remote-fetch.service';
 import { sniffMimeType } from '../media/sniff';
 import { NodeArtifactService, targetFieldOfKind } from './node-artifact.service';
 import { MediaRegistrationService } from './media-registration.service';
+import { fakeImageBytes } from './fake-artifact';
+import { fakeAiEnabled } from '../execution/provider-adapters';
 
 /** stage 行 provider 源过期默认窗（image 系 provider CDN URL 常见时数量级；过期后 R3 降级/判弃依据）。 */
 export const ARTIFACT_SOURCE_URL_TTL_MS = 24 * 3600_000;
@@ -247,7 +249,10 @@ export class ArtifactCommitService {
     const early = await this.idempotentOutcome(params.intentRowId, params.execSeq, artifactIndex);
     if (early) return early;
     const stage = await this.stageImage(params);
-    const fetched = await this.safeFetch.fetchBuffer(params.sourceUrl);
+    // 批 A：fake 生产者 URL 只替换字节来源（旗标为假时生产照常下载——下载失败走现有退款）。
+    // 视频 URL 落到本方法时 fakeImageBytes 为 null，继续走下载失败，不用 PNG 冒充视频。
+    const fake = fakeAiEnabled() ? fakeImageBytes(params.sourceUrl) : null;
+    const fetched = fake ?? await this.safeFetch.fetchBuffer(params.sourceUrl);
     const sha256 = createHash('sha256').update(fetched.buffer).digest('hex');
     const sniffed = await sniffMimeType(fetched.buffer.subarray(0, 4100));
     const mimeType = sniffed ?? fetched.contentType ?? params.sourceMimeType ?? 'application/octet-stream';

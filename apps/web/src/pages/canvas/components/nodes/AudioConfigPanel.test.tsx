@@ -16,6 +16,8 @@ let mockNodeData: any = {
   prompt: '',   // Y1c T15：content:string 同卡迁 prompt（Y.Text 域）
   status: 'idle',
 };
+// 批 A：exec 投影夹具（buildState 每次读新值——用例内改 Map 即生效）
+let mockExecStatus = new Map();
 
 vi.mock('@/stores/nodeStore', async (importOriginal) => {
   // Y1c T1：spread 真模块（生产源现引 NODE_TYPES 常量——mock 面保持原覆写）
@@ -28,6 +30,7 @@ vi.mock('@/stores/nodeStore', async (importOriginal) => {
     updateConfig: mockUpdateConfig,
     setStatus: vi.fn(),
     applyNodeDataPatch: vi.fn(), // 批2-2：面板内容写收口 wrapper（mock 面）
+    execStatus: mockExecStatus,
   });
   return {
     ...real,
@@ -68,6 +71,7 @@ vi.mock('@/api/executionApi', () => ({
 describe('AudioConfigPanel', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockExecStatus = new Map();
     mockNodeData = {
       model: 'audio-model-1',
       prompt: '',   // Y1c T15：content→prompt 迁移
@@ -177,4 +181,17 @@ describe('AudioConfigPanel', () => {
     expect(mockEnqueueWorkflow).toHaveBeenCalledWith(expect.objectContaining({ projectId: 'real-pid' }));
     expect(order).toEqual(['enqueue']);
   });
+  it('批 A：MODEL_NOT_SELECTED 投影 → alert 显示封闭句 + 按钮 title/aria-label 为「重试」', () => {
+    mockExecStatus.set('a1', {
+      status: 'error',
+      errorCode: 'MODEL_NOT_SELECTED',
+      error: '请先选择模型',
+      attempts: 0,
+      rearmable: false,
+    });
+    render(<AudioConfigPanel nodeId="a1" />);
+    expect(screen.getByRole('alert').textContent).toBe('请先选择模型');
+    expect(screen.getByTitle('重试')).toBeTruthy();
+  });
+
 });

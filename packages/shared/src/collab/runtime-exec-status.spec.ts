@@ -84,12 +84,16 @@ describe('Y3 Task1 契约冻结：assembleExecStatusPayload（八键恰+必填�
 
 describe('Y3 Task1 契约冻结：FEED_SENTENCES 封闭句表+feedError（Feed error 唯一出口）', () => {
   it('⑤ 句子 id 全枚举断言+五码词表逐字+未命中码兜底（reserveFailSentence）', () => {
-    // 封闭句表 id 集（closed——spec §3 词表表+reaper 两句+EXEC_DEADLINE）
+    // 封闭句表 id 集（closed——spec §3 词表表+reaper 两句+EXEC_DEADLINE+批 A 两句）
     expect(Object.keys(FEED_SENTENCES).sort()).toEqual([
       'CREDIT_INSUFFICIENT', 'EDIT_FAILED', 'EXEC_DEADLINE', 'EXEC_GENERIC', 'FROZEN_INPUT_MISSING',
-      'FUNDS_HELD', 'NOT_MEMBER', 'PLAN_MISSING', 'QUOTA_EXCEEDED', 'REAPER_DEADLINE', 'REAPER_STALE',
-      'RESERVE_GATE_LOST', 'TEAM_BALANCE_MISSING', 'TEXT_UNKNOWN_HELD', 'TEXT_UNKNOWN_UNMARKED',
+      'FUNDS_HELD', 'MODEL_NOT_AVAILABLE', 'MODEL_NOT_SELECTED', 'NOT_MEMBER', 'PLAN_MISSING',
+      'QUOTA_EXCEEDED', 'REAPER_DEADLINE', 'REAPER_STALE', 'RESERVE_GATE_LOST', 'TEAM_BALANCE_MISSING',
+      'TEXT_UNKNOWN_HELD', 'TEXT_UNKNOWN_UNMARKED',
     ]);
+    // 批 A：预校验失败两句（用户动作不同——分开立 id）
+    expect(FEED_SENTENCES.MODEL_NOT_SELECTED).toBe('请先选择模型');
+    expect(FEED_SENTENCES.MODEL_NOT_AVAILABLE).toBe('所选模型不可用，请更换');
     // 扣费五码逐字（controller ruling：grep 现有词表逐字搬——spec 表四句+兜底句）
     expect(FEED_SENTENCES.CREDIT_INSUFFICIENT).toBe('积分不足');
     expect(FEED_SENTENCES.QUOTA_EXCEEDED).toBe('本月额度已用尽');

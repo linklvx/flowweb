@@ -3,6 +3,8 @@ import { useRemoteTextareaResync, attachImeCompositionMark } from './useRemoteTe
 import { useViewport } from '@xyflow/react';
 import { useNodeStore } from '@/stores/nodeStore';
 import { selectExecStatus, selectExecEntry } from '@/stores/execStatusView';
+import { retryLabelOf } from './config-panel/retryLabel';
+import { execErrorText } from './config-panel/execErrorText';
 import { useCanvasStore } from '@/stores/canvasStore';
 import { canExecute } from '@/stores/syncStatus';
 import { enqueueWorkflow } from '@/api/executionApi';
@@ -302,8 +304,8 @@ function TextConfigPanelComponent({ nodeId }: Props) {
             <button
               onClick={handleGenerate}
               disabled={executing || !canExec}
-              title={entry?.status === 'error' ? `重试（剩 ${Math.max(0, 3 - (entry.attempts ?? 1))} 次）` : status === 'done' ? '重新生成' : '执行'}
-              aria-label={entry?.status === 'error' ? `重试（剩 ${Math.max(0, 3 - (entry.attempts ?? 1))} 次）` : status === 'done' ? '重新生成' : '执行'}
+              title={retryLabelOf(entry) ?? (status === 'done' ? '重新生成' : '执行')}
+              aria-label={retryLabelOf(entry) ?? (status === 'done' ? '重新生成' : '执行')}
               className="size-7 shrink-0 flex items-center justify-center rounded-lg bg-[var(--canvas-controls-bg)] transition-[filter,opacity] hover:brightness-110 active:brightness-95 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {executing ? '⏳' : (
@@ -314,6 +316,9 @@ function TextConfigPanelComponent({ nodeId }: Props) {
             </button>
           </div>
         </div>
+        {(execErrorText(entry) ?? submitError) && (
+          <p role="alert" className="text-xs text-red-400 mt-1">{execErrorText(entry) ?? submitError}</p>
+        )}
       </div>
     </div>
   );

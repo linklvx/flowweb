@@ -488,4 +488,30 @@ describe('ImageConfigPanel', () => {
       expect(sessionStorage.getItem('flowweb:regen:real-pid:img1')).toBe('orig-gesture-tok');   // 红：现非终态档无 restore 接线
     });
   });
+  it('批 A：MODEL_NOT_SELECTED 投影 → alert 显示封闭句 + 按钮为「重试」（无行档）', () => {
+    setExec({
+      status: 'error',
+      errorCode: 'MODEL_NOT_SELECTED',
+      error: '请先选择模型',
+      attempts: 0,
+      rearmable: false,
+    });
+    render(<ImageConfigPanel nodeId="img1" />);
+    expect(screen.getByRole('alert').textContent).toBe('请先选择模型');
+    expect(screen.getByTitle('重试')).toBeTruthy();
+  });
+
+  it('批 A：CREDIT_INSUFFICIENT 投影 → alert 为「积分不足」，标题为「重试」', () => {
+    setExec({
+      status: 'error',
+      errorCode: 'CREDIT_INSUFFICIENT',
+      error: '积分不足',
+      attempts: 0,
+      rearmable: false,
+    });
+    render(<ImageConfigPanel nodeId="img1" />);
+    expect(screen.getByRole('alert').textContent).toBe('积分不足');
+    expect(screen.getByTitle('重试')).toBeTruthy();
+  });
+
 });

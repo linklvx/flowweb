@@ -44,12 +44,12 @@ const BASELINE_IDS = [
   'shared-typecheck', 'shared-test', 'web-tsc', 'api-tsc', 'api-tsc-scripts', 'check-collab-census',
   'api-nest-build', 'check-no-testutils-in-dist', 'web-test', 'api-test', 'api-test-heavy', 'bench-load-smoke',
   'web-lint', 'check-ecosystem', 'check-spec-consistency', 'check-collab-test-facade',
-  'check-collab-module-size', 'check-exact-pins', 'check-plan-census', 'check-media-binding-writers',
+  'check-paid-queue-attempts', 'check-collab-module-size', 'check-exact-pins', 'check-plan-census', 'check-media-binding-writers',
   'check-schema-timestamptz', 'check-raw-sql-time', 'check-rebaseline-delta', 'check-updated-at-triggers',
   'scripts-node-test', 'api-eslint',
 ];
 
-test('③ full 的 id 序列逐字等于引入时的 36 步基线常量（R4a\' +api-test-heavy；Y1a T0 +check-exact-pins；Y1a T3 +check-plan-census；Y1c T5c census 移位 fast；C3a-7 +check-media-binding-writers；C1-2 +check-rebaseline-delta；C1-4 +check-schema-timestamptz/+check-raw-sql-time；C1-5 +check-updated-at-triggers）', () => {
+test('③ full 的 id 序列逐字等于引入时的 37 步基线常量（R4a\' +api-test-heavy；Y1a T0 +check-exact-pins；Y1a T3 +check-plan-census；Y1c T5c census 移位 fast；C3a-7 +check-media-binding-writers；C1-2 +check-rebaseline-delta；C1-4 +check-schema-timestamptz/+check-raw-sql-time；C1-5 +check-updated-at-triggers）', () => {
   assert.deepEqual(ids, BASELINE_IDS);
 });
 

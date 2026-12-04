@@ -39,6 +39,9 @@ export type FeedSentenceId =
   | 'EXEC_DEADLINE'
   // 主路径 planMap 缺失（「节点缺少定价快照」不拼节点 id）
   | 'PLAN_MISSING'
+  // 批 A：预校验失败两句（预校验在 claim 之前——用户动作不同故分开立 id）
+  | 'MODEL_NOT_SELECTED'
+  | 'MODEL_NOT_AVAILABLE'
   // 冻结输入缺节点（errorCode:'FROZEN_INPUT_MISSING'、不写 PLAN_MISSING 句）
   | 'FROZEN_INPUT_MISSING'
   // TEXT_PROVIDER_UNKNOWN 两句（无 err.message 前缀——封闭句正文恰此形态）
@@ -61,6 +64,8 @@ export const FEED_SENTENCES: Record<FeedSentenceId, string> = {
   FUNDS_HELD: '生成结果暂缓交付（资金核销异常，待对账处理）',
   EXEC_DEADLINE: '生成已被系统回收（超时）——产物未投递',
   PLAN_MISSING: '节点缺少定价快照',
+  MODEL_NOT_SELECTED: '请先选择模型',
+  MODEL_NOT_AVAILABLE: '所选模型不可用，请更换',
   FROZEN_INPUT_MISSING: '节点缺少冻结输入',
   TEXT_UNKNOWN_HELD: '可能重复生成、不会重复扣费（请稍后查询或重试）',
   TEXT_UNKNOWN_UNMARKED: '外呼结果不明，扣费状态待对账（请稍后查询或重试）',

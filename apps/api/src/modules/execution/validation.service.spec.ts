@@ -119,6 +119,43 @@ describe('ValidationService', () => {
     expect(resolver.resolveByNodeTypeKey).not.toHaveBeenCalled();
   });
 
+  it('A1 缺模型：errorEntries 携带 nodeId+MODEL_NOT_SELECTED（预校验失败进投影的条目源）', async () => {
+    prisma.teamBalance.findUnique.mockResolvedValue({ teamId: 't-team', credits: 100, subscriptionCredits: 0 });
+    const result = await service.validateAll([{ id: 'n1', type: 'imageGen', data: {} }] as any, 't-team', 'u1');
+    expect(result.valid).toBe(false);
+    expect(result.errorEntries).toEqual([
+      expect.objectContaining({ nodeId: 'n1', errorCode: 'MODEL_NOT_SELECTED' }),
+    ]);
+  });
+
+  it('A1 停用模型：errorEntries 码为 MODEL_NOT_AVAILABLE', async () => {
+    prisma.teamBalance.findUnique.mockResolvedValue({ teamId: 't-team', credits: 100, subscriptionCredits: 0 });
+    prisma.aIModel.findUnique.mockResolvedValue({ id: 'm-gpt4', active: false, provider: 'openai', apiModelName: null, apiKey: null });
+    const result = await service.validateAll(
+      [{ id: 'n1', type: 'textInput', data: { model: 'm-gpt4', content: 'x' } }] as any, 't-team', 'u1',
+    );
+    expect(result.valid).toBe(false);
+    expect(result.errorEntries).toEqual([
+      expect.objectContaining({ nodeId: 'n1', errorCode: 'MODEL_NOT_AVAILABLE' }),
+    ]);
+  });
+
+  it('A1 余额：errorEntries 覆盖 plans 全集（两个 imageGen 各一条 CREDIT_INSUFFICIENT），errors 仍是一条金额句', async () => {
+    resolver.resolve.mockResolvedValue({ creditCost: 10, pricingRuleId: 'pr', modelId: 'm1', resolutionId: null, durationId: null });
+    prisma.teamBalance.findUnique.mockResolvedValue({ teamId: 't-team', credits: 3, subscriptionCredits: 0 });
+    const nodes = [
+      { id: 'n1', type: 'imageGen', data: { model: 'm1' } },
+      { id: 'n2', type: 'imageGen', data: { model: 'm1' } },
+    ];
+    const result = await service.validateAll(nodes as any, 't-team', 'u1');
+    expect(result.valid).toBe(false);
+    expect(result.errors).toHaveLength(1);
+    expect(result.errors[0]).toContain('当前 3 积分');
+    expect(result.errorEntries.map((e: any) => e.nodeId).sort()).toEqual(['n1', 'n2']);
+    expect(result.errorEntries.every((e: any) => e.errorCode === 'CREDIT_INSUFFICIENT')).toBe(true);
+    expect(result.errorEntries.every((e: any) => e.error === result.errors[0])).toBe(true);
+  });
+
   it('should fail when balance insufficient', async () => {
     resolver.resolve.mockResolvedValue({ creditCost: 10 });
     prisma.teamBalance.findUnique.mockResolvedValue({ teamId: 't-team', credits: 5, subscriptionCredits: 0 });

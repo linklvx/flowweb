@@ -63,6 +63,8 @@ import { ObjectManifestService } from './object-manifest.service';   // Y1c T23�
 // ffprobe 单源（T7 沙箱本体——census ㉒ 纪律禁第二份字面量；buildFfprobeArgs/FFPROBE_TIMEOUT_MS 复用）
 import { buildFfprobeArgs, FFPROBE_TIMEOUT_MS } from '../media/media-probe.poller';
 import { ffprobePath } from '../media-process/media-process.service';
+import { fakeVideoBytes, FAKE_VIDEO_NATURAL } from './fake-artifact';
+import { fakeAiEnabled } from '../execution/provider-adapters';
 
 // ── poller/claim 参数（对齐 probe 分型批纪律：视频大对象批 1 串行） ──
 export const MATERIALIZE_POLL_INTERVAL_MS = 10_000;
@@ -259,11 +261,17 @@ export class MaterializeJob implements OnModuleInit, OnApplicationShutdown {
       throw new MaterializeFailure('internal', true, '行缺 sourceUrl（video finalize 建行必落——数据缺陷）');
     }
     let fetched: { buffer: Buffer; contentType: string | null };
-    try {
-      fetched = await this.safeFetch.fetchBuffer(row.sourceUrl, MATERIALIZE_FETCH_TIMEOUT_MS);
-    } catch (e) {
-      // 源过期 410/网络/超限同面——瞬态重试至 attempts 耗尽（spec Z18''⑥「源过期→重试 materialize→超限 refund」）
-      throw new MaterializeFailure('download', false, `下载失败: ${e instanceof Error ? e.message : String(e)}`);
+    // 批 A：fake 生产者 URL 只替换字节来源（旗标为假时生产照常下载）。
+    const fake = fakeAiEnabled() ? fakeVideoBytes(row.sourceUrl) : null;
+    if (fake) {
+      fetched = fake;
+    } else {
+      try {
+        fetched = await this.safeFetch.fetchBuffer(row.sourceUrl, MATERIALIZE_FETCH_TIMEOUT_MS);
+      } catch (e) {
+        // 源过期 410/网络/超限同面——瞬态重试至 attempts 耗尽（spec Z18''⑥「源过期→重试 materialize→超限 refund」）
+        throw new MaterializeFailure('download', false, `下载失败: ${e instanceof Error ? e.message : String(e)}`);
+      }
     }
     const sniffed = await sniffMimeType(fetched.buffer.subarray(0, 4100));
     if (sniffed && !sniffed.startsWith('video/')) {
@@ -274,7 +282,10 @@ export class MaterializeJob implements OnModuleInit, OnApplicationShutdown {
     // Content-Type——防 octet-stream 之类响应头被持久化为行 MIME（content 端点 Content-Type 源）。
     const declaredVideo = row.mimeType && row.mimeType.startsWith('video/') ? row.mimeType : null;
     const mimeType = sniffed ?? declaredVideo ?? fetched.contentType ?? row.mimeType ?? 'video/mp4';
-    const natural = await this.probeNatural(fetched.buffer);   // 复用同一次下载（spec :45 P1）
+    // 批 A：fixture 字节 ffprobe 解不了（无 moov）——fake 档用固定展示尺寸并跳过 probeNatural。
+    const natural = fake
+      ? { naturalWidth: FAKE_VIDEO_NATURAL.naturalWidth, naturalHeight: FAKE_VIDEO_NATURAL.naturalHeight, naturalRotation: FAKE_VIDEO_NATURAL.naturalRotation, metadata: undefined }
+      : await this.probeNatural(fetched.buffer);   // 复用同一次下载（spec :45 P1）
     const sha256 = createHash('sha256').update(fetched.buffer).digest('hex');
     const key = `${row.key}-${sha256}`;                        // 预分配 base+content-addressed 后缀（image 系同构）
     // Y1c T23 delete-claim（上传前——GC 交错误删在飞对象收口）：claimOwner=materialize:<mediaId>、

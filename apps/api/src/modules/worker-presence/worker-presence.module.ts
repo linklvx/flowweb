@@ -8,12 +8,16 @@ import { Module } from '@nestjs/common';
 import { BullModule } from '@nestjs/bullmq';
 import { QUEUE_NAMES } from '../../config/queue.constants';
 import { WorkerPresenceService } from './worker-presence.service';
+import { EXECUTION_JOB_OPTIONS } from '../execution/execution.queue-options';
+import { AI_IMAGE_EDIT_JOB_OPTIONS } from '../ai-image-edit/ai-image-edit.queue-options';
 
 @Module({
   imports: [
+    // 批 A：付费队列每一处注册都显式 attempts:1（漏写即回落 forRoot 的 3
+    // ——付费外呼被自动重投；check-paid-queue-attempts 门禁执法）
     BullModule.registerQueue(
-      { name: QUEUE_NAMES.EXECUTION },
-      { name: QUEUE_NAMES.AI_IMAGE_EDIT },
+      { name: QUEUE_NAMES.EXECUTION, defaultJobOptions: { ...EXECUTION_JOB_OPTIONS } },
+      { name: QUEUE_NAMES.AI_IMAGE_EDIT, defaultJobOptions: { ...AI_IMAGE_EDIT_JOB_OPTIONS } },
     ),
   ],
   providers: [WorkerPresenceService],

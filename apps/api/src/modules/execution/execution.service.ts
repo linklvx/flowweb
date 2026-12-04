@@ -15,6 +15,7 @@ import { normalizeIntentParams } from './normalize-intent-params';
 import { deadlineMsForKind, syncHardCapMs } from './intent-key.util';
 import { resolvePromptText, feedError } from '@flowweb/shared';   // Y1c T2（bug② 后半）：执行读点 prompt 解析单源（nodeExecutionUpdateAllowed 真值表等价断言住 execution-frozen.t21-c1.int.spec——本文件仅 SQL 注释锚）+Y3 T3：Feed error 唯一出口（errorPatch 退役；扣费五码句 id 与词表同名单源）
 import type { ExecutionNodePlanStatus, ExecutionRequestState } from '@flowweb/shared';   // Y1c T23（T21 移交⑦）：状态值域单源引用
+import type { FeedSentenceId } from '@flowweb/shared';   // 批 A：预校验失败句子选择（闭包句表 id）
 import { ExecutionRequestService, type LoadedExecution } from './execution-request.service';   // Y1c T21：受理冻结请求消费
 import { BusinessException } from '../../common/exceptions/business.exception';
 import { intentDuplicateAttemptTotal } from './intent-reconcile.metrics';   // T12：settleFailureTotal 消费点随 video 旧链退役（settle 归 finalize 事务内——失败面回滚非计数照发）
@@ -64,6 +65,14 @@ interface NodeCallOutcome {
     resultText?: string;                                // T10 text 腿：finalizeText 产物正文（NodeArtifact.resultText）
     sourceMimeType?: string;                            // T12 video 腿：provider 声明 MIME（finalizeVideo→Media.mimeType 声明档）
   }>;
+}
+
+/** 批 A：预校验失败码→封闭句 id（码由 validateAll 分支位置给出，不解析文本；未命中兜底「生成失败」）。 */
+function validationFeedSentence(code: string): FeedSentenceId {
+  if (code === 'MODEL_NOT_SELECTED') return 'MODEL_NOT_SELECTED';
+  if (code === 'MODEL_NOT_AVAILABLE') return 'MODEL_NOT_AVAILABLE';
+  if (code === 'CREDIT_INSUFFICIENT') return 'CREDIT_INSUFFICIENT';
+  return 'EXEC_GENERIC';
 }
 
 /** Y0b-2 T8（Z90）：node.type→deadline 档表键——nodeClaimPack kind 分支的单源投影（新增类型两处同步）。
@@ -283,10 +292,36 @@ export class ExecutionService {
     // 4. Global pre-validation
     const validationResult = await this.validation.validateAll(orderedNodes, project.teamId, userId);
     if (!validationResult.valid) {
-      // 请求级失败（4xx 语义保持返回体非 throw）——errors 结构化跨端（Z95）
+      // 批 A：预校验失败写节点 exec 投影（五面板/组执行唯一可见通道——HTTP 仍返回体不抛）。
+      // 句子只来自闭包句表；无行档（attempts 0/rearmable false/不写身份键）。
+      for (const e of validationResult.errorEntries) {
+        if (!e.nodeId) continue;   // 守卫：不写无主文档键（产品路径不依赖）
+        // §0.3：该节点已有他人在跑（RUNNING 行）⇒ 跳过——校验失败投影无 execSeq，mergeExecStatusSlot
+        // 只比 nodeVersion，写出去必然盖掉在飞的 loading/done（画面错 + 「重试」会铸新付费手势）。
+        // 查询失败同样跳过（写出去才是危险方向）。
+        let running: { id: string } | null;
+        try {
+          running = await this.prisma.generationIntent.findFirst({
+            where: { projectId, nodeId: e.nodeId, status: 'RUNNING' },
+            select: { id: true },
+          });
+        } catch (err) {
+          countExecProjectionFailure(err);
+          continue;
+        }
+        if (running) continue;
+        await this.collabDoc.writeExecStatus(
+          projectId,
+          e.nodeId,
+          feedError(e.errorCode, validationFeedSentence(e.errorCode), null),
+        ).catch(countExecProjectionFailure);
+      }
+      // 请求级失败（4xx 语义保持返回体非 throw）——errors 结构化跨端（Z95）+真实 nodeId/errorCode（批 A）
       return {
         success: false,
-        errors: validationResult.errors.map((e: string) => ({ nodeId: '', status: 'error' as const, error: e })),
+        errors: validationResult.errorEntries.map((e) => ({
+          nodeId: e.nodeId, status: 'error' as const, error: e.error, errorCode: e.errorCode,
+        })),
         results: [],
         totalCost: 0,
       };

@@ -169,6 +169,33 @@ const anchoredArtifact = (s: Seed) => prisma.nodeArtifact.findUnique({
     await prisma.media.update({ where: { id: s.mediaId }, data: { processingLeaseUntil: null, processingAttempts: 0, nextMaterializeAt: null, status: 'failed' } });
   });
 
+  it('批 A：fake 视频 URL（COLLAB_FAKE_AI=1）→ 零下载零 ffprobe+nature 1280×720+completed', async () => {
+    vi.stubEnv('COLLAB_FAKE_AI', '1');
+    try {
+      const s = await seedMaterializing();
+      await prisma.media.update({ where: { id: s.mediaId }, data: { sourceUrl: '/mock/collab-fake-ai-video.mp4' } });
+      const claim = await job.claim();
+      const row = claim.find((r: Media) => r.id === s.mediaId)!;
+      fakeFetch.fetchBuffer.mockClear();
+      const probe = vi.spyOn(job as any, 'probeNatural');
+      const ffprobe = vi.spyOn(job as any, 'runFfprobe');
+      const r = await job.materializeRow(row);
+      expect(r).toBe('completed');
+      expect(fakeFetch.fetchBuffer).not.toHaveBeenCalled();
+      expect(probe).not.toHaveBeenCalled();
+      expect(ffprobe).not.toHaveBeenCalled();
+      const media = await prisma.media.findUnique({ where: { id: s.mediaId } });
+      expect(media!.status).toBe('completed');
+      expect(media!.naturalWidth).toBe(1280);
+      expect(media!.naturalHeight).toBe(720);
+      expect(media!.mimeType!.startsWith('video/')).toBe(true);
+      probe.mockRestore();
+      ffprobe.mockRestore();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('claim 门：非 video MIME 的 processing 行不吃（image stage 行排除——mimeType 路由）', async () => {
     const s = await seedMaterializing();
     await prisma.media.update({ where: { id: s.mediaId }, data: { mimeType: 'image/png' } });   // 伪装 image stage 行

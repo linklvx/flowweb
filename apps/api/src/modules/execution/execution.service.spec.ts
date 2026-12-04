@@ -34,7 +34,7 @@ describe('ExecutionService', () => {
       modelResolution: { findMany: vi.fn().mockResolvedValue([]) },
       modelDuration: { findMany: vi.fn().mockResolvedValue([]) },
       style: { findMany: vi.fn().mockResolvedValue([]) },
-      generationIntent: { findUnique: vi.fn().mockResolvedValue({ status: 'RUNNING', execSeq: 1n, attempts: 1 }) }, // T9 catch fence 读行
+      generationIntent: { findUnique: vi.fn().mockResolvedValue({ status: 'RUNNING', execSeq: 1n, attempts: 1 }), findFirst: vi.fn().mockResolvedValue(null) }, // T9 catch fence 读行；批 A：预校验投影前的 RUNNING 闸查询
       // Y1c T23：NodeExecution 当前行写接线（M-5 裁定=接线）——$queryRaw 零行=fenced 观测位（零副作用）
       $queryRaw: vi.fn().mockResolvedValue([]),
     };
@@ -134,14 +134,83 @@ describe('ExecutionService', () => {
   });
 
   it('should return error when validation fails', async () => {
-    validation.validateAll.mockResolvedValue({ valid: false, errors: ['余额不足'], totalCost: 0, plans: [] });
+    validation.validateAll.mockResolvedValue({
+      valid: false, errors: ['余额不足'], totalCost: 0, plans: [],
+      errorEntries: [{ nodeId: 'n2', error: '余额不足', errorCode: 'CREDIT_INSUFFICIENT' }],
+    });
     prisma.canvasProject.findUnique.mockResolvedValue({ id: 'p1', teamId: 't1' });
+    prisma.generationIntent.findFirst.mockResolvedValue(null);
 
     const result = await service.execute('p1', undefined, 'default-user');
     expect(result.success).toBe(false);
     expect(result.errors[0].error).toContain('余额不足'); // Y0b-2 T5：errors 结构化 {nodeId,status,error}
     expect(apiCaller.callImageGen).not.toHaveBeenCalled();
     expect(teamCredit.reserve).not.toHaveBeenCalled();
+  });
+
+  // ═══ A1：预校验失败写 exec 投影（批 A——五面板/组执行唯一可见通道）══════════════
+  it('A1 缺模型：writeExecStatus 写封闭句「请先选择模型」，无身份键，零 claim 零 reserve', async () => {
+    validation.validateAll.mockResolvedValue({
+      valid: false, errors: ['节点 imageGen: 未选择模型'], totalCost: 0, plans: [],
+      errorEntries: [{ nodeId: 'n2', error: '节点 imageGen: 未选择模型', errorCode: 'MODEL_NOT_SELECTED' }],
+    });
+    prisma.canvasProject.findUnique.mockResolvedValue({ id: 'p1', teamId: 't1' });
+    prisma.generationIntent.findFirst.mockResolvedValue(null);
+
+    const result = await service.execute('p1', undefined, 'default-user');
+
+    expect(result.success).toBe(false);
+    expect(result.errors).toEqual([
+      { nodeId: 'n2', status: 'error', error: '节点 imageGen: 未选择模型', errorCode: 'MODEL_NOT_SELECTED' },
+    ]);
+    expect(collabDoc.writeExecStatus).toHaveBeenCalledTimes(1);
+    const [pid, nid, patch] = collabDoc.writeExecStatus.mock.calls[0];
+    expect(pid).toBe('p1');
+    expect(nid).toBe('n2');
+    expect(patch).toMatchObject({
+      status: 'error', errorCode: 'MODEL_NOT_SELECTED', error: '请先选择模型', attempts: 0, rearmable: false,
+    });
+    expect(patch).not.toHaveProperty('intentId');
+    expect(patch).not.toHaveProperty('execSeq');
+    expect(intentSvc.claim).not.toHaveBeenCalled();
+    expect(teamCredit.reserve).not.toHaveBeenCalled();
+  });
+
+  it('A1 余额：只写无 RUNNING 行的节点（n2 写、n1 已有在跑跳过），零 claim 零 reserve', async () => {
+    validation.validateAll.mockResolvedValue({
+      valid: false, errors: ['余额不足: 需要 20 积分，当前 3 积分'], totalCost: 20, plans: [],
+      errorEntries: [
+        { nodeId: 'n1', error: '余额不足: 需要 20 积分，当前 3 积分', errorCode: 'CREDIT_INSUFFICIENT' },
+        { nodeId: 'n2', error: '余额不足: 需要 20 积分，当前 3 积分', errorCode: 'CREDIT_INSUFFICIENT' },
+      ],
+    });
+    prisma.canvasProject.findUnique.mockResolvedValue({ id: 'p1', teamId: 't1' });
+    prisma.generationIntent.findFirst.mockImplementation(async (args: any) =>
+      (args?.where?.nodeId === 'n1' ? { id: 'i-running-other-user' } : null));
+
+    await service.execute('p1', undefined, 'default-user');
+
+    // §0.3：n1 有他人在跑（RUNNING 行）→ 跳过写入；n2 无在跑 → 写「积分不足」
+    expect(collabDoc.writeExecStatus).toHaveBeenCalledTimes(1);
+    expect(collabDoc.writeExecStatus).toHaveBeenCalledWith(
+      'p1', 'n2',
+      expect.objectContaining({ status: 'error', errorCode: 'CREDIT_INSUFFICIENT', error: '积分不足' }),
+    );
+    expect(intentSvc.claim).not.toHaveBeenCalled();
+    expect(teamCredit.reserve).not.toHaveBeenCalled();
+  });
+
+  it('A1 守卫：空 nodeId 不写投影（无主文档键），返回体原文保留', async () => {
+    validation.validateAll.mockResolvedValue({
+      valid: false, errors: ['项目级失败'], totalCost: 0, plans: [],
+      errorEntries: [{ nodeId: '', error: '项目级失败', errorCode: 'VALIDATION_FAILED' }],
+    });
+    prisma.canvasProject.findUnique.mockResolvedValue({ id: 'p1', teamId: 't1' });
+
+    const result = await service.execute('p1', undefined, 'default-user');
+
+    expect(collabDoc.writeExecStatus).not.toHaveBeenCalled();
+    expect(result.errors[0].error).toBe('项目级失败');
   });
 
   it('should return error when project not found', async () => {

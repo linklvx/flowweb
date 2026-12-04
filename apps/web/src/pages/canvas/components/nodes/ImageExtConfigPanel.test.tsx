@@ -170,4 +170,17 @@ describe('ImageExtConfigPanel', () => {
     expect(lastToken()).toMatch(/^[0-9a-f-]{36}$/);
     expect(lastToken()).not.toBe('exhausted-tok');
   });
+  it('批 A：MODEL_NOT_SELECTED 投影 → alert 显示封闭句 + 按钮为「重试」（无行档）', () => {
+    setExec({
+      status: 'error',
+      errorCode: 'MODEL_NOT_SELECTED',
+      error: '请先选择模型',
+      attempts: 0,
+      rearmable: false,
+    });
+    render(<ImageExtConfigPanel nodeId="imgext1" />);
+    expect(screen.getByRole('alert').textContent).toBe('请先选择模型');
+    expect(screen.getByTitle('重试')).toBeTruthy();
+  });
+
 });
