@@ -187,7 +187,9 @@ for (const it of manualItems) {
 // ── 8. C4：被 C1 命中文档引用（入引用 ≥2；仅统计 C1 命中文档的入引用——打破"清单派生依赖清单"的自引用递归）
 // 索引/登记表不得成为权威性来源（第七轮复核 P0：README 经 verify-indexes.sql 注释入 C1 源集后，
 // 4 条 C4 晋升的首证全是 README 目录式提及——"被 README 列出"≠"被内容引用"）。冻结文档（决策记录）同理不赋权威。
-const CANONICAL_META = new Set(['docs/README.md', 'docs/superpowers/DELETED.md']);
+const CANONICAL_META = new Set(['docs/README.md', 'docs/superpowers/DELETED.md',
+  // 总目录=开发计划文档目录（登记表），与 README/DELETED 同款：被目录列出≠被内容引用（2026-12-05 E33 契约测试读其文本→C1 后暴露）
+  'docs/superpowers/specs/2026-10-06-canvas-yjs-arch-upgrade-review.md']);
 function head12(text) { return text.split('\n').slice(0, 12).join('\n'); }
 const frozenSet = new Set(docs.filter((d) => /doc-status:\s*frozen/.test(head12(d.text))).map((d) => d.rel));
 const authoritySources = (candidates) => candidates.filter((p) => !CANONICAL_META.has(p) && !frozenSet.has(p));

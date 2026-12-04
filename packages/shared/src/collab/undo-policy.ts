@@ -20,6 +20,10 @@ export const UNDO_OVERFLOW_ACTION = 'clear-whole-stack' as const;
 /** 禁用溢出形态（负控常量——spec §6.7 删除清单「shift 字节回落」；禁复活） */
 export const UNDO_OVERFLOW_FORBIDDEN = 'shift-oldest' as const;
 
+/** E33 客户端文档重建关闭（docs/superpowers/specs/2026-12-05-e33-client-rebuild-close-design.md）。
+ *  禁止改成按字节阈值或空闲换 Y.Doc。回收 keep 的生产路径只有 UNDO_OVERFLOW_ACTION。 */
+export const CLIENT_DOC_REBUILD = 'closed' as const;
+
 /** 栈基（Y.UndoManager scope——Y4a T1 扩第三根 timelines〔spec §0 条 7：撤销恢复只复活 scope
  *  之内的 item——scope 缺这棵根则删除的撤销带回节点边、时间轴仍消失〕；次序冻结；attach 面
  *  〔web canvasUndo.ts〕与 nodes/edges 同一启动方式 getMap 进 scope。T16/T18 attach 消费已落地。） */

@@ -5,10 +5,12 @@
 // 本文件=T16（单 UndoManager 收口）的消费契约锁。
 // Y4b T7（spec §0 条 3）：THREADS_ORIGIN 登记+undo 负控 A6（threads 不入任何撤销栈——栈基三根
 // 不动、LocalUser 画布事务 undo 不触 threads）。
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
 import {
   UNDO_CAPTURE_TIMEOUT_MS, UNDO_OVERFLOW_ACTION, UNDO_OVERFLOW_FORBIDDEN, UNDO_STACK_BASE,
+  CLIENT_DOC_REBUILD,
   UNDO_STACK_LIMIT, UNDO_TRACKED_ORIGINS, undoOverflowAction, THREADS_ORIGIN,
 } from './undo-policy';
 
@@ -21,6 +23,27 @@ describe('Y1c T5b 契约冻结：Undo 策略（D6 维持）', () => {
     expect(UNDO_OVERFLOW_ACTION).toBe('clear-whole-stack');
     expect(UNDO_OVERFLOW_FORBIDDEN).toBe('shift-oldest');
     expect(UNDO_OVERFLOW_ACTION).not.toBe(UNDO_OVERFLOW_FORBIDDEN);
+  });
+  it('E33 关闭：CLIENT_DOC_REBUILD === closed，溢出仍是整栈 clear', () => {
+    expect(CLIENT_DOC_REBUILD).toBe('closed');
+    expect(UNDO_OVERFLOW_ACTION).toBe('clear-whole-stack');
+  });
+  it('E33 关闭：总目录不再把重建写成待做，整盘丢失仍挂起', () => {
+    const catalog = readFileSync(
+      '../../docs/superpowers/specs/2026-10-06-canvas-yjs-arch-upgrade-review.md',
+      'utf8',
+    );
+    const ruling = readFileSync(
+      '../../docs/superpowers/specs/2026-12-05-e33-client-rebuild-close-design.md',
+      'utf8',
+    );
+    expect(catalog).toContain('客户端 doc 重建**关闭**（2026-12-05');
+    expect(catalog).toContain('2026-12-05-e33-client-rebuild-close-design.md');
+    expect(catalog).toContain('主机/整盘丢失未设防');
+    expect(catalog).not.toContain('全仓无 E33 的 spec');
+    expect(catalog).not.toContain('这两件在本工程内被点名挂起');
+    expect(ruling).toContain('doc-status: confirmed');
+    expect(ruling).not.toContain('doc-status: draft');
   });
   it('undoOverflowAction 真值表：≤100=within-limit；101 起=clear-whole-stack（上限含端点）', () => {
     expect(undoOverflowAction(0)).toBe('within-limit');
