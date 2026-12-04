@@ -1,9 +1,9 @@
 {
   "gate": "G6a",
-  "commit": "725dafbb6421f558eccabc9afb3208bd121ecce0",
+  "commit": "36effbf72a2e94d7f6b7e91de9181b77bf6e4c86",
   "env": {
     "pg": "PostgreSQL 16.13（localhost:5432/flowweb——pg_dump 16.13 实弹工具链 D:/programfiles/PostgreSQL/16/bin）",
-    "date": "2026-12-04T15:45:39.722Z",
+    "date": "2026-12-04T22:48:30.408Z",
     "suite": "collab-t13-g6a.spec（boot 接线 K1-K7+K2b/M4 收口单池）+collab-t13-kill9.process.spec（真子进程 spawn+SIGKILL P1-P3）+collab-t13-g6a.int.spec（真 PG 实弹 I1-I4——vitest.int 配置池，pg 工具探测平台化 win=.exe/unix 无后缀+缺工具 it.skip 显式化）+collab-spool-wal.spec M3/T13 收口 C1①②/I1/M1；kill -9=进程内 seam（NoConfirmSpool/FaultRepo——T8/T9/T10 先例）+真子进程物理形态双轨；「重启」=服务重实例化+boot 生产恢复路径（T13 接线——与 G2 套件直调函数形态的差异面）"
   },
   "cases": [
