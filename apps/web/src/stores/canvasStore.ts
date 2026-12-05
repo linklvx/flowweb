@@ -4,7 +4,7 @@ import {
   applyNodeChanges, applyEdgeChanges,
   type NodeChange, type EdgeChange, type Connection,
 } from '@xyflow/react';
-import { useNodeStore, IMAGE_EXT_DEFAULTS, NODE_TYPES, CANVAS_NODE_TYPES } from './nodeStore';
+import { useNodeStore, IMAGE_EXT_DEFAULTS, NODE_TYPES, CANVAS_NODE_TYPES, ROTATION_DEFAULT_TYPES } from './nodeStore';
 import type { ImageItem, AiToolId, AppNode } from './nodeStore';
 import type { MaterialFile, ArrangeMode, CanvasNodeRecord, CopyPlan, DragSession, Rect, RenderNode } from '@flowweb/shared';
 import { normalizeSelection, participation, arrangeRects, buildCopyPlan, normalizeSize, emptyGroupSealFrame, utf8Bytes, orderRecords, deriveStoryboardCells, readPlacement, EDIT_COMMAND_DENY_THROTTLE_MS, ensureTextDomainDefaults, ensureXmlDomainDefaults, ensureArrayDomainDefaults, NODE_TYPE_ALIASES, resolvePrimaryMediaId } from '@flowweb/shared';
@@ -1440,8 +1440,12 @@ export const useCanvasStore = create<CanvasState>()((set, get) => {
     // Y1c T15 收口 G：域键缺省纯预填（transform 载荷同走创建 seam——intent 与 ns 直写同源）。
     // Y1c T16：XmlFragment 域 canonical 同缝（ns data.content=RichTextValue 投影形直拷）；
     // Y1c T17：媒体列表 Y.Array 域缺省同缝（源节点 ns 缺域键时补 []——三面同源）
+    // updateConfig 4411 根修 A：复制源类型分流——旋转三键只对矩阵可写类型注入（毒源不携三键），
+    // transformMode 无条件维持。集合同步自 nodeStore 派生（仅函数体内读取，模块初始化不调用）。
     const nsData = ensureXmlDomainDefaults(sourceNode.type, ensureTextDomainDefaults(sourceNode.type, ensureArrayDomainDefaults(sourceNode.type,
-      sourceNsNode?.data ? { ...sourceNsNode.data, transformMode: true, imageRotation: 0, flipH: false, flipV: false } : { transformMode: true })));
+      sourceNsNode?.data
+        ? { ...sourceNsNode.data, transformMode: true, ...(ROTATION_DEFAULT_TYPES.has(resolveNodeType(sourceNode.type!)) ? { imageRotation: 0, flipH: false, flipV: false } : {}) }
+        : { transformMode: true })));
 
     // 批4b-2 换芯：node+edge 双 intent 单 transact（data 取 nsData——与 nodeStore 写入同值）；
     // set exists 自适应防投影 append 叠重复（addChildNode 同款）

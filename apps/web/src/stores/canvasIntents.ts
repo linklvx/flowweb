@@ -219,13 +219,38 @@ export function applyIntentToDoc(d: Y.Doc, intent: CanvasIntent): IntentApplyOut
       // ns 投影同形）。Y1c T17：媒体列表 Y.Array 域键缺省补齐同缝（imageGen/imageExtGen/
       // videoGen.allImages=[]、multiImageGen.images=[]）。补缺记录经 outcome 上浮：fillDoc 物化
       // doc 容器与 projectIntentToStore 投影同读一源（doc ≡ store 不变量口径）。
-      const effectiveNode: StoredNodeRecord = {
+      const withDomainDefaults: StoredNodeRecord = {
         ...intent.node,
         data: ensureXmlDomainDefaults(
           intent.node.type,
           ensureTextDomainDefaults(intent.node.type, ensureArrayDomainDefaults(intent.node.type, intent.node.data)),
         ),
       };
+      // updateConfig 4411 根修 A：创建帧后挡——域缺省补齐之后、fillDoc 之前剥矩阵外/禁键
+      //（ephemeral 留给既有 stripEphemeralDataKeys，不打 schema 诊断）。剥后的同一份 data 同时
+      // 给 fillDoc 与返回值 effectiveNode（写入源同形——返回值不是第二写入源）。
+      const schemaRejected: string[] = [];
+      const strippedData: Record<string, unknown> = {};
+      let schemaStripped = false;
+      for (const [k, v] of Object.entries(withDomainDefaults.data as Record<string, unknown>)) {
+        if (!EPHEMERAL_DATA_KEYS.has(k) && !isSchemaWritable(intent.node.type, k)) {
+          schemaRejected.push(k);
+          schemaStripped = true;
+          continue;
+        }
+        strippedData[k] = v;
+      }
+      if (schemaStripped) {
+        // ring-only 通道同 updateNodeData（spec §0.6：值域外遥测折损接受——扩值域出批）
+        recordRingOnlyCollabDiag('write_reject', {
+          reason: schemaRejectReason(intent.node.type, schemaRejected),
+          via: 'schema',
+          keys: schemaRejected,
+        });
+      }
+      const effectiveNode: StoredNodeRecord = schemaStripped
+        ? { ...withDomainDefaults, data: strippedData as StoredNodeRecord['data'] }
+        : withDomainDefaults;
       fillDoc(d, [{ ...effectiveNode, data: stripEphemeralDataKeys(effectiveNode.data) }], []);
       return { rejectedKeys: OUTCOME_OK.rejectedKeys, node: effectiveNode };
     case 'updateNodeData': {
