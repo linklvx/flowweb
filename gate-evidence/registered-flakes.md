@@ -310,3 +310,24 @@
   与批 A 零代码交集。既有 admin 族行（2026-10-28 T28 出口登记）=TeamPage/TeamBillingPage/
   TeamSidebar/AdminLayout，**不含这两页**——本行为首例。处置与上一行相同=隔离重跑绿即过，
   禁调超时；**连续三红再升级**。
+
+- 2026-12-05（`deploy.sh full` 部署 `3fdee5cc` 首跑 preflight int 段登记——collab-pg-breaker 故障腿
+  **首击**）：`apps/api/src/modules/collab/collab-pg-breaker.int.spec.ts`「故障腿：真实连接失败装载→open
+  （窗口判据经 gateway 真路径），gauge=1」于满载池红：20 次装载循环走完 breaker 仍是 `closed`
+  （`expected 'closed' to be 'open'`，实测约 20.2s）。**用例超时是 60s，所以这是 20 次上限用尽，
+  不是用例超时**。定性证据=①隔离重跑该 spec **4/4 绿**，故障腿 9.1s、**9089ms 时 open**（连接族
+  样本在安静态约 9 次失败即聚满 5）；②随后 `pnpm verify` 37/37、int 单源链 **1011/1011 零 skip**，
+  才建 `3fdee5cc` 收据（**未用 `--skip-preflight`**）；③与本次上线代码零交叠——首跑在 dist 切换前
+  fail-closed 中止，服务器全程仍是 `8e3cbf56`，运行中的熔断器未被这次红测碰到。
+  机制=故障腿在满载下会混出两类错误：连接初始化失败（无 code，消息回退「Can't reach database server」）
+  进 30s 窗口，P2024 池等待只计 `failures_total{class="pool"}` 不进窗口；循环写死 20 次，池子忙时
+  这 20 次里连接族样本不够 5 个，闸按设计保持 closed，断言就红。
+  **处置写死=隔离重跑绿即过**。`BREAKER_WINDOW_MS`（30s）、`BREAKER_MIN_SAMPLES`（5）、
+  `BREAKER_OPEN_RATIO`（0.5）和这 20 次上限都**不许因这一击改动**；P2024 继续只进
+  `failures_total{class="pool"}`，不进推闸窗口。
+  **再红判别**（先看两个计数）：connection 不到 5、pool 偏高 → 就是这一条，隔离重跑收口；
+  connection 已经 ≥ 5 而状态仍是 closed → **停**，那是熔断器本身的缺陷，不按这条 flake 放行。
+  **第二次同签名再红的修法=改测试不改熔断器**：故障腿把固定 20 次换成在现有 60s 预算内轮询到 open，
+  断言保持三条（状态 open、gauge 为 1、connection ≥ 5），不把 P2024 算进推闸、不动那四个常量。
+  该改动在 `apps/api` 的 int spec 里，会使当前六份 manifest 认证失效——**跟下一次 `apps/` 冻结与
+  重认证走，不单独为它再发一版**。
