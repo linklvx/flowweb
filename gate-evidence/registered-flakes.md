@@ -295,11 +295,13 @@
   `scripts/lib/load-bench-verdict.mjs:15`（spec §9.4 冻结口径，改动=有意识动作），
   **处置=rerun 收口、禁调阈值**（两 run 的 attempt 后继均全绿：47530970989 attempt3、47537559995
   attempt2 五必过 job 全 done）。
-  ★**升级信号（非本族单独问题）**：2026-12-05 连续三笔 markdown-only 提交（`3aa6ff12`/
-  `37542d0d`/`1ad959de`）各自在 CI 撞上不同在册族——Y7 coalesce 20s 超时、spool 收养第四击、
-  bench 硬门两击。三族共同点=满载池/4C runner 磁盘争抢，且每族隔离均绿。这不是某一族的缺口，
-  是**免费 runner 负载面在当日整体劣化**。建议下个独立窗口统一评估：larger runner 档位 vs
-  三族（Y7 coalesce 20s、spool 收养、bench fsync 20ms）的 CI 面豁免口径——**禁逐族调判据**。
+  ★**升级信号（非本族单独问题）**：2026-12-05 当日 CI 在全为 markdown-only/doc 提交上撞出
+  **四族**在册红——Y7 coalesce 20s 超时（两击）、spool 收养（一击）、bench 硬门（两击）、
+  collab-binding 败方 409≠400（一击）。四族共同点=满载池/4C runner 磁盘争抢，且每族隔离均绿
+  （含 collab-binding 26+3 连跑）。这不是某一族的缺口，是**免费 runner 负载面当日整体劣化**。
+  2026-12-06 裁定：**四族判据全部冻结**（Y7 coalesce 20s、spool 收养、bench fsync 20ms、
+  binding 败方 400），下个独立窗口统一评估 **larger runner 或 CI 面豁免**——评估对象是 runner
+  负载，**禁逐族调判据**；Y7 预算根修窗保持打开，但不在该窗改 20s，并入同一次评估。
 
 - 2026-11-30（新机首装 gate-collab 暴露——**非 flake：Y4a 批漏删的陈旧用例**）：`apps/web/e2e/collab-recovery.e2e.spec.ts` 的 **S7 用例**（编辑器打开→杀 API→编辑触保存失败红点→重启重试回已保存）断言的 `data-testid="save-state-dot"` 已在 Y4a 批 commit `283446c9`（REST autosave 退场——`EditorTopBar.tsx` 头注明载 SAVE_DOT 状态点与 onManualRetry 随链删除）中整链移除；`editorStore.test.ts` 同批断言 `saveState` 为 undefined。该用例最后一次改动=2026-10-11 `59734a13`（Y0b-3），Y4a 删除 SAVE_DOT 未连带退役。**为何长期未暴露**：CI `e2e-collab` job 是 `workflow_dispatch`-only（`if: github.event_name == 'workflow_dispatch'`），从不随 push 自动跑；本地 `deploy.sh` preflight 的 gate-collab 才每次执行。**处置**：按用户裁定删除 S7 用例整块（注释头+测试体）——删除后全套 gate-collab 复跑验证 S8/S9 等其余用例不受影响；helper（killApi/startApi/currentNodeIds/waitForNewNode/addNodeViaMenu）均有其他用例引用，零孤儿。**同类风险**：Y4a 若还有别的 e2e 依赖已删 testid，只会在下次 gate-collab 暴露——登记在此供后续排查。
 
@@ -350,8 +352,17 @@
   **collab-core success**。**errorCode 取证打印尚未加**——那需要改 `apps/api` 的 int spec
   （一行断言消息打印 `reason.errorCode`），会使六份 manifest 认证整批失效，属「测试面小改
   **另行裁定**」范围；**未获裁定前不加**。现状=第二次同签名红、隔离两轮均绿（首击 26 连跑、
-  本次 3 连跑），维持偶发定性；若第三次再红，建议届时连同 Y7 coalesce / spool / bench 三族的
-  runner 负载面一并评估（当日已四族各自复击，见 bench 条目末段）。
+  本次 3 连跑），维持偶发定性。
+  **2026-12-06 裁定：errorCode 取证打印不加、不单发。**两次同签名（`expected 409 to be 400`）、
+  隔离 **26+3 连跑全绿**、两次 rerun 收口，维持偶发定性，400 语义不动。打印跟下一次 `apps/`
+  冻结与六份 manifest 重认证走——理由唯一：`check-gate-evidence.mjs` 把 `apps/`、`packages/`
+  **整树**算生产漂移，多印一个 `reason.errorCode` 即令六份认证一起失效，而这一行只在下一次
+  CI 再红时才有信息。**窗口打开前第三次同签名红仍先隔离**：隔离绿则 rerun 收口、打印继续等窗口；
+  隔离也红则**停掉 flake 处置、另开机制调查**（那时才有理由动这行测试，且因碰 `apps/api` 仍走
+  规格确认）。**四族判据全部冻结**（Y7 coalesce 20s、spool 收养、bench fsync 20ms、binding 败方
+  400），下个独立窗口统一评估 **larger runner 或 CI 面豁免**——评估对象是 runner 负载，不是逐族
+  放宽；Y7 预算根修窗保持打开，但不在该窗改 20s，并入同一次评估。
+  （同口径先例=本台账 `collab-pg-breaker` 故障腿条目：int spec 小改跟下一次 `apps/` 冻结走。）
 
 - 2026-12-04（批 A exec 错误投影批末 verify full 登记——t25b-binding + theme-perf 合成行，本族
   **第二次**）：`apps/web/src/stores/canvasStore.t25b-binding.spec.ts`（断言 `expected +0 to be 1`）
