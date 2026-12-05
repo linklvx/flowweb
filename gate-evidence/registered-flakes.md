@@ -51,6 +51,14 @@
   **根修窗状态=已开、未关闭**：下一步（待下一次该族复击或单独窗口）=按 managed-redis 先例
   方向评估「20s 预算 vs 600×8KB mergeUpdates 在 330 文件池 collect 140s+ 后的真实墙钟」，
   判据仍须先有隔离形态证据（禁仅凭 CI 红直接调预算）；本条暂维持 rerun 收口。
+  **2026-12-05 CI 面第四次复击（0cdd8bee run 47542878460 attempt1·test job）**：同用例
+  `Test timed out in 20000ms`（api-test 3489/3490，同 attempt 的 `collab-core` 另有 collab-binding
+  409≠400 一例，两 job 同时红）。隔离形态判定第二次执行=**本机 3/3 绿 363/373/396ms** 量级不变；
+  attempt2 fresh runner **test job success** 收口。**这是本族在「根修窗已开」状态下的首击**——
+  按窗口条款本可进入预算评估，但两次隔离形态证据（共 6 连跑）全部 ≪20s，与 managed-redis
+  确定性超窗反例形态不符，故仍**不调预算**，维持 rerun 收口。★当日累计=Y7 coalesce 两次、
+  spool 收养一次、bench 两次、collab-binding 一次，五击全在同一自然日、全在最末两笔纯台账
+  提交的 CI 上——**runner 负载面整体劣化**已由多次独立观测坐实，见 bench 条目末段建议。
 - 2026-10-27（Y1c T24 收口批）：collab-rate-gate 两例（「成对用例 maxDocBytes+30B SS2」与「红门⑧
   8MB 回灌」）满载并行下 pollUntil 超时——spec 评审机满载触发（ms 级时序窗）；单独重跑 9/9 绿
   （口径同 Y7/soak 行——环境负载态非回归，禁以环境态调阈值）。
@@ -336,6 +344,14 @@
   BIND_COMPLETION_CONFLICT 分支定性，测试面小改另行裁定），禁凭推断升级。
   处置=CI 侧 rerun-failed-jobs（P4 首立形态）——attempt2 success 已收口；同族再红先单跑归因，
   连续三红升级调查；禁调判据（败方 400+恰一过门语义不动）。
+  **2026-12-05 第二击（0cdd8bee run 47542878460 attempt1·collab-core job）**：同用例同断言
+  `expected 409 to be 400`（int 池 1010/1011 唯一红）。★按上文「再红取证升级路径」执行第一步=
+  本机隔离连跑 **3/3 绿**（该用例 21 tests 1 passed/20 skipped，三次均过）；attempt2 fresh runner
+  **collab-core success**。**errorCode 取证打印尚未加**——那需要改 `apps/api` 的 int spec
+  （一行断言消息打印 `reason.errorCode`），会使六份 manifest 认证整批失效，属「测试面小改
+  **另行裁定**」范围；**未获裁定前不加**。现状=第二次同签名红、隔离两轮均绿（首击 26 连跑、
+  本次 3 连跑），维持偶发定性；若第三次再红，建议届时连同 Y7 coalesce / spool / bench 三族的
+  runner 负载面一并评估（当日已四族各自复击，见 bench 条目末段）。
 
 - 2026-12-04（批 A exec 错误投影批末 verify full 登记——t25b-binding + theme-perf 合成行，本族
   **第二次**）：`apps/web/src/stores/canvasStore.t25b-binding.spec.ts`（断言 `expected +0 to be 1`）
