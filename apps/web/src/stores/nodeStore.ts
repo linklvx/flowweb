@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { message } from 'antd';
-import { CANVAS_BRIDGE_KEYS, EMPTY_XML_VALUE, referencedMediaIdsOf, isXmlDomainKey, isMediaListDomainKey, type RichTextValue } from '@flowweb/shared';
+import { CANVAS_BRIDGE_KEYS, EMPTY_XML_VALUE, referencedMediaIdsOf, isXmlDomainKey, isMediaListDomainKey, DOC_SCHEMA_V4, type RichTextValue } from '@flowweb/shared';
 import { useCanvasStore } from './canvasStore';
 import { canEdit } from './syncStatus';
 // 批4b-1 换芯：协作语义经意图漏斗 doc 直写（循环依赖裁定：顶层仅 import 声明，action 体运行时才调）
@@ -337,21 +337,53 @@ export function _resetViewerToastForTest() {
 }
 
 /** Merge root-level allImages + legacy nested prompt.allImages, dedupe by id (missed cleanup is irreversible; duplicate DELETE is harmless) */
+const ROTATION_KEYS = ['imageRotation', 'flipH', 'flipV'] as const;
+
+/** updateConfig 4411 根修 M1：旋转默认注入类型集——**三键都 lww+canCreate+canWrite 才注入**。
+ *  派生单源=DOC_SCHEMA_V4，禁手写类型名单；谓词必须落在三个键名上——写成「该类型存在任意
+ *  lww 可写键」会把 videoGen 重新注入三键（根因回潮）。forbidden 键「存在≠可写」由三元排除。 */
+export const ROTATION_DEFAULT_TYPES: ReadonlySet<string> = new Set(
+  Object.entries(DOC_SCHEMA_V4)
+    .filter(([, def]) =>
+      ROTATION_KEYS.every((k) => {
+        const s = def.data[k];
+        return s?.yType === 'lww' && s.canCreate && s.canWrite;
+      }),
+    )
+    .map(([type]) => type),
+);
+
+/** allImages 默认注入类型集——只看 allImages 这一键（multiImageGen.images 不在此列）。 */
+export const ALLIMAGES_DEFAULT_TYPES: ReadonlySet<string> = new Set(
+  Object.entries(DOC_SCHEMA_V4)
+    .filter(([, def]) => {
+      const s = def.data.allImages;
+      return s?.yType === 'array' && s.canCreate && s.canWrite;
+    })
+    .map(([type]) => type),
+);
+
 /**
  * Merge node config — type-agnostic, works for image/video/text nodes.
  * Preserves all existing fields, applies overrides, fills missing defaults.
  */
-function mergeNodeData(existing: Record<string, any> | undefined, overrides: Record<string, any>, nodeType?: string): Record<string, any> {
+function mergeNodeData(existing: Record<string, any> | undefined, overrides: Record<string, any>, nodeType: string): Record<string, any> {
   const defaults: Record<string, any> = {
-    imageRotation: 0 as 0 | 90 | 180 | 270,
-    flipH: false,
-    flipV: false,
     // editMode/transformMode 不入 defaults（Spec B editMode 口径 13）：本地瞬态键随写点显式
     // 进 ns data（读面 ?? 兜底），defaults 注入会让全量对账把瞬态键常态化
     // Y2 B3（裁决 7）：status:'idle' 默认值删——执行态投影键（Feed exec.status），defaults 注入
     // 会把禁键常态化落 ns
-    allImages: [] as ImageItem[],
   };
+  // 旋转三键与 allImages 按类型分流注入（updateConfig 4411 根修 M1——类型盲注入曾把
+  // imageGen 专属旋转键和 videoGen 域键带进全部类型，经 updateConfig 摊开直写 doc → 4411 拒帧）
+  if (ROTATION_DEFAULT_TYPES.has(nodeType)) {
+    defaults.imageRotation = 0 as 0 | 90 | 180 | 270;
+    defaults.flipH = false;
+    defaults.flipV = false;
+  }
+  if (ALLIMAGES_DEFAULT_TYPES.has(nodeType)) {
+    defaults.allImages = [] as ImageItem[];
+  }
 
   const imageGenDefaults = {
     style: '写实',
@@ -375,8 +407,9 @@ function mergeNodeData(existing: Record<string, any> | undefined, overrides: Rec
     if (!(key in merged)) merged[key] = value;
   }
 
-  // Apply imageGen defaults for imageGen nodes or when creating via updateConfig (no existing node)
-  if (nodeType === NODE_TYPES.IMAGE_GEN || !nodeType) {
+  // Apply imageGen defaults for imageGen nodes only（M1：类型由调用方保证已知——删旧 || !nodeType
+  // 回退；未知类型在 updateConfig 取不到类型即 return，不会进本函数）
+  if (nodeType === NODE_TYPES.IMAGE_GEN) {
     for (const [key, value] of Object.entries(imageGenDefaults)) {
       if (!(key in merged)) merged[key] = value;
     }
@@ -637,12 +670,17 @@ export const useNodeStore = create<NodeState>((set, get) => ({
 
   updateConfig: (id, config) => {
     const existing = getNode(get().nodes, id);
-    const nodeType = existing?.type;
 
     // I-3 幽灵守卫：双 store 均无此节点（undo 撤销创建后生成完成回调迟到）→ 丢弃。
     // abort() 拦不住已入微任务队列的完成回调；若不拦截会经此处重建 nodeStore 条目，
     // 被 persistence 快照持久化 → 下次刷新幽灵复活
     if (!existing && !useCanvasStore.getState().nodes.some((n) => n.id === id)) return;
+
+    // updateConfig 4411 根修 M1：类型判定=ns 优先、画布节点回退（ns 缺该节点但 cs 在案——
+    // canvasIntents.spec :566 锚路径）。两处都取不到即丢弃，不再调用 merge（merge 第 3 参必填，
+    // 未知类型没有可用的 defaults 面）。
+    const nodeType = existing?.type ?? useCanvasStore.getState().nodes.find((n) => n.id === id)?.type;
+    if (!nodeType) return;
 
     // ★ 代码层强制过滤 extConfig，杜绝误覆盖
     if ('extConfig' in (config as any)) {
