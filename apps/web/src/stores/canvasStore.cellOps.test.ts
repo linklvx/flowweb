@@ -87,7 +87,8 @@ describe('dropImageIntoStoryboard（multiImageGen 展开拖入）', () => {
     expect(s.nodes.filter((n: any) => n.parentId === gid)).toHaveLength(4);
     expect(s.nodes.every((n: any) => n.id !== 'multi' || n.parentId !== gid)).toBe(true);
     expect((g.data as any).cells).toBeUndefined();
-    const expanded = s.nodes.filter((n) => (n.data as any).__fromMulti === 'multi');
+    // A 后挡剥矩阵外键（__fromMulti）：观测面改矩阵内 mediaId
+    const expanded = s.nodes.filter((n) => ['m1', 'm2'].includes((n.data as any).mediaId));
     expect(expanded).toHaveLength(2);
     expect(expanded.every((n) => n.parentId === gid)).toBe(true);
   });
@@ -105,7 +106,7 @@ describe('dropImageIntoStoryboard（multiImageGen 展开拖入）', () => {
       } as Node],
     });
     useCanvasStore.getState().dropImageIntoStoryboard(gid, 'multi');
-    const expanded = useCanvasStore.getState().nodes.filter((n) => (n.data as any).__fromMulti === 'multi');
+    const expanded = useCanvasStore.getState().nodes.filter((n) => ['m1', 'm2'].includes((n.data as any).mediaId));
     expect(expanded.length).toBeGreaterThan(0);
     expect(expanded.every((n) => !JSON.stringify(n.data).includes('mediaUrl'))).toBe(true);
   });

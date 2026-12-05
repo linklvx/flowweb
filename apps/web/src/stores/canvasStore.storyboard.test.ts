@@ -58,7 +58,8 @@ describe('mergeStoryboard', () => {
     const g = s.nodes.find((n) => n.id === gid)!;
     // T17：派生 cells 长度恰=capacity（2x2=4；成员 3：a+2 展开图占槽 0..2，槽 3 空）
     expect(g.data.cells).toBeUndefined();   // Y2 A3：cs cells 派生缓存退役（写域⑥ 收口——渲染面 cellNodes 派生；格位真源=子 slot）
-    const expanded = s.nodes.filter((n) => (n.data as any).__fromMulti === 'multi');
+    // A 后挡剥矩阵外键（__fromMulti 与 thumbnailUrl 同族——服务端未知键 4411）：观测面改矩阵内 mediaId
+    const expanded = s.nodes.filter((n) => ['m1', 'm2'].includes((n.data as any).mediaId));
     expect(expanded).toHaveLength(2);
     // Y2 B3：展开节点=放置写 mediaId（status 禁键——断言翻键）
     expect(expanded.every((n) => n.type === 'imageGen' && typeof (n.data as any).mediaId === 'string')).toBe(true);
