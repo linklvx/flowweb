@@ -327,6 +327,28 @@ describe('canvasStore', () => {
     }
   });
 
+  // 1.6（updateConfig 4411 根修 A）：复制源类型分流——videoGen 源新节点不携旋转三键
+  it('addNodeWithEdge videoGen 源新节点无旋转三键但保留 transformMode', () => {
+    const doc = new Y.Doc();
+    _setIntentDocForTest(doc);
+    useCanvasStore.setState({ hydration: 'ready', collabReadOnly: false, wsAuthNotice: null });
+    try {
+      const sourceId = useCanvasStore.getState().addNode('video', { x: 100, y: 100 });
+      useNodeStore.getState().updateConfig(sourceId, { model: 'vm' } as any);
+
+      const { addNodeWithEdge } = useCanvasStore.getState() as any;
+      const newId = addNodeWithEdge(sourceId);
+
+      const nsData = useNodeStore.getState().nodes[newId].data as any;
+      expect(nsData.imageRotation).toBeUndefined();
+      expect(nsData.flipH).toBeUndefined();
+      expect(nsData.flipV).toBeUndefined();
+      expect(nsData.transformMode).toBe(true);
+    } finally {
+      _setIntentDocForTest(null);
+    }
+  });
+
   // ── deleteTransformNode ──
 
   it('deleteTransformNode should remove node from nodes array', () => {

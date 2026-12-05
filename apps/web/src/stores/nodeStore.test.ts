@@ -801,7 +801,56 @@ describe('nodeStore (AppNode nested structure)', () => {
     expect(getRecentCollabDiag().filter((e) => e.type === 'write_reject')).toHaveLength(0);
   });
 
-  // 22. updateConfig should preserve videoGen node type (not overwrite to imageGen)
+  // 22c-3. 1.1a 毒键断流（ns 在场——用户链）：视频面板打开时 ns 里已有 videoGen 节点
+  it('1.1a videoGen updateConfig 不再注入旋转三键（ns 在场用户链）且 model 照落', () => {
+    useNodeStore.getState().addNode({ id: 'vid-drift', type: 'videoGen', data: { model: 'm' } } as any);
+    seedRwNodeForNs('vid-drift', 'videoGen', { model: 'm' });
+    _resetCollabDiagForTest();
+    useNodeStore.getState().updateConfig('vid-drift', { model: 'm2' });
+    const vidData = useNodeStore.getState().nodes['vid-drift'].data as unknown as VideoNodeData;
+    const raw = vidData as unknown as Record<string, unknown>;
+    expect(raw.model).toBe('m2');                           // 合法键落盘（整包 no-op 时缺席断言假绿）
+    expect(raw.imageRotation).toBeUndefined();
+    expect(raw.flipH).toBeUndefined();
+    expect(raw.flipV).toBeUndefined();
+    // 零 write_reject：毒键必须由 M1 分流消失，不是被 M2 拒写
+    expect(getRecentCollabDiag().filter((e) => e.type === 'write_reject')).toHaveLength(0);
+  });
+
+  // 22c-4. 1.1b 类型回退（ns 缺席——钉删 || !nodeType）：画布节点在案、ns 无此节点
+  it('1.1b ns 缺席时按画布类型回退——videoGen 不注入 style/quality/ratio 与旋转三键', () => {
+    seedRwNodeForNs('vid-drift2', 'videoGen', { model: 'm' });
+    useNodeStore.setState({ nodes: {} });   // 只清 ns——cs 面（画布节点）在案
+    _resetCollabDiagForTest();
+    useNodeStore.getState().updateConfig('vid-drift2', { model: 'm2' });
+    const raw = useNodeStore.getState().nodes['vid-drift2'].data as unknown as Record<string, unknown>;
+    expect(raw.model).toBe('m2');
+    expect(raw.style).toBeUndefined();                      // 现状红：|| !nodeType 注入 imageGenDefaults
+    expect(raw.quality).toBeUndefined();
+    expect(raw.ratio).toBeUndefined();
+    expect(raw.imageRotation).toBeUndefined();
+    expect(raw.flipH).toBeUndefined();
+    expect(raw.flipV).toBeUndefined();
+    expect(getRecentCollabDiag().filter((e) => e.type === 'write_reject')).toHaveLength(0);
+  });
+
+  // 22c-5. 1.2 audioGen（视频落盘锁盖不住的腿）：allImages 无数组域、毒键必须由 M1 分流
+  it('1.2 audioGen updateConfig 不注入 allImages 与旋转三键且 referenceAudio 照落', () => {
+    useNodeStore.getState().addNode({ id: 'aud-drift', type: 'audioGen', data: { model: 'm' } } as any);
+    seedRwNodeForNs('aud-drift', 'audioGen', { model: 'm' });
+    _resetCollabDiagForTest();
+    useNodeStore.getState().updateConfig('aud-drift', { referenceAudio: 'f1' });
+    const audData = useNodeStore.getState().nodes['aud-drift'].data as any;
+    expect(audData.referenceAudio).toBe('f1');              // 合法键落盘——整包 no-op 假绿防线
+    expect(audData.allImages).toBeUndefined();
+    expect(audData.imageRotation).toBeUndefined();
+    expect(audData.flipH).toBeUndefined();
+    expect(audData.flipV).toBeUndefined();
+    // 零 write_reject：audioGen 的 allImages 不进数组域（类型无此键），M1 若没做分流会被 M2 拒写
+    expect(getRecentCollabDiag().filter((e) => e.type === 'write_reject')).toHaveLength(0);
+  });
+
+
   it('should preserve videoGen type when updateConfig called on video node', () => {
     const videoNode: AppNode = {
       id: 'vid-config',

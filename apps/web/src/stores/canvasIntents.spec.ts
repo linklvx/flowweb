@@ -21,11 +21,12 @@ import { seedCanvas } from '@/test/fixtures/canvas';
 import { fillDoc, toDocLike } from '@/collab/ydocBuilder';
 import { toDocRecords, calcStoryboardSize, resolveStoryboardConfig } from '@flowweb/shared';
 import { Origin } from './canvasUndo';
+import { getRecentCollabDiag, _resetCollabDiagForTest } from '@/utils/collabDiagnostics';
 
 // O0a-1：可选键 null 夹具改缺键形态（运行时等价——fillDoc != null 判定 null≡缺键同跳过；
 // StoredNodeRecord 类型域无 null——键集表精神：不带键而非带 null 键）
-const rec = (id: string, x: number, data: Record<string, unknown> = { content: 'hi' }): StoredNodeRecord => ({
-  id, type: 'textInput',
+const rec = (id: string, x: number, data: Record<string, unknown> = { content: 'hi' }, type = 'textInput'): StoredNodeRecord => ({
+  id, type,
   position: { x, y: 0 }, data,
 });
 
@@ -103,12 +104,25 @@ describe('批4b-1：七 action 三面（doc 直写 + store 投影回填 + 批4a 
   });
 
   it('②updateNodeData 删键约定：patch 值 undefined ⇒ doc delete 键 + ns 真删键（不留 undefined 值键）', () => {
-    dispatchCanvasIntent({ type: 'addNode', node: rec('n1', 10, { content: 'hi', temp: 'x' }) }, Origin.LocalUser);
-    dispatchCanvasIntent({ type: 'updateNodeData', id: 'n1', patch: { temp: undefined } }, Origin.LocalUser);
+    dispatchCanvasIntent({ type: 'addNode', node: rec('n1', 10, { content: 'hi', model: 'm1' }) }, Origin.LocalUser);
+    dispatchCanvasIntent({ type: 'updateNodeData', id: 'n1', patch: { model: undefined } }, Origin.LocalUser);
     const data = (doc.getMap('nodes').get('n1') as Y.Map<any>).get('data') as Y.Map<any>;
-    expect(data.has('temp')).toBe(false);            // doc 键删（全量对账"缺键删除"的意图对应物）
-    expect('temp' in (useNodeStore.getState().nodes['n1'].data as any)).toBe(false); // ns 不留 undefined 值键
+    expect(data.has('model')).toBe(false);           // doc 键删（全量对账"缺键删除"的意图对应物——合法键照删）
+    expect('model' in (useNodeStore.getState().nodes['n1'].data as any)).toBe(false); // ns 不留 undefined 值键
     expect(checkProjectionInvariant(doc)).toBe(true); // undefined 残键会破投影等价（fast-deep-equal keys 长度）
+  });
+
+  it('②updateNodeData 未知键删除同拒：Y.Map 直接种 temp（addNode 剥后无键可拒）⇒ {temp:undefined} 拒不删', () => {
+    // A 落地后走 addNode 种的未知键会被剥掉——删键用例的键必须绕开创建 seam 直接种进 doc
+    dispatchCanvasIntent({ type: 'addNode', node: rec('n1', 10) }, Origin.LocalUser);
+    const dm = (doc.getMap('nodes').get('n1') as Y.Map<any>).get('data') as Y.Map<any>;
+    doc.transact(() => dm.set('temp', 'x'));
+    const [outcome] = dispatchCanvasIntent({ type: 'updateNodeData', id: 'n1', patch: { temp: undefined } }, Origin.LocalUser);
+    expect([...outcome.rejectedKeys]).toContain('temp');
+    expect(dm.get('temp')).toBe('x');                // 拒写语义含 delete——服务端未知键删除回 key-not-deletable
+    const diag = getRecentCollabDiag().filter((e) => e.type === 'write_reject');
+    expect(diag).toHaveLength(1);
+    expect(diag[0].detail).toMatchObject({ reason: 'unknown-data-key', via: 'schema' });
   });
 
   it('③deleteNode：doc 删 + 级联删引用边（doc/cs 双端）+ ns 清 + 不变量', () => {
@@ -675,22 +689,22 @@ describe('Spec B editMode 分片：ephemeral 键集守卫（editMode/transformMo
   it('① updateNodeData patch 含 ephemeral 键：doc data 剥键+ns data 本地瞬态保留+不变量不破', () => {
     dispatchCanvasIntent({ type: 'addNode', node: rec('n1', 10) }, Origin.LocalUser);
     dispatchCanvasIntent(
-      { type: 'updateNodeData', id: 'n1', patch: { editMode: 'crop', transformMode: true, style: '写实' } },
+      { type: 'updateNodeData', id: 'n1', patch: { editMode: 'crop', transformMode: true, model: '写实' } },
       Origin.LocalUser,
     );
     const docData = (doc.getMap('nodes').get('n1') as Y.Map<any>).get('data') as Y.Map<any>;
     expect(docData.get('editMode')).toBeUndefined();       // ephemeral 禁入 doc（漏斗入口剥键）
     expect(docData.get('transformMode')).toBeUndefined();
-    expect(docData.get('style')).toBe('写实');              // 持久键照常落 doc
+    expect(docData.get('model')).toBe('写实');              // 持久键照常落 doc（textInput 矩阵内键）
     // Y2 A2b：ns=doc 快照——ephemeral 键不落 doc 即不落 ns（本地瞬态直写面退役，读面 ?? 兜底）；
-    // 持久键 style 经快照落 ns=dispatch 实走漏斗的防恒真探针
-    expect(useNodeStore.getState().nodes['n1'].data).toMatchObject({ style: '写实' });
+    // 持久键 model 经快照落 ns=dispatch 实走漏斗的防恒真探针
+    expect(useNodeStore.getState().nodes['n1'].data).toMatchObject({ model: '写实' });
     expect(useNodeStore.getState().nodes['n1'].data).not.toHaveProperty('editMode');
     expect(useNodeStore.getState().nodes['n1'].data).not.toHaveProperty('transformMode');
     expect(checkProjectionInvariant(doc)).toBe(true);       // 投影出口剥键一致——ephemeral 键不破 doc≡store
   });
 
-  it('① addNode data 含 ephemeral 键：doc 与 cs 双持久面剥键（投影回填同剥）', () => {
+  it('① addNode data 含 ephemeral 键与禁键：doc 与 cs 双持久面剥键（A 后挡共用——fileId 创建帧亦剥）', () => {
     dispatchCanvasIntent(
       { type: 'addNode', node: rec('n1', 10, { editMode: 'crop', transformMode: true, fileId: 'f1' }) },
       Origin.LocalUser,
@@ -698,11 +712,11 @@ describe('Spec B editMode 分片：ephemeral 键集守卫（editMode/transformMo
     const docData = (doc.getMap('nodes').get('n1') as Y.Map<any>).get('data') as Y.Map<any>;
     expect(docData.get('editMode')).toBeUndefined();
     expect(docData.get('transformMode')).toBeUndefined();
-    expect(docData.get('fileId')).toBe('f1');
+    expect(docData.get('fileId')).toBeUndefined();          // 禁键创建帧同样拒（服务端 forbidden-data-key 同语义）
     const csData = useCanvasStore.getState().nodes.find((n: any) => n.id === 'n1')!.data;
     expect('editMode' in csData).toBe(false);               // cs 持久面禁入 ephemeral
     expect('transformMode' in csData).toBe(false);
-    expect(csData.fileId).toBe('f1');
+    expect(csData.fileId).toBeUndefined();
     expect(checkProjectionInvariant(doc)).toBe(true);
   });
 
@@ -710,7 +724,8 @@ describe('Spec B editMode 分片：ephemeral 键集守卫（editMode/transformMo
     dispatchCanvasIntent(
       {
         type: 'addNode',
-        node: rec('m1', 10, { images: [], mainImageIndex: 0, expanded: true, editMode: 'crop' }),
+        // expanded 只属 multiImageGen（textInput 上是未知键）——换合法宿主，data 自带不吃默认 content
+        node: rec('m1', 10, { images: [], mainImageIndex: 0, expanded: true, editMode: 'crop' }, 'multiImageGen'),
       },
       Origin.LocalUser,
     );
@@ -934,25 +949,32 @@ describe('T11：客户端更新路径禁写键 strip（{fileId,result}——服�
   });
   afterEach(() => _setIntentDocForTest(null));
 
-  it('红① dispatch updateNodeData：patch 携 fileId/result → doc 零写两键；referenceImage/allImages 照写（上传引用键不剥）+ns 本地照旧（本地 UI）', () => {
-    dispatchCanvasIntent({ type: 'addNode', node: rec('n1', 10, { mediaId: 'm-old' }) }, Origin.LocalUser);
-    dispatchCanvasIntent({ type: 'updateNodeData', id: 'n1', patch: {
-      fileId: 'm-new', result: 'server-text', referenceImage: 'ref-1', allImages: [{ id: 'a1' }],
+  it('红① dispatch updateNodeData：patch 携 fileId/result → doc 零写两键且不进 rejectedKeys；矩阵外 referenceImage/allImages 进 rejectedKeys', () => {
+    // 以 spec §0.5 改写表为准：种子 {}（textInput 无 mediaId——不断言该键）；模型键 model 照落
+    dispatchCanvasIntent({ type: 'addNode', node: rec('n1', 10, {}) }, Origin.LocalUser);
+    const [outcome] = dispatchCanvasIntent({ type: 'updateNodeData', id: 'n1', patch: {
+      fileId: 'm-new', result: 'server-text', referenceImage: 'ref-1', allImages: [{ id: 'a1' }], model: 'm2',
     } }, Origin.LocalUser);
     const data = (doc.getMap('nodes').get('n1') as Y.Map<any>).get('data') as Y.Map<any>;
-    expect(data.get('mediaId')).toBe('m-old');              // Y2 B3：放置键=mediaId（fileId 恒禁落）
+    expect(data.get('model')).toBe('m2');                   // 矩阵内键照写
     expect(data.get('fileId')).toBeUndefined();
-    expect(data.has('result')).toBe(false);                 // 禁写键不落 doc
-    expect(data.get('referenceImage')).toBe('ref-1');       // 上传引用键照写
-    expect(data.get('allImages')).toEqual([{ id: 'a1' }]);  // 上传引用键照写
-    // Y2 A2b：ns=doc 快照——禁写键不落 doc 即不落 ns
+    expect(data.has('result')).toBe(false);                 // CLIENT_FORBIDDEN 剥除不落 doc
+    expect([...outcome.rejectedKeys]).not.toContain('fileId');
+    expect([...outcome.rejectedKeys]).not.toContain('result');
+    expect(data.get('referenceImage')).toBeUndefined();     // textInput 矩阵外键——M2 拒写
+    expect(data.has('allImages')).toBe(false);
+    expect([...outcome.rejectedKeys]).toContain('referenceImage');
+    expect([...outcome.rejectedKeys]).toContain('allImages');
+    // Y2 A2b：ns=doc 快照——禁写/拒写键不落 doc 即不落 ns
     const nsData = useNodeStore.getState().nodes['n1'].data as unknown as Record<string, unknown>;
-    expect(nsData.mediaId).toBe('m-old');
+    expect(nsData.model).toBe('m2');
     expect(nsData.result).toBeUndefined();
+    expect(nsData.referenceImage).toBeUndefined();
   });
 
   it('红② diff 投影 dataPatch：本地 fileId 变更不生成（diff 生成侧剥）∧referenceImage 变更照落 doc', () => {
-    dispatchCanvasIntent({ type: 'addNode', node: rec('n1', 10, { mediaId: 'm-old', referenceImage: 'r0' }) }, Origin.LocalUser);
+    // 换合法宿主 imageGen（mediaId/referenceImage 均在矩阵）——同语义断言原样
+    dispatchCanvasIntent({ type: 'addNode', node: rec('n1', 10, { mediaId: 'm-old', referenceImage: 'r0' }, 'imageGen') }, Origin.LocalUser);
     const before = captureStoreProjection();
     // 本地 UI 直写（setFileResult/AI 回填的本地面形态）+用户上传键变更
     applyDataPatchToStores('n1', { fileId: 'm-local' });
@@ -966,8 +988,9 @@ describe('T11：客户端更新路径禁写键 strip（{fileId,result}——服�
     expect(data.get('referenceImage')).toBe('r1');   // 用户键 diff 照落
   });
 
-  it('守卫 addNode 不 strip：mediaId 保留（新建路径绝不 strip——放置键直落 doc）', () => {
-    dispatchCanvasIntent({ type: 'addNode', node: rec('n1', 10, { mediaId: 'm-keep' }) }, Origin.LocalUser);
+  it('守卫 addNode 不 strip：mediaId 保留（新建路径不剥作者键——放置键直落 doc）', () => {
+    // 换合法宿主 imageGen（author 键面）——textInput 无 mediaId
+    dispatchCanvasIntent({ type: 'addNode', node: rec('n1', 10, { mediaId: 'm-keep' }, 'imageGen') }, Origin.LocalUser);
     const data = (doc.getMap('nodes').get('n1') as Y.Map<any>).get('data') as Y.Map<any>;
     expect(data.get('mediaId')).toBe('m-keep');
     expect(data.get('fileId')).toBeUndefined();
@@ -1036,5 +1059,64 @@ describe('Y2 B3：固化写消除（五写点退役——禁写 data.status/file
     const data = (doc.getMap('nodes').get('m1') as Y.Map<any>)?.get('data') as Y.Map<any>;
     // B3：nodeStatus 禁键落 doc 被拒（updateMultiImageNodeStatus 退役后 doc 面恒零键）
     expect(data?.get('nodeStatus')).toBeUndefined();
+  });
+});
+
+// ══════════ updateConfig 4411 根修 M2：updateNodeData 未知/禁键拒写（矩阵派生判定）══════════
+describe('updateConfig 4411 根修：M2 updateNodeData 拒写', () => {
+  let doc: Y.Doc;
+  beforeEach(() => {
+    doc = new Y.Doc();
+    _setIntentDocForTest(doc);
+    openRwWindow();
+    _resetCollabDiagForTest();
+  });
+  afterEach(() => _setIntentDocForTest(null));
+
+  const dataOf = (id: string) => (doc.getMap('nodes').get(id) as Y.Map<any>).get('data') as Y.Map<any>;
+
+  it('videoGen 同包未知键拒写且 model 照落', () => {
+    fillDoc(doc, [{ id: 'v1', type: 'videoGen', position: { x: 0, y: 0 }, data: { model: 'm1' } } as any], []);
+    useCanvasStore.setState({ nodes: [{ id: 'v1', type: 'videoGen', position: { x: 0, y: 0 }, data: { model: 'm1' } } as any] });
+    const [outcome] = dispatchCanvasIntent(
+      { type: 'updateNodeData', id: 'v1', patch: { unknownKey: 1, model: 'm2' } }, Origin.LocalUser,
+    );
+    expect([...outcome.rejectedKeys]).toContain('unknownKey');
+    expect(dataOf('v1').get('unknownKey')).toBeUndefined();
+    expect(dataOf('v1').get('model')).toBe('m2');
+    const diag = getRecentCollabDiag().filter((e) => e.type === 'write_reject');
+    expect(diag).toHaveLength(1);
+    expect(diag[0].detail).toMatchObject({ reason: 'unknown-data-key', via: 'schema' });
+  });
+
+  it('videoGen status 拒写且 reason 为 forbidden-data-key', () => {
+    fillDoc(doc, [{ id: 'v2', type: 'videoGen', position: { x: 0, y: 0 }, data: { model: 'm1' } } as any], []);
+    useCanvasStore.setState({ nodes: [{ id: 'v2', type: 'videoGen', position: { x: 0, y: 0 }, data: { model: 'm1' } } as any] });
+    const [outcome] = dispatchCanvasIntent(
+      { type: 'updateNodeData', id: 'v2', patch: { status: 'done' } }, Origin.LocalUser,
+    );
+    expect([...outcome.rejectedKeys]).toContain('status');
+    expect(dataOf('v2').has('status')).toBe(false);
+    const diag = getRecentCollabDiag().filter((e) => e.type === 'write_reject');
+    expect(diag).toHaveLength(1);
+    expect(diag[0].detail).toMatchObject({ reason: 'forbidden-data-key', via: 'schema' });
+  });
+
+  it('addNode videoGen 载荷剥矩阵外/禁键：allImages 域键与 model 照落、旋转三键与 status 全无', () => {
+    dispatchCanvasIntent({ type: 'addNode', node: {
+      id: 'a1', type: 'videoGen', position: { x: 0, y: 0 },
+      data: { model: 'm', imageRotation: 0, flipH: false, flipV: false, status: 'idle', allImages: [] },
+    } as any }, Origin.LocalUser);
+    const d = dataOf('a1');
+    expect(d.get('model')).toBe('m');
+    expect(d.get('allImages') instanceof Y.Array).toBe(true);   // 创建 seam 合法域键（非毒键）
+    expect(d.has('imageRotation')).toBe(false);
+    expect(d.has('flipH')).toBe(false);
+    expect(d.has('flipV')).toBe(false);
+    expect(d.has('status')).toBe(false);
+    const csData = useCanvasStore.getState().nodes.find((n: any) => n.id === 'a1')!.data;
+    expect(csData.model).toBe('m');
+    expect('imageRotation' in csData).toBe(false);
+    expect('status' in csData).toBe(false);
   });
 });
