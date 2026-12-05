@@ -1,138 +1,124 @@
 # updateConfig 默认键漂移：4411 拒帧循环根修（design）
 
-- 状态：v1（开工前用户确认门——未确认不开工）
+- 状态：v2（用户开工口径落档——v1 三处与代码/测试冲突已按对照结果修齐；开工已确认，红测先行）
 - 日期：2026-12-06
-- 根因调查：本对话（2026-12-06 用户报告本地+远程同病：添加视频节点 → 同步循环崩、自动下载多个 `canvas-draft-*.json`、横幅三态轮换）
-- 修复形态：nodeStore defaults 按类型分流 + canvasIntents 未知 lww 键拒写上浮
+- 根因调查：2026-12-06 用户报告本地+远程同病（添加视频节点 → 同步循环崩、自动下载多个 `canvas-draft-*.json`、横幅三态轮换、删节点自愈）
+- 修复形态：nodeStore defaults 按类型分流（含类型回退+allImages 分流）+ canvasIntents 未知/禁键拒写（updateNodeData 与 addNode 共用）+ addNodeWithEdge 复制行分流
 
 ## 0. 问题定性（唯一有效规则）
 
 ### 0.1 症状与链路（已取证）
 
-用户报告两个症状，同根：
+用户报告两个症状。**症状 2 是本批根因**；症状 1 分层定性（§0.1-A）：
 
-1. 新建画布 → 刷新 → 横幅「离线编辑中，重连后由服务端确认」长时间不消（hydration='local'——Y5 本地优先水合设计：WS 首次健康同步前正常显示，症状 2 拒帧循环介入时永不收敛）。
-2. 添加视频节点 → 「有本地未上行副本（服务端暂停接收期间的编辑）」横幅 + 状态「连接断开，点击重试」+ 自动下载多个 `canvas-draft-*.json`（其一含 `nodes[0].data.imageRotation/flipH/flipV`）→ 点重试后横幅变「有未同步本地编辑，已阻止刷新——可导出本地副本」→ 删掉视频节点后横幅消失、「已连接」。
+1. 新建画布 → 刷新 → 横幅「离线编辑中，重连后由服务端确认」。
+2. 添加视频节点 → 横幅「有本地未上行副本（服务端暂停接收期间的编辑）」+ 状态「连接断开，点击重试」+ 自动下载多个 `canvas-draft-*.json`（其一 videoGen 节点 data 含 `imageRotation:0/flipH:false/flipV:false`）→ 点重试后横幅变「有未同步本地编辑，已阻止刷新——可导出本地副本」→ 删掉视频节点后横幅消失、「已连接」。
 
-完整链（每步代码已核）：
+链路（每步已对照代码）：
 
 - ① `VideoConfigPanel.tsx:133` 面板打开自动选首模型 → `updateConfig(nodeId, {model})`。
-- ② `nodeStore.ts:339-371` `mergeNodeData` 给**所有**节点类型注入 defaults `imageRotation:0/flipH:false/flipV:false`（仅 imageGen/imageExtGen schema 允许），`existing.data` 全量摊开后进 `dispatchPatch`（:673-677）。
-- ③ `canvasIntents.ts:225-263` `updateNodeData` 只拦 ephemeral（transformMode 在内）/CLIENT_FORBIDDEN/域键，其余 `data.set` 直落 doc——videoGen doc 上出现 schema 外三键。
-- ④ 服务端 `frame-deny.ts:297-298` 按 `unknown-data-key:videoGen.imageRotation` 拒帧 4411 + 关项目全部连接 + WAL 截断。
-- ⑤ 客户端 `canvasCollabRuntime.ts:878-909` `resyncFull` → `exportRecoveryEnvelope()`（下载一个 JSON 信封）→ `holdLocalDbIfDirty` 置 hold + `canvasDiverged=true` → `initCollab` 重建 → 本地库回放**同帧再次上行** → 再拒 → 循环，每轮一个 JSON 下载，deny 计数达 3 后 `enterDenyEscape` 恢复模式粘住。
-- ⑥ 用户删除视频节点：三键随节点进删除集，DENY 矩阵对删除不执法（frame-deny :742-744）→ 服务端确认到齐 → `healthySync`（:2524）→ 3s tick 清 diverged/dirty → `armSession` 抬 ready → 横幅消失、「已连接」。用户观察到的「删除即自愈」正是本步。
+- ② `nodeStore.ts:339-371` `mergeNodeData` **类型盲**注入通用 defaults `imageRotation:0/flipH:false/flipV:false` + `allImages:[]`，`existing.data` 全量摊开进 `dispatchPatch`（:673-677）。
+- ③ `canvasIntents.ts:225-263` `updateNodeData` 只拦 ephemeral/CLIENT_FORBIDDEN(fileId,result)/text/xml/array 域键——三键是普通标量，`data.set` 直落 doc。
+- ④ 服务端 `frame-deny.ts:297-298` 按 `unknown-data-key:videoGen.imageRotation` 拒帧 4411+关项目全部连接+WAL 截断。
+- ⑤ `canvasCollabRuntime.ts:878-909` `resyncFull` → `exportRecoveryEnvelope()`（下载一个 JSON 信封）→ `holdLocalDbIfDirty` 置 hold+`canvasDiverged=true` → `initCollab` 重建 → 本地库回放同帧再上行 → 再拒 → 循环；每轮一个 JSON 下载；deny 达 3 进恢复模式粘住。
+- ⑥ 用户删除视频节点：三键随节点进删除集，DENY 矩阵对删除不执法（frame-deny :742-744）→ 确认到齐 → `healthySync` → 3s tick 清 diverged/dirty → 横幅消失、「已连接」。
+
+**0.1-A 症状 1 分层（本批不收口）**：「离线编辑中」= hydration='local' 档（Y5 本地先水合、等第一次健康同步的状态显示），只在未被 diverged 压住时可见。视频拒帧走的是另外两句横幅（diverged/escape-pending）。空画布刷新后右上角转「已连接」时离线文案应随之消失；**若已连接仍不消失，另开根因**，本批不改横幅文案、不并验收。
 
 ### 0.2 根因（两层）
 
-- **R1（主根因）**：`mergeNodeData` 通用 defaults 是类型盲的——imageGen 专属键被注入到 videoGen/textInput/audioGen/multiImageGen/group/videoEdit 全类型，经 updateConfig 全量摊开直写 doc。
-- **R2（纵深缺口）**：`canvasIntents.updateNodeData` 对 lww 键不查 schema——客户端 doc 写面与服务端 DENY 矩阵之间没有键集校验，schema 外键畅通直达服务端才被拒（服务端拒帧是**整帧拒+关连**的重执法，代价=同步循环崩）。
+- **R1**：`mergeNodeData` 通用 defaults 类型盲——imageGen 专属键（rotation 三键）与 videoGen 域键（allImages）被注入全部类型，经 updateConfig 全量摊开直写 doc。
+- **R2**：`canvasIntents` 写面无 schema 键集判定——毒键直达服务端才被整帧拒+关连（重执法代价=同步循环崩）。
 
-### 0.3 殃及面（生产调用点实测）
+### 0.3 修复设计（三面，判定单源=shared 既有 `DOC_SCHEMA_V4` 派生，产品代码零手写类型名单）
 
-全部 updateConfig 调用点及中招类型（doc-schema-v4 键集比对）：
+**M1（nodeStore defaults 分流，含类型回退）**：
+- 通用 defaults 三键：注入条件=`nodeType != null && ROTATION_DEFAULT_TYPES.has(nodeType)`。派生条件=**`yType==='lww' && canCreate && canWrite`**（`forbidden()` 工厂产物 yType='server-forbidden' 且 canCreate/canWrite=false——「键存在」不等于「可写」，禁只查存在性）。
+- **类型回退**：updateConfig 的类型只取 nodeStore（`nodeStore.ts:635`）；ns 缺席、cs 在案时（canvasIntents.spec.ts:566 用例路径）类型现为 undefined。回退源=画布节点 `useCanvasStore.getState().nodes.find((n)=>n.id===id)?.type`——该路径 dispatch **真实写 doc 非空操作**，回退后 imageGen 继续注入三键（:566 用例保绿），同形态 videoGen 不注入。
+- `imageGenDefaults`（style/quality/ratio）条件 `IMAGE_GEN || !nodeType` **删掉 `!nodeType`**——类型真正未知时不再写 style/quality/ratio（三键不在 videoGen 等矩阵）。
+- `allImages: []` **同规则分流**：只给 `DOC_SCHEMA_V4[t].data.allImages.yType==='array'` 的类型注入（今日=imageGen/imageExtGen/videoGen）。这三类注入后仍被现有数组域剔除（`isMediaListDomainKey` 按 `ARRAY_DOMAINS[nodeType]` 查——audioGen/textInput/group/videoEdit/multiImageGen 的数组域键**不是** allImages，现状 `[]` 作普通键送出、服务端同样 unknown-data-key 拒；「域键 seam 已拦」的 v1 判断不成立，v2 修正）。M2 是后挡，不能靠后挡留着错误默认值。
 
-| 调用点 | 写入类型 | 中招键 |
+**M2（canvasIntents 拒写）**：
+- 判定（updateNodeData 循环内新分支）：键不在 `DOC_SCHEMA_V4[nodeType].data`，**或 yType==='server-forbidden'** → 拒：`rejectedKeys.add(k)` + `recordCollabDiag('write_reject',{reason:'unknown-data-key',via:'schema'})` + continue。**map/text/xml/array 继续走进现有分支不误杀**（extConfig/storyboard 的 map 整对象 data.set 是现网合法形态、有测试锚——v1「只放行 lww 系」会误杀，v2 修正）。
+- 位置钉死：text/xml/array 三个域键分支**之后**、`v===undefined` 之前。
+- 删键语义：合法键删除照旧（`v===undefined` 分支不动）；**未知键的删除一并拒绝**（删一个矩阵外的键=同样不可达状态）。
+- `fileId` 仍先走既有 CLIENT_FORBIDDEN 剥除（:229 在前），不并进本判定；status/trimTaskStatus/nodeStatus 等禁键由本判定挡住（与既有「这些键必须是 undefined」用例一致）。
+
+**A（addNode 后挡 + 复制行分流）**：
+- **addNode 共用拒写**：fillDoc 对非域键是 data.set 直写、不经 updateNodeData（`canvasIntents.ts:186-210` addNode 分支）——非法键一旦进本地库，重连 SyncStep2 再次上行（即循环面）。修法=addNode 分支在 `ensure*DomainDefaults` 补齐之后、`fillDoc` 之前，用**同一个拒写函数**剥掉非法键并打一次 `write_reject`。ns 侧同步取剥后形态（nodeStore 与 doc 不出现一个有三键、一个没有）。
+- **复制行分流**：`canvasStore.ts:1443-1444` addNodeWithEdge 的 nsData 三元——三键改按 `源类型 ∈ ROTATION_DEFAULT_TYPES` 条件注入（transformMode 维持无条件——ephemeral 本就不落 doc）。
+
+### 0.4 殃及面（updateConfig 生产调用点实测）
+
+| 调用点 | 类型 | 中招键 |
 |---|---|---|
-| `VideoConfigPanel.tsx:133/155/203`（选模型） | videoGen | imageRotation/flipH/flipV |
-| `VideoGenNode.tsx:285/310`（aspectRatio 感知） | videoGen | 同上 |
-| `VideoGenNode.tsx:495`（上传参考视频） | videoGen | 同上 |
+| `VideoConfigPanel.tsx:133/155/203` | videoGen | rotation 三键 |
+| `VideoGenNode.tsx:285/310/495` | videoGen | 同上 |
 | `useStyleLibrary.ts:75/83` | imageGen/imageExtGen | 无（合法域） |
 | `EraseBottomToolbar.tsx:199/238/278` | imageExtGen | 无 |
-| `AddNodeMenu.tsx:254`（[refField]=referenceVideo/referenceImage/referenceAudio） | videoGen/imageGen/audioGen | videoGen、audioGen 招 |
-| `AudioGenNode.tsx:93`（上传参考音频） | audioGen | 招 |
-| `ImageConfigPanel/ImageExtConfigPanel/ImageGenNode` | imageGen 系 | 无 |
+| `AddNodeMenu.tsx:254`（[refField]） | videoGen/imageGen/audioGen | videoGen 招三键；**audioGen 招三键+allImages** |
+| `AudioGenNode.tsx:93` | audioGen | 同上 |
 
-注意 `multiImageGen` 的 `allImages:[]` 同属通用 defaults——multiImageGen schema 键集是 `images`（array 域）**不是** `allImages`，但域键在 canvasIntents/mergeNodeData 两层都被数组域键 seam 拦截（isMediaListDomainKey 判定按类型），不落 dispatchPatch，故不入本批红面；防回归守卫仍覆盖（§0.5）。
+### 0.5 红测清单（先落红再改产品；红测阶段不跑认证）
 
-### 0.4 修复设计（双面）
+改前必红：
+1. videoGen `updateConfig({model})` 后——ns 与 doc 双面 rotation 三键全缺（nodeStore.test.ts）。
+2. audioGen `updateConfig({referenceAudio})` 后——doc 无 allImages、三键全缺（nodeStore.test.ts）。
+3. 同一 updateNodeData 包：`unknownKey` 进 rejectedKeys 且不落 doc、`model` 照落（canvasIntents.spec.ts）。
+4. videoGen patch 携 `status` 被拒不 data.set（canvasIntents.spec.ts）。
+5. addNode 载荷携三键时 doc 不落（canvasIntents.spec.ts addNode 分支面）。
+6. 复制 videoGen 源后新节点无三键、transformMode 还在（canvasStore.test.ts addNodeWithEdge 用例区）。
 
-**M1（defaults 按类型分流）**：`mergeNodeData` 通用 defaults 只对 schema 拥有这些键的类型注入。实现=派生集合单源（shared `DOC_SCHEMA_V4` 既有导出，零新表手写）：
+改前必须已绿（锚——禁改用例）：
+7. `canvasIntents.spec.ts:566` imageGen（**ns 缺席路径**）仍写 `imageRotation===0`（M1 类型回退的锚）。
+8. multiImageGen `allImages` 仍 `array-domain-write-path-required`（M2 顺序钉）；`updateExtConfig` 与 storyboard 整对象仍落 doc（M2 不误杀 map 的锚）；nodeStore.test.ts 22b/22c imageGen defaults 锚。
 
-```ts
-// nodeStore.ts（新模块级派生，零硬编码类型名单）
-import { DOC_SCHEMA_V4 } from '@flowweb/shared';
-const ROTATION_DEFAULTS: Array<[string, unknown]> = [
-  ['imageRotation', 0], ['flipH', false], ['flipV', false],
-];
-const ROTATION_DEFAULT_TYPES = new Set(
-  Object.entries(DOC_SCHEMA_V4)
-    .filter(([, def]) => ROTATION_DEFAULTS.every(([k]) => def.data[k] !== undefined))
-    .map(([t]) => t),
-);
-```
+### 0.6 边界与明确不做
 
-注入条件从「无条件」改为 `nodeType != null && ROTATION_DEFAULT_TYPES.has(nodeType)`。`nodeType == null`（现状 updateConfig 幽灵守卫下半段）不再注入——updateConfig 传 null 仅发生在 ns/cs 双缺幽灵分支，其 dispatch 本就 no-op。
+- **症状 1**：不在本批（§0.1-A）。空画布刷新「已连接后离线文案是否消失」单独观察，不与视频验收混线。
+- **历史 IDB 毒库**：不清扫、不垫数据。新会话开新代库不回放旧毒；病态会话刷新后进 diverged 冷启动只读档，点「放弃本地副本」即净。
+- **服务端零改动**：frame-deny 执法正确，客户端对齐它。
+- **extConfig/storyboard 不改 Y.Map**：整对象 data.set 是现网合法形态、测试锁死，本批不迁容器。
+- **nodeStore.updateNodeData action（:586）不改**：生产调用只有多图节点写 expanded（矩阵内键）。
+- **不迁移、不垫历史数据**。
+- **CLIENT_FORBIDDEN（fileId/result）语义载体不动**：strip 不上浮，与本批拒写（上浮 rejectedKeys）语义不同、并存不合并。
+- **T34 重认证**：apps/web 三文件漂移面（本批零 shared 改动——DOC_SCHEMA_V4 只读消费），六份 manifest 批末另开重认证窗（红测阶段不跑认证）。
 
-**M2（canvasIntents 未知 lww 键拒写）**：`updateNodeData` 分支的 `data.set(k,v)` 前加单源判定 `isSchemaLwwWritable(nodeType, k)`（shared 既有 `DOC_SCHEMA_V4` 派生：键存在且非域容器（text/xml/array/map）即真；类型缺席/键缺席=false），false 时 `rejectedKeys.add(k)` + `recordCollabDiag('write_reject', {reason:'unknown-data-key', via:'schema'})`，**不 data.set**。与既有 text/xml/array 域键拒绝同款上浮语义（rejectedKeys → ns 同剥）。
+### 0.7 验收
 
-- 位置：`canvasIntents.ts` updateNodeData 循环内、域键四分支之后、`data.set` 之前（顺序钉死：域容器键先按既有 seam 判定——它们的合法面**不是** lww 写）。
-- 删键语义（`v===undefined` 分支）不拦：删键面（clearMedia 等）维持既有行为，`key-not-deletable` 归服务端/读面口径，本批不扩。
-- 禁止复制 `CLIENT_FORBIDDEN_ON_UPDATE` 形态做「键黑名单」——那是服务端产物键的**子集**语义（禁写但 ns 照写），本批是「类型键集外=拒」的**全集**语义，语义不同不得复用载体。
-- 类型帧内不可解析（nodeType undefined）**不拒**（维持现状）——updateNodeData 的 nodeType 来自 doc `type` 键，非帧解码，恒可解析。
-
-### 0.5 防回归守卫（红→绿用例）
-
-1. **nodeStore.test.ts**（既有文件追加）：`updateConfig('vid-x', {model:'m'})` on videoGen → ns 快照 `imageRotation/flipH/flipV` **三键全缺**（现状红——三键全在）；imageGen 同款断言三键仍在（防误伤既有合法行为，对应既有用例 :753-784 维持）。
-2. **nodeStore.test.ts**：audioGen `updateConfig({referenceAudio})` 同款三键缺断言（殃及面表格实测路径）。
-3. **canvasIntents.spec.ts**：`updateNodeData` patch 携 `unknownKey:1` on videoGen → `outcome.rejectedKeys` 含 `unknownKey`、doc `data.get('unknownKey')===undefined`（现状红：直落 doc）。
-4. **canvasIntents.spec.ts 防回归**：multiImageGen patch 携 `allImages` → 仍走数组域键 seam 拒（`array-domain-write-path-required` 语义维持）——钉死 M2 新判定**不吞**域键既有分支（顺序敏感回归面）。
-5. **nodeStore.test.ts**：imageGen `updateNodeData` 写 `model/quality/ratio` 合法 lww 键 → 照落（M2 白名单不误伤合法写）。
-6. **本批不复原 22b/22c**（:753-784 imageGen defaults 断言）——它们是合法行为锚，必须维持绿。
-
-### 0.6 边界与明确不修
-
-- **`canvasStore.ts:1443-1444` addNodeWithEdge 显式写 `transformMode:true,imageRotation:0,flipH:false,flipV:false`**：本批不动。它把图片/视频节点的**复制品**置入旋转编辑模式，源类型可为 imageGen（合法）或 videoGen（毒）。修法=按源类型条件写（imageGen 系带三键、其余只 transformMode），但 transformMode 是 ephemeral（EPHEMERAL_DATA_KEYS 拦截、doc 零落），imageRotation 三键复制品 payload 落毒面**恒经 M2 拦截**（毒源复制出的 nsData 走 addNode→fillDoc 面**不经 M2**——M2 只管 updateNodeData）。**结论：M1+M2 落地后该路径残余风险=addNode 载荷带毒三键 → 服务端 4411 一次拒 → hold 横幅**，即「对 videoGen 节点点 + 号复制」仍可复现单次拒帧（无循环——无本地回放再上行环路；resyncFull 会 hold）。**已向用户呈明此残余面，用户裁定随本批修掉**（见 §0.6-A）。修法=该行三键注入改按 `resolveNodeType(sourceNode.type) ∈ ROTATION_DEFAULT_TYPES` 条件分流（transformMode 维持无条件——ephemeral 本就不落 doc）。
-- **A3/H 历史库中已落盘的毒三键**：不清扫。新会话打开旧代库→回放上行→服务端拒→hold 横幅（diverged 冷启动只装载不连接——`canvasCollabRuntime.ts:2395-2399` 恰为此形态设计）。用户侧出口=横幅「放弃本地副本」→ reload 即净（服务端 doc 从未收过毒键——服务端 WAL 在拒帧点已截断）。**部署后用户无需任何手动动作**：新会话本地库 schemaVersion/historyToken 与旧代不同名（buildYjsDbName 四元），新库不回放旧毒。若用户已在病态会话中，刷新即入 diverged 冷启动只读档，点「放弃本地副本」收尾。
-- **服务端**：零改动。DENY 矩阵执法正确，本批是客户端对齐 schema。
-- **`updateNodeData` action（nodeStore :586-606）**：patch 浅合并直 dispatch，无 defaults 注入，无本病。不入本批。
-- **现象 1 的「离线编辑中」横幅**：Y5 设计行为（hydration='local' 状态显示），拒帧循环消除后自然收敛。不在本批断言面（其消除依赖 WS 真同步，集成面归 e2e/手工）。
-- **修正既有用例 22b（:753）**：其用例名「default rotation/flip on new image node」语义正确（imageGen 合法），维持；本批红用例是它的 videoGen 镜像（现状不存在——新增）。
-
-### 0.7 验收判据
-
-- 新红测 1-5 全绿（M1 双类型断言 + M2 未知键拒 + 域键 seam 顺序 + 合法 lww 键不误伤）。
-- 既有 `nodeStore.test.ts` :753-784（imageGen defaults）与 `canvasIntents.spec.ts:566-580`（「mergeNodeData 终态全量落 doc」）全维持绿——后者**不修改**（imageGen 面行为不变，其 `imageRotation:0` 断言在 imageGen 上依旧成立）。
-- `pnpm verify` 37/37（web-test 4381+ 全量、tsc 零错——nodeStore/canvasIntents 新 import 经 shared 出口）。
-- 手工冒烟（用户侧验收）：新建画布→添加视频节点→选模型→无横幅、无 JSON 下载、「已连接」；对 videoGen 节点点 + 复制→同左。
+- §0.5 全部红转绿、锚全绿。
+- `pnpm verify` 37/37。
+- 手工验收**只认视频节点**：新建画布→添加视频节点→选模型→上传参考视频→对视频节点点加号复制——全程无 4411、无 json 下载、无 diverged 横幅、右上角「已连接」。图片节点旋转/翻转保持原行为。
+- 症状 1 单独观察口径见 §0.1-A。
 
 ## 1. 背景
 
-（§0 已含全部背景——本 spec 无历史包袱层。四个直接证据锚：用户贴的 DraftEnvelope JSON 三键在 data；`frame-deny.spec`/`collab-t24-deny-matrix.spec:112` 既有「unknown-data-key 拒 4411」契约测试；`nodeStore.test.ts:753` 证实 defaults 注入是**有意设计**（imageGen 面）但类型判定缺失；信封下载文件名 `canvas-draft-` 前缀与用户报告吻合。）
+（§0 已含全部背景。实物证据=用户信封 JSON 三键；契约锚=`frame-deny.spec`/`collab-t24-deny-matrix.spec:112` unknown-data-key 拒 4411；defaults 注入有意设计锚=nodeStore.test.ts:753（imageGen 面合法）但类型判定缺失。）
 
 ## 2. 目标 / 非目标
 
-**目标**：
-1. videoGen/audioGen 等非图片类型的 doc 写面不再出现 `imageRotation/flipH/flipV`（M1）。
-2. 客户端 updateNodeData 面 schema 外 lww 键拒写+上浮 rejectedKeys（M2 纵深）。
-3. addNodeWithEdge 复制路径按源类型分流三键（§0.6-A 用户裁定）。
-
-**非目标**：
-- 服务端任何改动。
-- 历史 IDB 毒库清扫（§0.6 边界——自愈路径已述）。
-- hydration='local' 横幅行为变化。
-- updateNodeData action（:586）面的任何变化。
-- multiImageGen allImages defaults 的「无害性」重设计（域键 seam 已拦）。
+**目标**：§0.3 三面（M1 含类型回退与 allImages 分流 / M2 含禁键执法 / A 两点）。**非目标**：§0.6 全部。
 
 ## 3. 既有行为对齐（按原文做）
 
-- `mergeNodeData` imageGen defaults 断言（:753-784）原文维持——imageGen 面零行为变化。
-- `canvasIntents.spec.ts:566-580` 用例原文维持——其断言面=imageGen（合法），修后依旧绿。
-- `EPHEMERAL_DATA_KEYS`（transformMode 拦截）原文不动。
-- `CLIENT_FORBIDDEN_ON_UPDATE` 语义/载体不动（§0.4 禁复用裁定）。
-- `frame-deny` 服务端契约不动——客户端对齐它，非它对齐客户端。
-- addNodeWithEdge transformMode 无条件注入语义维持（ephemeral、doc 零落、UI 瞬态需要）。
+- imageGen 全部既有行为零变化（22b/22c/:566 锚全绿）。
+- text/xml/array 域键四分支顺序与文案原样。
+- CLIENT_FORBIDDEN 剥除位次（:229 在前）原样。
+- `EPHEMERAL_DATA_KEYS`/transformMode 无条件注入原样。
+- frame-deny 服务端契约不动。
+- updateExtConfig/storyboard 整对象落 doc 形态原样。
 
-## 4. 修复后行为（本 spec 的可执行面）
+## 4. 修复后行为（可执行面）
 
-1. `updateConfig` on videoGen/audioGen/textInput/multiImageGen/group/videoEdit：ns 与 doc 均不再出现 rotation/flip 三键；model/aspectRatio/referenceVideo/referenceAudio 等合法键照落。
-2. `dispatchCanvasIntent({type:'updateNodeData'})` 载荷 schema 外 lww 键：doc 零写 + rejectedKeys 上浮（ns 同剥）+ `write_reject{reason:'unknown-data-key',via:'schema'}` 单次留痕。
-3. `addNodeWithEdge` 复制 imageGen 源：行为与现状全同；复制 videoGen 源：新节点 data 无三键（transformMode 保留）。
-4. 用户症状全消：视频节点全生命周期（创建/选模型/上传参考/复制）无 4411 拒帧、无恢复信封下载、无 diverged 横幅。
+1. videoGen/audioGen/textInput/multiImageGen/group/videoEdit 的 updateConfig：rotation 三键与 allImages 不再出现于 ns 与 doc；model/referenceAudio/referenceVideo 等合法键照落。
+2. updateNodeData：类型键集外或 server-forbidden 键——doc 零写+rejectedKeys 上浮（ns 同剥）+单次 write_reject 留痕；合法键删除照旧。
+3. addNode 载荷：矩阵外键 fillDoc 前剥除（doc/ns 同形态）。
+4. 复制：videoGen 源新节点无三键（transformMode 保留）；imageGen 源行为全同现状。
+5. 用户症状 2 全链断：视频节点全生命周期无 4411、无信封下载、无 diverged 横幅。
 
 ## 5. 风险与裁定记录
 
-- **M2 拒写会改变「未知键静默落 ns」现状**：现产无 schema 外合法键消费者（§0.3 全调用点表格=全集比对），拒=正确执法。若未来新键上线，先改 shared schema（T34 漂移面纪律——shared 改动同样触发重认证，与本批 apps/ 改动同批走）。
-- **T34 重认证**：本批改 apps/web 两文件 + 测试——apps/ 整树漂移，六份 manifest 认证作废，批末需跑 T34 重认证（43 组真 PG + G1 探针）。这是既定流程成本，spec 阶段明示用户。
-- **派生集合零手写名单**：ROTATION_DEFAULT_TYPES 从 DOC_SCHEMA_V4 派生，schema 未来加键（如 group 需要旋转）自动跟进，无第二表漂移面。
-- **「mergeNodeData 终态全量落 doc」注释（nodeStore :649-651）**：M1 落地后其语义仍真（全量摊开不变，defaults 注入收窄），注释不改动面（本批精准修改纪律）。
+- **M2 拒写改变「未知键静默落 ns」现状**：§0.4 全调用点=键集全集比对，现产无 schema 外合法键消费者。
+- **派生条件用 yType+canCreate+canWrite 三元**（v1 只查存在性被否）：forbidden 键「存在」但不可写——三键今日无 forbidden 形态，但条件写对一次到位。
+- **nodeType 回退读 cs**：updateConfig 幽灵守卫（双缺才丢）已保证 cs 命中时节点真在案；回退只影响 defaults 判定，不改变 dispatch 语义。
+- **未来新键上线**：先改 shared 矩阵（同批走 T34 漂移流程），客户端派生集合自动跟进。
