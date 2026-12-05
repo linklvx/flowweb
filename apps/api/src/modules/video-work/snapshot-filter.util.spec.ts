@@ -83,6 +83,19 @@ describe('snapshot-filter 白名单（spec §4.6 表，键以 CanvasView nodeTyp
     expect(d.origin).toBeUndefined(); expect(d.sourceNodeId).toBeUndefined(); expect(d.videoProjectId).toBeUndefined(); expect(d.fileId).toBeUndefined();
   });
 
+  // updateConfig 4411 根修 K：三键入白名单的第三份实物面（公开快照/克隆同表展开）
+  it('videoGen：resolution/duration/audio 过滤后仍在（K 三键白名单——audio:false 假值不被丢）', () => {
+    const input: RawCanvasData = {
+      nodes: [rawNode('n1', 'videoGen', { model: 'video-01', resolution: '4K', duration: 10, audio: false })],
+      edges: [],
+    };
+    const out = buildFilteredSnapshot(input, base);
+    expect(out.nodes[0].data.resolution).toBe('4K');
+    expect(out.nodes[0].data.duration).toBe(10);
+    expect(out.nodes[0].data.audio).toBe(false);
+    expect('audio' in out.nodes[0].data).toBe(true);   // 假值键经 `field in data` 拷贝不丢失
+  });
+
   it('audioGen：model/prompt 保留（类型键是 audioGen 非 audio；Y1c T15 content→prompt 同卡迁）', () => {
     const input: RawCanvasData = { nodes: [rawNode('n1', 'audioGen', { model: 'tts', prompt: '旁白文字', fileId: 'f', status: 'done' })], edges: [] };
     const out = buildFilteredSnapshot(input, base);

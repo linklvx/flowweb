@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-> **v4 收口定稿（用户现码核对落档，机制零改动）**：①「mergeNodeData 零变化」头注作废、改可执行约束+第 3 参必填（Global Constraints K 条）；②1.1a/1.1b/1.2 补零 write_reject（audioGen 腿=视频落盘锁盖不住的 M1 分流钉）；③census ㉘ 不作 K 证据、K=三份实物（Task 0.7）+snapshot-filter 表头注释同批勘正（Task 0.5）；④Task 3 `-t` 钉死固定用例名（Task 3.5）；⑤frozenIdentityArgs 真身=execution-request.service.ts:584（execution.service.ts:599 是交付失败日志）。详见 spec §0.10。**停开工确认门：开工待用户明确确认。**
+> **v4 收口定稿（用户现码核对落档，机制零改动）**：①「mergeNodeData 零变化」头注作废、改可执行约束+第 3 参必填（Global Constraints K 条）；②1.1a/1.1b/1.2 补零 write_reject（audioGen 腿=视频落盘锁盖不住的 M1 分流钉）；③census ㉘ 不作 K 证据、K=三份实物（Task 0.7）+snapshot-filter 表头注释同批勘正（Task 0.5）；④Task 3 `-t` 钉死固定用例名（Task 3.5）；⑤frozenIdentityArgs 真身=execution-request.service.ts:584（execution.service.ts:599 是终态迁移，不是读点）。详见 spec §0.10。**开工门已解除**：用户确认按 v4 契约开发；开工前仅勘正规格三句（§0.4/§0.7/§0.6），产品四面保持现稿。
 
 **Goal:** 断掉「添加视频节点 → 4411 unknown-data-key 拒帧 → resync 循环 → 多个 canvas-draft-*.json → diverged 横幅」链：矩阵键登记（K——videoGen resolution/duration/audio 三键入矩阵+白名单+类型+契约，先立——后续三面的判定底表）+ nodeStore defaults 按类型分流（含类型回退+allImages 分流）（M1）+ canvasIntents 未知/禁键拒写·updateNodeData 与 addNode 共用（M2+A 后挡）+ addNodeWithEdge 复制行分流（A）。
 
@@ -174,4 +174,4 @@
 2. Task 1 红绿分布精确（客户端红 7=1.1a/1.1b 两腿+1.2+两面根因+后挡+复制；改写面七条按表执行、目标态红 3 在册；锚组含落盘锁）。
 3. 产品改动零手写类型名单（产品面 grep 不出 `'imageGen','imageExtGen'` 判定字面量）。
 4. `pnpm verify` 37/37；T34 重认证另窗完成。
-5. 视频节点全生命周期无 4411、无信封下载、无 diverged 横幅；清晰度/时长/声音落盘且刷新仍在；imageGen 行为零变化。
+5. 视频节点全生命周期无 4411、无信封下载、无 diverged；清晰度、时长、声音写入共享文档，刷新、克隆、公开快照还在；图片旋转行为不变。计价会读到用户写下的 resolution 和 duration；身份冻结已经读 duration 和 audio。**供应商请求不在本批**（callVideoGen HTTP 体只有模型/提示词/图片 URL；frozenCall 不传时长声音与 resolution）——刷新后配置仍在 ≠ 生成请求已带三项。

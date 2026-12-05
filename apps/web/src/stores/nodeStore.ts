@@ -179,6 +179,11 @@ export interface VideoNodeData {
   aspectRatio?: number;
   referenceVideo?: string;
   ratio?: string;
+  /** updateConfig 4411 根修 K：视频面板清晰度/时长/声音三配置键（矩阵已登记；
+   *  缺席=用户未配置，面板 ?? 只做显示，不向 doc 注入默认）。 */
+  resolution?: string;
+  duration?: number;
+  audio?: boolean;
   /** Y1c T16：XmlFragment 域（PromptInput Tiptap 双端直绑）——ns 形态=RichTextValue。 */
   prompt?: RichTextValue;
   styleId?: string | null;   // 风格库选中（null=已取消，D16 契约：键存在值 null）

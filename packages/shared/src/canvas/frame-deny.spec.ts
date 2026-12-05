@@ -298,6 +298,23 @@ describe('Y2 B3：作者键 mediaId 入矩阵（imageGen/imageExtGen/videoGen/au
     }
   });
 
+  // ══════════ updateConfig 4411 根修 K 面：videoGen resolution/duration/audio 三键入矩阵 ══════════
+  // 今天矩阵无三键 ⇒ unknown-data-key:videoGen.resolution 族拒帧必红；补键后转绿。
+  it('videoGen 帧写 resolution/duration/audio 放行（三键矩阵登记——K 证据之一）', () => {
+    const f = frameOf((d) => {
+      const node = new Y.Map();
+      const data = new Y.Map();
+      data.set('resolution', '4K');
+      data.set('duration', 10);
+      data.set('audio', false);
+      node.set('type', 'videoGen');
+      node.set('data', data);
+      node.set('position', new Y.Map());
+      d.getMap('nodes').set('n-video-cfg', node);
+    });
+    expect(validateFrameDeny(f)).toEqual({ ok: true });
+  });
+
   it('fileId 维持 forbidden（矩阵条目不变——执法面翻禁=frame-deny 五处，本 spec 翻禁段承载）', () => {
     for (const t of MEDIA_TYPES) {
       expect(DOC_SCHEMA_V4[t]!.data.fileId!.yType).toBe('server-forbidden');

@@ -783,6 +783,24 @@ describe('nodeStore (AppNode nested structure)', () => {
     expect(imgData.transformMode).toBeUndefined();
   });
 
+  // 22c-2. 视频配置落盘锁（updateConfig 4411 根修 K——错序防护：M2 先落地而矩阵缺三键时此锁即红）
+  // 夹具走生产链：面板打开时节点已在 ns（ns 在场），类型已知——不断言旋转三键缺席（今天它们还在，
+  // 加了这句锁今天必红、失去「M2 早于矩阵」的报警语义）。
+  it('videoGen 清晰度时长声音落盘且零 write_reject', () => {
+    useNodeStore.getState().addNode({ id: 'vid-cfg', type: 'videoGen', data: { model: 'm' } } as any);
+    seedRwNodeForNs('vid-cfg', 'videoGen', { model: 'm' });
+    _resetCollabDiagForTest();
+    useNodeStore.getState().updateConfig('vid-cfg', { resolution: '4K', duration: 10, audio: false } as any);
+    const vidData = useNodeStore.getState().nodes['vid-cfg'].data as unknown as VideoNodeData;
+    // 三键落盘——audio:false 假值同样必须真实写入（不能只靠真值断言）
+    expect(vidData.resolution).toBe('4K');
+    expect(vidData.duration).toBe(10);
+    expect(vidData.audio).toBe(false);
+    expect(vidData.model).toBe('m');
+    // 矩阵已登记三键：客户端零拒写诊断
+    expect(getRecentCollabDiag().filter((e) => e.type === 'write_reject')).toHaveLength(0);
+  });
+
   // 22. updateConfig should preserve videoGen node type (not overwrite to imageGen)
   it('should preserve videoGen type when updateConfig called on video node', () => {
     const videoNode: AppNode = {

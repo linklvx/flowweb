@@ -37,8 +37,10 @@ export type FilteredNode = RawNode;
 export interface FilteredEdge { id: string; source?: string; target?: string }
 
 /** data 白名单表（C2 Task 5.1 第五轮定稿——按 nodeStore.ts:101-127 注释分组的字段实际分布）：
- *  aspectRatio 根级通用（两类都有）；aiTool 仅 imageExtGen 根级；style/model/quality/ratio/resolution/prompt
- *  仅 imageGen 根级（ext 节点的这些值在 extConfig 内、随整体剥离）；styleId/styleName 三类 gen 根级
+ *  aspectRatio 根级通用（两类都有）；aiTool 仅 imageExtGen 根级；style/model/quality/ratio/prompt
+ *  仅 imageGen 根级（ext 节点的这些值在 extConfig 内、随整体剥离）；**resolution 不再仅 imageGen**——
+ *  videoGen 亦根级（updateConfig 4411 根修 K 三键之一；勿按旧注从视频白名单回删清晰度）；
+ *  duration/audio 仅 videoGen 根级；styleId/styleName 三类 gen 根级
  *  （风格库选中，spec §7.3）。缺失字段由 applyWhitelist 的
  *  `field in node.data` 检查 no-op——与 spec §4.6 合并行语义等价。 */
 export const WHITELIST: Record<string, string[]> = {
@@ -47,7 +49,8 @@ export const WHITELIST: Record<string, string[]> = {
   //（dropImageIntoStoryboard 两型受纳）
   imageGen: ['prompt', 'style', 'model', 'quality', 'ratio', 'resolution', 'aspectRatio', 'styleId', 'styleName', 'slot'],
   imageExtGen: ['prompt', 'aspectRatio', 'aiTool', 'styleId', 'styleName', 'slot'],          // prompt 通常在 extConfig 内随整体剥离——保留为 no-op 兜底
-  videoGen: ['model', 'ratio', 'prompt', 'trimStart', 'trimEnd', 'label', 'styleId', 'styleName'],
+  // updateConfig 4411 根修 K：resolution/duration/audio 入表（帧正例+census 之外的第三份 K 实物=落盘锁）
+  videoGen: ['model', 'ratio', 'resolution', 'duration', 'audio', 'prompt', 'trimStart', 'trimEnd', 'label', 'styleId', 'styleName'],
   audioGen: ['model', 'prompt'],   // Y1c T15：content:string 同卡迁 prompt（Y.Text 域——读模型=string 原样）
   multiImageGen: ['prompt', 'label'],
   videoEdit: [],   // 仅结构字段

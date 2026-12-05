@@ -195,6 +195,13 @@ export const DOC_SCHEMA_V4: Record<
       aspectRatio: lww(),
       referenceVideo: mediaLww(),
       ratio: lww({ inExecutionPlan: true }),
+      // updateConfig 4411 根修 K 面：视频面板活写点（VideoConfigPanel 清晰度/时长/声音）与
+      // 服务端活读点（pricing normalizeDimensions / frozenIdentityArgs 的 duration/audio）成对。
+      // 工厂与同族执行参数 ratio/imageGen.resolution 同形（inExecutionPlan 今天零运行时读者，
+      // 标 true 只求同族一致）；不给默认——执行身份不随 defaults 漂移（缺席≠写默认值）。
+      resolution: lww({ inExecutionPlan: true }),
+      duration: lww({ inExecutionPlan: true }),
+      audio: lww({ inExecutionPlan: true }),
       prompt: xmlSpec(),
       styleId: lww(),
       styleName: lww(),

@@ -1,6 +1,6 @@
 # updateConfig 默认键漂移：4411 拒帧循环根修（design）
 
-- 状态：v4 收口定稿（用户现码核对后落 4 处契约+引用勘正（§0.10），机制不开新版本：①「mergeNodeData 零变化」改可执行约束+第 3 参必填 ②1.1a/1.1b/1.2 加零 write_reject ③㉘ 不作 K 证据、K 证据=三份实物+白名单表头注释同批勘正 ④Task 3 -t 钉死三用例名；frozenIdentityArgs 引用勘正至 execution-request.service.ts:584；**停开工确认门**：实现批开工待用户明确确认）
+- 状态：v4 收口定稿（用户现码核对后落 4 处契约+引用勘正（§0.10），机制不开新版本：①「mergeNodeData 零变化」改可执行约束+第 3 参必填 ②1.1a/1.1b/1.2 加零 write_reject ③㉘ 不作 K 证据、K 证据=三份实物+白名单表头注释同批勘正 ④Task 3 -t 钉死三用例名；frozenIdentityArgs 引用勘正至 execution-request.service.ts:584；**开工门已解除**：用户 v4 契约确认按本稿开发，开工前仅勘正规格三句——§0.4 frozenIdentityArgs 读点锚、§0.7 成功标准、§0.6 供应商外呼边界+计价字面量口径）
 - 日期：2026-12-06
 - 根因调查：2026-12-06 用户报告本地+远程同病（添加视频节点 → 同步循环崩、自动下载多个 `canvas-draft-*.json`、横幅三态轮换、删节点自愈）
 - 修复形态：矩阵键登记（K——videoGen resolution/duration/audio 三键入矩阵+白名单+类型+契约）+ nodeStore defaults 按类型分流（M1，含类型回退+allImages 分流）+ canvasIntents 未知/禁键拒写（M2，updateNodeData 与 addNode 共用）+ addNodeWithEdge 复制行分流（A）
@@ -38,7 +38,7 @@
 - `mergeNodeData` 只被 updateConfig 调用（:648）。
 - `DOC_SCHEMA_V4` 已从 `@flowweb/shared` 入口导出（index.ts:72 `export * from './canvas/doc-schema-v4'`）。三键（imageRotation/flipH/flipV）只在 imageGen/imageExtGen，均 lww+canCreate+canWrite；`allImages` 的 `yType==='array'` 只在 imageGen/imageExtGen/videoGen；audioGen 矩阵无 allImages；forbidden() 工厂键在矩阵但 canCreate/canWrite=false、yType='server-forbidden'。**videoGen 矩阵本批增 resolution/duration/audio 三键（K 面）。**
 - 服务端对缺键回 `unknown-data-key`、对 server-forbidden 键回 `forbidden-data-key`（frame-deny.ts:298/:305/:1056），均 4411；删除未知键回 `key-not-deletable`（:743）。客户端拒写诊断 reason 与服务端对齐：**本包全 forbidden → 'forbidden-data-key'，否则 'unknown-data-key'**。
-- **视频三键写读对（v4 新钉——K 的依据）**：`VideoConfigPanel.tsx:381/418/433` 对视频节点 updateConfig 写 resolution/duration/audio（活写点）；服务端在活读——`pricing-input.util.ts` normalizeDimensions 读 resolution/duration，`execution.service.ts:721-722` callArgs 把 duration/audio 放进视频执行参数；**duration/audio 的冻结身份函数=`execution-request.service.ts:584` `frozenIdentityArgs`**（videoGen 分支对缺席收 null；`execution.service.ts:599` 是交付失败日志，勿作读点锚）。三键今天也进不了服务端：每次 updateConfig 都带着三键旋转默认值，**整帧被 4411 拒**——「现在反正也没存上」不能当成不建键的理由；断掉 4411 之后它们必须能落进 doc，否则「清晰度/时长/声音」静默不落盘、执行与计价拿到空值——用拒写代替建键，后续开发会在这条缝上再补垫片。
+- **视频三键写读对（v4 新钉——K 的依据）**：`VideoConfigPanel.tsx:381/418/433` 对视频节点 updateConfig 写 resolution/duration/audio（活写点）；服务端在活读——`pricing-input.util.ts` normalizeDimensions 读 resolution/duration，`execution.service.ts:721-722` callArgs 把 duration/audio 放进视频执行参数；**duration/audio 的冻结身份函数=`execution-request.service.ts:584` `frozenIdentityArgs`**（videoGen 分支对缺席收 null；`execution.service.ts:599` 附近是终态迁移、不是读点铺位）。三键今天也进不了服务端：每次 updateConfig 都带着三键旋转默认值，**整帧被 4411 拒**——「现在反正也没存上」不能当成不建键的理由；断掉 4411 之后它们必须能落进 doc，否则「清晰度/时长/声音」静默不落盘、执行与计价拿到空值——用拒写代替建键，后续开发会在这条缝上再补垫片。
 - 漏斗尾 ns 来自 `applyUnifiedDocSnapshot → refreshNodeStoreFromDoc`（canvasCollabRuntime.ts:1535/:1584）——**outcome.node 已不是 ns 投影源**；复制节点的 ns 终写是 canvasStore.ts:1474 的原始 nsData 直写，与 doc 剥键结果各写各的。
 - updateNodeData 循环序（canvasIntents.ts:225-263）：ephemeral(:226) → CLIENT_FORBIDDEN(:229) → text 域(:232) → xml 域(:244) → array 域(:253) → `v===undefined`(:261) → data.set(:262)。extConfig/storyboard 是 map，整对象 data.set 是现网合法形态（:582/:425 锚）。
 
@@ -129,7 +129,7 @@ export const ALLIMAGES_DEFAULT_TYPES: ReadonlySet<string> = new Set(
 | `AudioGenNode.tsx:93` | audioGen | 同上 |
 | `CanvasView.tsx:216` 素材库应用 | imageGen/videoGen | `thumbnailUrl` 键不在矩阵——现状经 addNode 直落 doc、服务端今日即拒（unknown-data-key）；A 落地后被剥（见 §0.6 外观面注记） |
 
-服务端活读点（K 面依据，不改其代码）：`pricing-input.util.ts` normalizeDimensions（resolution/duration→计价维度）、`execution.service.ts:719-722` callArgs、`frozenIdentityArgs`（:599，duration/audio 进视频执行参数）。
+服务端活读点（K 面依据，不改其代码）：`pricing-input.util.ts` normalizeDimensions（resolution/duration→计价维度）、`execution.service.ts:719-722` callArgs、`frozenIdentityArgs`（**真身=`execution-request.service.ts:584`**，videoGen 分支读 duration/audio——缺席收 null、false 保留；`execution.service.ts:599` 附近是终态迁移，不是读点）。
 
 ### 0.5 红测清单（先落红再改产品；红测阶段不跑认证）
 
@@ -177,6 +177,9 @@ export const ALLIMAGES_DEFAULT_TYPES: ReadonlySet<string> = new Set(
 ### 0.6 边界与明确不做
 
 - **症状 1**：不在本批（§0.1-A）。
+- **供应商请求不在本批**：`callVideoGen` 的 HTTP 体只有模型、提示词和图片 URL；`execution.service.ts:1023-1029` 的冻结外呼同样不把时长和声音传出去，视频外呼参数里也没有 resolution。把这些接上会改扣费哈希和外发契约，另开规格。本批做完，用户改完配置再刷新，界面上还在；这不表示生成请求已经带上这三项。
+- **计价字面量口径（不垫片）**：视频面板存的是字面量 `'1080p' | '4K'` 和秒数 `5 | 10 | 15`，图片面板已经改存定价行 id。normalizeDimensions 按行 id、label 或秒数匹配。种子视频模型没声明分辨率维度，`'1080p'` 会被忽略，这是现有计价契约。若某个模型声明了分辨率、又没有 `'1080p'` / `'4K'` 这两档，用户第一次点清晰度并成功落盘后，生成会以 PRICING_DIMENSION_MISSING 失败——那是计价 fail-closed，不是 4411 复发，**本批不加 label 转换或默认值垫片**。
+- **不在服务端剥未知键放行**：那会把漂移重新藏起来，团队里一个旧包照样能把整间房间打进拒帧循环。**不对已写入本地文档的旋转三键做清扫**；未知键删除服务端回 `key-not-deletable`，本地偷偷删是另一套分叉。**不改横幅文案**。**不改 nodeStore.updateNodeData 那个 action**：它在 dispatch 之后仍会本地 set，生产上只写多图的 expanded，不在视频链上。
 - **历史 IDB 毒库**：不清扫、不垫数据。新会话开新代库不回放旧毒；病态会话刷新后进 diverged 冷启动只读档，点「放弃本地副本」即净。
 - **shared 面口径（v4 修正）**：判定面零改动（DOC_SCHEMA_V4 消费只读）；本批授权改动=doc-schema-v4.ts videoGen 三键登记 + schema-contract.spec.ts census 同步 + frame-deny.spec.ts 三键正例。**矩阵批必须同 commit 红转绿**：pre-commit 静态档（`--tier=fast --static-only`）12 步含 shared-build/shared-test（vitest 扫磁盘文件非 staged 面）——shared 红态不可提交，红证据收进台账与 commit message。
 - **服务端口径（v4 收窄）**：协作执法面（frame-deny.ts、collab 链）零改动；apps/api `snapshot-filter.util.ts` `WHITELIST.videoGen` +3 = 键登记配套（CLONE_WHITELIST 同表展开单点）。
@@ -192,6 +195,7 @@ export const ALLIMAGES_DEFAULT_TYPES: ReadonlySet<string> = new Set(
 
 - §0.5 客户端红 7 全转绿 + shared 三键正例绿 + 落盘锁恒绿 + 改写面目标态红全转绿 + 锚全绿。
 - `pnpm verify` 37/37。
+- 成功标准（v4 收口口径）：**视频节点全生命周期无 4411、无信封下载、无 diverged；清晰度、时长、声音写入共享文档，刷新、克隆、公开快照还在；图片旋转行为不变。计价会读到用户写下的 resolution 和 duration；身份冻结已经读 duration 和 audio。**
 - 手工验收**只认视频节点**（v4 形态）：新建画布→添加视频节点→选模型→**改清晰度、时长、声音**→上传参考视频→对视频节点点加号复制→**刷新**——全程无 4411、无 json 下载、无 diverged 横幅、右上角「已连接」、**刷新后三项配置仍在**。图片节点旋转/翻转保持原行为。
 - 症状 1 单独观察口径见 §0.1-A（空画布刷新后离线文案另开，不混进本批验收）。
 
