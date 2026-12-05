@@ -263,19 +263,21 @@ describe('nodeStore (AppNode nested structure)', () => {
       useCanvasStore.setState((s) => ({ nodes: [...s.nodes, { id: 'mi1', type: 'multiImageGen', position: { x: 0, y: 0 }, data: {} } as any] }));
       // updateConfig 域键判定源=ns existing.type——nodeStore 侧须真实在案（mi1 multiImageGen）
       useNodeStore.setState((s: any) => ({ nodes: { ...s.nodes, mi1: { id: 'mi1', type: 'multiImageGen', data: {} } } }));
+      // 伴随键用矩阵内的 mainImageIndex（旧断言用 status——multiImageGen 矩阵无 status=未知键，
+      // M2 后同拒；同族改写纪律：只换夹具键，逐键语义断言不动）
       useNodeStore.getState().updateConfig('mi1', {
         images: [{ id: 'rejected-item', url: 'blob:x', name: 'x.png', status: 'success' }],
-        status: 'done',
+        mainImageIndex: 3,
       });
-      // ns：status 照落；images=config 域键不落（C-1 形态——携带项未半落）
+      // ns：mainImageIndex 照落；images=config 域键不落（C-1 形态——携带项未半落）
       const nsData = useNodeStore.getState().nodes['mi1'].data as any;
       // Y2 A2b：ns=doc 快照——images=Y.Array 容器解码（空容器→[]；config 携带的 rejected-item 不落）
       expect(nsData.images).toEqual([]);
       expect(JSON.stringify(nsData.images ?? [])).not.toContain('rejected-item');
-      expect(nsData.status).toBe('done');
-      // cs=作者缓存≡doc（Y2 A3：镜像退役）：status 落 doc；images=Y.Array 容器解码（空 []）
+      expect(nsData.mainImageIndex).toBe(3);
+      // cs=作者缓存≡doc（Y2 A3：镜像退役）：mainImageIndex 落 doc；images=Y.Array 容器解码（空 []）
       const csNode = useCanvasStore.getState().nodes.find((n: any) => n.id === 'mi1')!;
-      expect((csNode.data as any).status).toBe('done');
+      expect((csNode.data as any).mainImageIndex).toBe(3);
       expect((csNode.data as any).images).toEqual([]);
     } finally {
       _setIntentDocForTest(null);
@@ -1546,8 +1548,19 @@ describe('nodeStore → canvasStore 桥接（图片身份字段，Bug D/E 响应
   });
 
   it('updateMultiImageImages 桥接 images', () => {
-    useNodeStore.getState().updateMultiImageImages('b1', [{ id: 'i1', url: 'http://m/i1', name: 'i1', status: 'success' }] as any);
-    const cn = useCanvasStore.getState().nodes.find((n) => n.id === 'b1')!;
+    // 换合法宿主 multiImageGen（images 只在该类型矩阵/数组域——旧夹具打 imageGen 是类型错配）
+    const doc = new Y.Doc();
+    doc.transact(() => {
+      const data = new Y.Map();
+      data.set('images', new Y.Array());
+      const n = new Y.Map(); n.set('type', 'multiImageGen'); n.set('data', data);
+      doc.getMap('nodes').set('mi-bridge', n);
+    });
+    _setIntentDocForTest(doc);
+    useNodeStore.setState((s) => ({ nodes: { ...s.nodes, 'mi-bridge': { id: 'mi-bridge', type: 'multiImageGen', data: { images: [] } } as any } }));
+    useCanvasStore.setState((s) => ({ nodes: [...s.nodes, { id: 'mi-bridge', type: 'multiImageGen', position: { x: 0, y: 0 }, data: { images: [] } } as any] }));
+    useNodeStore.getState().updateMultiImageImages('mi-bridge', [{ id: 'i1', url: 'http://m/i1', name: 'i1', status: 'success' }] as any);
+    const cn = useCanvasStore.getState().nodes.find((n) => n.id === 'mi-bridge')!;
     expect((cn.data as any).images).toHaveLength(1);
     expect((cn.data as any).images[0].id).toBe('i1');
   });

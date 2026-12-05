@@ -16,6 +16,7 @@ import type { CanvasNodeRecord, DocMapLike, StoredNodeRecord, FrameMode, QuotaRe
 import { setDocPosition, stripDerivedKeys, toReadModel, normalizeSize,
   assertStoryboardChildNoPosition, assertNoCsDerivedKeysInData, assertNoDunderKeysInGroupData,
   QUOTA_DEFAULTS, utf8Bytes, EPHEMERAL_DATA_KEYS, CLIENT_FORBIDDEN_ON_UPDATE, EDIT_COMMAND_DENY_THROTTLE_MS,
+  DOC_SCHEMA_V4,
   ensureTextDomainDefaults, textDomainOf, writeTextDomainValue,
   ensureXmlDomainDefaults, isXmlDomainKey,
   ensureArrayDomainDefaults, isMediaListDomainKey, writeArrayDomainValue,
@@ -33,12 +34,31 @@ import { Origin } from './canvasUndo';
 // assertReconcileSingleWriterWindow 随 reconcile 仲裁体系整删；projectCanvasNodes 翻转消费面
 // 随差分桥恒 abs 直出归零（stripEphemeralDataKeys 仍为漏斗入口共用剥键单源）。
 import { getDoc, measureLocalDocNow, recomputeRenderNodes, applyUnifiedDocSnapshot, readGroupFrameModes } from './canvasCollabRuntime';
-import { recordCollabDiag } from '@/utils/collabDiagnostics';
+import { recordCollabDiag, recordRingOnlyCollabDiag } from '@/utils/collabDiagnostics';
 
 /** Y1a T11（spec Z11''①）：客户端更新路径禁写键集（Set 包装 shared 单源——禁手抄键表）：{fileId,result}
  *  =服务端权威域（SERVER_WRITABLE_DATA_KEYS=deliverArtifact/replaceMedia/clearMedia 三 op 专写）。
  *  strip=检测/诊断层（doc 零写），安全边界=读侧 ACL 团队级；ns 本地面照写（本地 UI 乐观态）。 */
 const CLIENT_FORBIDDEN_ON_UPDATE_SET = new Set<string>(CLIENT_FORBIDDEN_ON_UPDATE);
+
+/** updateConfig 4411 根修 M2：doc 写入键集判定（单源=DOC_SCHEMA_V4 派生）。
+ *  只为「矩阵里有这个键」的类型放行；map/text/xml/array 一律放行交给既有域分支/整对象
+ *  data.set——**禁写成只放行 lww 系**（extConfig/storyboard 整对象写是现网合法形态）。
+ *  类型未知（拿不到 nodeType）或键不在该类型 data：拒。server-forbidden 键：拒（与 4411
+ *  forbidden-data-key 同语义，客户端在落帧前拦下）。 */
+export function isSchemaWritable(nodeType: unknown, k: string): boolean {
+  if (typeof nodeType !== 'string') return false;
+  const spec = DOC_SCHEMA_V4[nodeType]?.data[k];
+  return spec !== undefined && spec.yType !== 'server-forbidden';
+}
+
+/** schema 拒写 reason 分流（update 与 addNode 共用）：整包全 server-forbidden → forbidden-data-key，
+ *  否则 unknown-data-key（与服务端 frame-deny 判词对齐——status 不是 unknown）。 */
+export function schemaRejectReason(nodeType: string, keys: readonly string[]): 'forbidden-data-key' | 'unknown-data-key' {
+  return keys.every((k) => DOC_SCHEMA_V4[nodeType]?.data[k]?.yType === 'server-forbidden')
+    ? 'forbidden-data-key'
+    : 'unknown-data-key';
+}
 
 /** 信封 patch（updateNodeEnvelope 专域）：type/parentId/position/width/height 任意子集；
  *  值 undefined=删键（对齐 applyRecordToYMap 缺键→delete 语义——入组/出组/resize/convert 写点共用）。
@@ -222,6 +242,9 @@ export function applyIntentToDoc(d: Y.Doc, intent: CanvasIntent): IntentApplyOut
       }
       const nodeType = m.get('type');
       let rejectedKeys: Set<string> | null = null;   // 收口 A：被拒域键上浮（投影/直写面同剥）
+      // updateConfig 4411 根修 M2：schema 拒键独立小集——域分支既有 rejectedKeys 面不动，
+      // 循环结束单次发射（防同键双发/逐键噪声）
+      let schemaRejected: Set<string> | null = null;
       for (const [k, v] of Object.entries(intent.patch)) {
         if (EPHEMERAL_DATA_KEYS.has(k)) continue; // ephemeral 禁入 doc（Spec B editMode 口径 13）
         // T11（spec Z11''①）：服务端权威域禁写键 strip——doc 零写（删键语义同拦：fileId 清空走
@@ -258,8 +281,26 @@ export function applyIntentToDoc(d: Y.Doc, intent: CanvasIntent): IntentApplyOut
           }
           continue;
         }
+        // updateConfig 4411 根修 M2：矩阵键集判定在三个域分支之后、v===undefined 之前——未知键的
+        // data.set 与 data.delete 同拒（服务端 key-not-deletable 同语义）；合法键删除照旧。
+        // 放三域之后的理由：判定若写成「只放行 lww 系」会误杀 map（extConfig/storyboard 整对象）。
+        if (!isSchemaWritable(nodeType, k)) {
+          (schemaRejected ??= new Set<string>()).add(k);
+          continue;
+        }
         if (v === undefined) { if (data.has(k)) data.delete(k); continue; }
         if (!isEqual(data.get(k), v)) data.set(k, v);
+      }
+      if (schemaRejected) {
+        rejectedKeys ??= new Set<string>();
+        for (const k of schemaRejected) rejectedKeys.add(k);
+        // ring-only 通道：'unknown-data-key'/'forbidden-data-key'/'schema' 不在 shared 遥测受控
+        // 值域（扩值域=改 shared，出批）——本地诊断 ring 留原值，结构性不进遥测批（spec §0.6）。
+        recordRingOnlyCollabDiag('write_reject', {
+          reason: schemaRejectReason(String(nodeType), [...schemaRejected]),
+          via: 'schema',
+          keys: [...schemaRejected],
+        });
       }
       return rejectedKeys ? { rejectedKeys } : OUTCOME_OK;
     }
