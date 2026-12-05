@@ -234,6 +234,14 @@
   **2026-12-04 复击中（21dee372 run attempt1·CI 面第三击）**：同函数同断言 expected [] length 1
   got 0（「干净分支收养」:745）attempt1 红、attempt2 即绿消；同码前推 b0be4991 run test job 绿
   ——窗口敏感性维持，处置照旧。
+  **2026-12-05 CI 面第四击（37542d0d run 47530970989 attempt1）**：同函数同断言同标签（「干净分支
+  收养」:745，expected [] length 1 got 0），池 330 文件 329 passed/1 failed、collect 139.47s；
+  提交为纯台账笔（`37542d0d` 只增本文件 11 行）、与 3aa6ff12 同构零代码差异——**连续第二笔
+  markdown-only 提交各红一例（前者 Y7 coalesce、后者本条）**，两族均在册、形态均为满载池窗口。
+  隔离形态判定=本机连跑 3/3 绿（30ms/39ms/29ms，全文件 73 tests 1 passed/72 skipped 定向跑）。
+  attempt2 已受理（rerun-failed-jobs HTTP 201）。**处置照旧=rerun 收口、禁调判据**；该族自 2026-11-19
+  首登起已有「同族再红先单跑归因、连续三红升级调查」条款，本次为第四击且**每击隔离均绿**——
+  维持偶发定性，但若第五击出现，建议与 Y7 coalesce 的预算根修窗合并评估 CI 池负载面。
 
 - 2026-11-19（Y2 批 push CI 登记②——bench-load-smoke CI runner 磁盘争抢首例）：
   bench-load-smoke 硬门 2 项于 rerun① 红（WAL fsync p95=50ms>20ms+慢项目隔离 p95=215ms）——
@@ -241,6 +249,14 @@
   （本机三池并行抢同 PG 库 convergence/replaySuperset 假红——安静重跑硬门全过）。处置=CI 侧
   rerun-failed-jobs（rerun② 全绿收口）；同族再红先安静环境单跑归因、连续三红升级调查；
   禁调硬门阈值（fsync/隔离 p95 预算口径冻结）。
+  **2026-12-05 CI 面第二击（37542d0d run 47530970989 attempt2·同 run 的 api-test 已全绿 3490/3490）**：
+  `walFsyncP95: 100 vs 阈值 20`（[BLOCK]）+ `walFsyncP99: 250 vs 预算 40`（WARN:band），
+  机器=linux/x64 4C/16G、sustained-disk 场景 105.8s；同 attempt 的 4 个 heavy spec 12/12 全绿
+  （soak/heartbeat 链路无异常）、场景墙钟与首击（2026-11-19）同量级。形态=纯磁盘争抢，非代码面
+  （本次提交为纯台账笔 `37542d0d`，零代码差异）。处置照旧=rerun-failed-jobs（attempt3 已受理
+  HTTP 201）；禁调硬门阈值。**两族（Y7 coalesce / spool 收养）与 bench 硬门在连续两笔
+  markdown-only 提交上各红一次=CI 免费 runner 负载面整体劣化的信号**——建议下一个独立窗口
+  统一评估 runner 档位（larger runner）与三族豁免口径，而非逐族调判据。
 
 - 2026-11-20（Y3 批本机全量池登记——collab-project-actor 背压超时偶发）：collab-project-actor.spec
   「per-project 写入背压」用例于 T8 全量池首跑超时红（30s 档全池并行形态）；定性证据=单跑该文件
