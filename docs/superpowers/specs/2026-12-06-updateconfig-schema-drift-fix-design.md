@@ -1,6 +1,6 @@
 # updateConfig 默认键漂移：4411 拒帧循环根修（design）
 
-- 状态：v4（用户对 v3 开工收口——三配置键入矩阵（K）+测试契约四处修正落档；**停开工确认门**：v4 文档已落档，实现批开工待用户明确确认）
+- 状态：v4 收口定稿（用户现码核对后落 4 处契约+引用勘正（§0.10），机制不开新版本：①「mergeNodeData 零变化」改可执行约束+第 3 参必填 ②1.1a/1.1b/1.2 加零 write_reject ③㉘ 不作 K 证据、K 证据=三份实物+白名单表头注释同批勘正 ④Task 3 -t 钉死三用例名；frozenIdentityArgs 引用勘正至 execution-request.service.ts:584；**停开工确认门**：实现批开工待用户明确确认）
 - 日期：2026-12-06
 - 根因调查：2026-12-06 用户报告本地+远程同病（添加视频节点 → 同步循环崩、自动下载多个 `canvas-draft-*.json`、横幅三态轮换、删节点自愈）
 - 修复形态：矩阵键登记（K——videoGen resolution/duration/audio 三键入矩阵+白名单+类型+契约）+ nodeStore defaults 按类型分流（M1，含类型回退+allImages 分流）+ canvasIntents 未知/禁键拒写（M2，updateNodeData 与 addNode 共用）+ addNodeWithEdge 复制行分流（A）
@@ -38,7 +38,7 @@
 - `mergeNodeData` 只被 updateConfig 调用（:648）。
 - `DOC_SCHEMA_V4` 已从 `@flowweb/shared` 入口导出（index.ts:72 `export * from './canvas/doc-schema-v4'`）。三键（imageRotation/flipH/flipV）只在 imageGen/imageExtGen，均 lww+canCreate+canWrite；`allImages` 的 `yType==='array'` 只在 imageGen/imageExtGen/videoGen；audioGen 矩阵无 allImages；forbidden() 工厂键在矩阵但 canCreate/canWrite=false、yType='server-forbidden'。**videoGen 矩阵本批增 resolution/duration/audio 三键（K 面）。**
 - 服务端对缺键回 `unknown-data-key`、对 server-forbidden 键回 `forbidden-data-key`（frame-deny.ts:298/:305/:1056），均 4411；删除未知键回 `key-not-deletable`（:743）。客户端拒写诊断 reason 与服务端对齐：**本包全 forbidden → 'forbidden-data-key'，否则 'unknown-data-key'**。
-- **视频三键写读对（v4 新钉——K 的依据）**：`VideoConfigPanel.tsx:381/418/433` 对视频节点 updateConfig 写 resolution/duration/audio（活写点）；服务端在活读——`pricing-input.util.ts` normalizeDimensions 读 resolution/duration，`execution.service.ts:719-722` callArgs 与 `frozenIdentityArgs`（:599）把 duration/audio 放进视频执行参数。三键今天也进不了服务端：每次 updateConfig 都带着三键旋转默认值，**整帧被 4411 拒**——「现在反正也没存上」不能当成不建键的理由；断掉 4411 之后它们必须能落进 doc，否则「清晰度/时长/声音」静默不落盘、执行与计价拿到空值——用拒写代替建键，后续开发会在这条缝上再补垫片。
+- **视频三键写读对（v4 新钉——K 的依据）**：`VideoConfigPanel.tsx:381/418/433` 对视频节点 updateConfig 写 resolution/duration/audio（活写点）；服务端在活读——`pricing-input.util.ts` normalizeDimensions 读 resolution/duration，`execution.service.ts:721-722` callArgs 把 duration/audio 放进视频执行参数；**duration/audio 的冻结身份函数=`execution-request.service.ts:584` `frozenIdentityArgs`**（videoGen 分支对缺席收 null；`execution.service.ts:599` 是交付失败日志，勿作读点锚）。三键今天也进不了服务端：每次 updateConfig 都带着三键旋转默认值，**整帧被 4411 拒**——「现在反正也没存上」不能当成不建键的理由；断掉 4411 之后它们必须能落进 doc，否则「清晰度/时长/声音」静默不落盘、执行与计价拿到空值——用拒写代替建键，后续开发会在这条缝上再补垫片。
 - 漏斗尾 ns 来自 `applyUnifiedDocSnapshot → refreshNodeStoreFromDoc`（canvasCollabRuntime.ts:1535/:1584）——**outcome.node 已不是 ns 投影源**；复制节点的 ns 终写是 canvasStore.ts:1474 的原始 nsData 直写，与 doc 剥键结果各写各的。
 - updateNodeData 循环序（canvasIntents.ts:225-263）：ephemeral(:226) → CLIENT_FORBIDDEN(:229) → text 域(:232) → xml 域(:244) → array 域(:253) → `v===undefined`(:261) → data.set(:262)。extConfig/storyboard 是 map，整对象 data.set 是现网合法形态（:582/:425 锚）。
 
@@ -53,10 +53,11 @@
 | canDelete===false 的容器键删除 | 维持出批。现网删除走的是 referenceImage / mediaId 这种 canDelete===true 的键。 |
 
 - doc-schema-v4.ts videoGen.data 增三键（建议落位 ratio 行后——执行参数同族相邻）。
-- **不要在 mergeNodeData 里为这三键注入默认值**：面板 `?? '1080p'`、`?? 5`、`?? true` 只做显示；自动选模型那一次只写 model。把默认值写进 doc 会在用户没点配置时改掉执行身份。
+- **不要在 mergeNodeData 里为这三键注入默认值**：面板 `?? '1080p'`、`?? 5`、`?? true` 只负责显示；自动选模型那一次只写 model。把默认值写进 doc 会在用户没点配置时改掉计价身份——normalizeDimensions 按声明维度（秒数/label）吃 duration/resolution、frozenIdentityArgs 对缺席收 null。**先例=ratio 同形态**（矩阵内有键、面板 `?? '16:9'`、文档可以没有）；验收标准是用户改过清晰度/时长/声音之后刷新仍在，不是「没点也要落默认值」。
 - `VideoNodeData` 补 `resolution?: string`、`duration?: number`、`audio?: boolean` 三个可选字段——面板现在是 `as any`，类型上看不见这三键，census 才会漏。
-- `snapshot-filter.util.ts` `WHITELIST.videoGen` 增三键——公开快照和克隆走同一张表（`CLONE_WHITELIST` 是本表展开再覆盖 group，改一处即可）。**这是键登记的一部分，不是新功能**：三键入 doc 之后若不进这张表，克隆和公开快照会把刚合法化的配置丢掉。
+- `snapshot-filter.util.ts` `WHITELIST.videoGen` 增三键——公开快照和克隆走同一张表（`CLONE_WHITELIST` 是本表展开再覆盖 group，改一处即可）。**这是键登记的一部分，不是新功能**：三键入 doc 之后若不进这张表，克隆和公开快照会把刚合法化的配置丢掉。**同一次编辑勘正表头注释**——现注把 resolution 钉死「仅 imageGen 根级」，三键入表后为错：不改则下一个人会按注释把视频清晰度从白名单里删掉。
 - schema-contract.spec.ts `CENSUS_DATA_KEYS.videoGen` 同步 +3（矩阵-契约双向 setEqual 锚）。
+- **K 的证据=三份实物**：frame-deny 三键帧 `ok:true` 正例、schema-contract census 双向 setEqual、视频配置落盘锁。census 静态门㉘ **不作 K 的证据**——㉘ 只提取 `applyNodeDataPatch(id, {…})` 对象字面量键与 `data.set('字面量')`，VideoConfigPanel 的 `updateConfig({resolution})` 扫不进去；三键入矩阵后 ㉘ 照样过，不能拿它当登记完成的证明。本批不扩大 ㉘——updateConfig 载荷里还有 editMode/transformMode 这类禁入矩阵的瞬态键，扫描器要先会排除它们，那是另一批。
 - 无存量用户数据，不写迁移、不扫旧 IDB。已中毒的会话仍靠「放弃本地副本」退出，与 §0.6 相同。
 
 **M1（nodeStore defaults 分流，含类型回退）**——nodeStore.ts：
@@ -90,6 +91,7 @@ export const ALLIMAGES_DEFAULT_TYPES: ReadonlySet<string> = new Set(
 ```
 
 - **类型回退**：updateConfig 的类型 = `existing?.type ?? useCanvasStore.getState().nodes.find((n) => n.id === id)?.type`（替换 nodeStore.ts:635，幽灵守卫之后）。useCanvasStore 已在文件顶部引入，action 体内读取，不新增循环依赖。ns 缺席、cs 在案时（canvasIntents.spec.ts:566 用例路径）类型回退为 imageGen，三键继续注入——:566 是 ns 缺席锚。
+- **mergeNodeData 第 3 参改必填 `nodeType: string`**（现 `nodeType?: string`，唯一调用点 :648）。updateConfig 在幽灵守卫之后取 `existing?.type ?? 画布节点 type`，**取不到即 return，不再调用 merge**。类型回退+守卫之后 `|| !nodeType` 是死代码——1.1b 的画布节点类型是 videoGen，回退一做该子句根本不会走到，钉不住删除；必填参数让这条子句写不回来。
 - defaults 三键与 `allImages: []` 分别包在对应集合上，且 `nodeType != null`；`imageGenDefaults` 只在 `nodeType === NODE_TYPES.IMAGE_GEN` 时应用（**删 `|| !nodeType`**——类型真正未知时不再写 style/quality/ratio）。imageExtGen 的 extConfig 默认保持原分支不动。
 - **不给视频三键加默认**：resolution/duration/audio 不出现在任何 defaults 面（矩阵登记≠默认注入）。
 
@@ -133,9 +135,9 @@ export const ALLIMAGES_DEFAULT_TYPES: ReadonlySet<string> = new Set(
 
 **改前必红（客户端 7）**：
 
-1. **1.1a** nodeStore.test.ts（22c 后追加，ns 在场——用户链）：先 `useNodeStore.getState().addNode({ id:'vid-drift', type:'videoGen', data:{ model:'m' } })` 种 ns，再 `seedRwNodeForNs('vid-drift','videoGen',{model:'m'})`，再 `updateConfig({model:'m2'})` → 断言 ns `model==='m2'` 且三键旋转缺席（现状红）。生产路径是面板打开时 ns 里已有 videoGen 节点。
-2. **1.1b** nodeStore.test.ts（ns 缺席——钉类型回退+删 `|| !nodeType`）：只 `seedRwNodeForNs('vid-drift','videoGen',{model:'m'})`（canvas 上类型 videoGen，不写 ns）→ `updateConfig({model:'m2'})` → 断言 `model==='m2'`，且 style/quality/ratio 与三键**全部缺席**（现状红：nodeType=undefined 时 `|| !nodeType` 注入 style/quality/ratio+三键）。只写 1.1a 时 existing 为空、nodeType 为 undefined、用例也红——但 ns 在场的生产路径 style/quality 本来就不注入，**只断言缺席是假绿，钉不住「删 || !nodeType」**，两条都要。`:566` 仍是 imageGen、ns 缺席、三键必须为 0 的正例，一字不改。
-3. 1.2 nodeStore.test.ts：audioGen `updateConfig({referenceAudio:'f1'})` 后——ns `referenceAudio==='f1'`（合法键落盘）且 doc/ns 无 allImages、无三键。只断毒键缺席会在整包 no-op 时假绿——**合法键落盘断言必带**。
+1. **1.1a** nodeStore.test.ts（22c 后追加，ns 在场——用户链）：先 `useNodeStore.getState().addNode({ id:'vid-drift', type:'videoGen', data:{ model:'m' } })` 种 ns，再 `seedRwNodeForNs('vid-drift','videoGen',{model:'m'})`，再 `updateConfig({model:'m2'})` → 断言 ns `model==='m2'` 且三键旋转缺席，**且零 write_reject**（getRecentCollabDiag 过滤 `type==='write_reject'`——nodeStore.test :315 同款断言）。现状红。生产路径是面板打开时 ns 里已有 videoGen 节点。
+2. **1.1b** nodeStore.test.ts（ns 缺席——钉类型回退+删 `|| !nodeType`）：只 `seedRwNodeForNs('vid-drift2','videoGen',{model:'m'})`（canvas 上类型 videoGen，不写 ns）→ `updateConfig('vid-drift2',{model:'m2'})` → 断言 `model==='m2'`，且 style/quality/ratio 与三键**全部缺席**，**且零 write_reject**（现状红：nodeType=undefined 时 `|| !nodeType` 注入 style/quality/ratio+三键）。只写 1.1a 时 existing 为空、nodeType 为 undefined、用例也红——但 ns 在场的生产路径 style/quality 本来就不注入，**只断言缺席是假绿，钉不住「删 || !nodeType」**，两条都要。`:566` 仍是 imageGen、ns 缺席、三键必须为 0 的正例，一字不改。
+3. 1.2 nodeStore.test.ts：audioGen `updateConfig({referenceAudio:'f1'})` 后——ns `referenceAudio==='f1'`（合法键落盘）且 doc/ns 无 allImages、无三键，**且零 write_reject**。只断毒键缺席会在整包 no-op 时假绿——**合法键落盘断言必带**。零 write_reject 在此腿非装饰：allImages 在 videoGen 是 array 域、派发前就被拿掉，不进 schema 拒写——**视频落盘锁盖不住 audioGen**；M1 若没做 allImages 分流，audioGen 的毒键被 M2 拒写进 write_reject、此断言即红。
 4. 1.3 canvasIntents.spec.ts：videoGen 同包 `{unknownKey:1, model:'m2'}`——unknownKey 进 rejectedKeys、doc 无该键、`model==='m2'` 照落。
 5. 1.4 canvasIntents.spec.ts：videoGen `{status:'done'}`——rejectedKeys 含 status、doc 零键、诊断 reason=**forbidden-data-key**（与服务端一致——不是 unknown-data-key）。
 6. 1.5 canvasIntents.spec.ts：addNode videoGen 载荷 `{model:'m', imageRotation:0, flipH:false, flipV:false, status:'idle', allImages:[]}`——doc `model` 在、`allImages` 为 Y.Array（创建 seam 合法域键，**不是毒键**）、三键/status 全无。
@@ -170,7 +172,7 @@ export const ALLIMAGES_DEFAULT_TYPES: ReadonlySet<string> = new Set(
 10. `canvasIntents.spec.ts:566` ns 缺席 imageGen 仍注入三键（M1 类型回退唯一正例）。
 11. `:582` updateExtConfig、`:425` storyboard 整对象落 doc（M2 不误杀 map）；multiImageGen allImages 仍 `array-domain-write-path-required`（顺序钉——判定在域分支后，域文案不变；t17 专文件全量）。
 12. nodeStore.test.ts 22b/22c（imageGen defaults 面锚）；:196（updateConfig defaults 断言面）；:1415（extConfig 剥除面）；:315（imageGen 零 write_reject 噪声面）。
-13. Task 3 按测试名跑 1.3/1.4 + 落盘锁 + `canvasIntents.t17-array-domains.spec.ts` 全量——**不宣称 canvasIntents.spec 全绿**（1.5/1.6/:693/:105-②/:937 红是预期，Task 4 后三文件再全绿）。
+13. Task 3 验收用**固定用例名 -t 三条 + t17 全文件 + 锚组**：1.3/1.4/落盘锁的 `it()` 标题钉死为「videoGen 同包未知键拒写且 model 照落」「videoGen status 拒写且 reason 为 forbidden-data-key」「videoGen 清晰度时长声音落盘且零 write_reject」；另跑 `canvasIntents.t17-array-domains.spec.ts` 全文件 + `:582`、`:425`、`:566` 三锚。**名字不钉死时过滤会把仍应保持红的 1.5、:937 卷进来——执行者会把 A 提前做进 M2**；1.5/1.6/:105-②/:693/:937 此时仍红=预期，**不宣称 canvasIntents.spec 全绿**（Task 4 后三文件再全绿）。
 
 ### 0.6 边界与明确不做
 
@@ -212,6 +214,14 @@ v3 补充核对（用户六处之外）：**:954/:969 同族**（textInput 上 r
 4. **:937 以 spec §0.5 为准**：v3 计划正文「mediaId 仍为 m-old」与 §0.5 种子改 `{}` 冲突（textInput 无 mediaId——改写后不该断言该键）。种子 {}、patch 含 model:'m2'；断言 model 照写 + referenceImage/allImages 进 rejectedKeys + fileId/result 两不；作者键面由 :969 改 imageGen 覆盖。
 5. **rec 加可选第 4 参 type（默认 textInput）**：:709/:954/:969 换 multiImageGen/imageGen/imageGen 宿主才可执行（现在的 rec 写死 textInput）；换类型用例必须自带 data（默认 `{content:'hi'}` 的 content 在新类型上是未知键）。:693 保持 textInput（fileId=未知键非 server-forbidden，不断言 reason）。:105 第二半必须 Y.Map 直接种 temp——走 addNode 种未知键会在 A 落地后被剥掉，删键用例没有键可拒。
 6. **漂移面扩**：doc-schema-v4.ts、schema-contract.spec.ts、frame-deny.spec.ts（shared）+ snapshot-filter.util.ts 及其测试（apps/api）随矩阵批入 T34 清点。
+
+### 0.10 v4 收口定稿记录（why——用户现码核对，机制零改动）
+
+1. **「mergeNodeData 零变化」头注作废**：v4 早期把 Task 2.4 盖成了「不给三键加默认=defaults 面不动」——执行者照做则旋转三键继续类型盲注入、4411 还在。修正为可执行约束（M1 段+§0.5 测试腿）：三键/allImages 注入改集合分流、imageGenDefaults 删 `|| !nodeType`、**mergeNodeData 第 3 参必填**（类型回退+守卫后 `|| !nodeType` 是死代码，1.1b 钉不住删除；必填参数令该子句写不回来）、updateConfig 取不到类型即 return。1.1b 节点 id 与 plan 对齐为 `vid-drift2`。
+2. **1.1a/1.1b/1.2 补零 write_reject 断言**：只断毒键缺席时 M1 退化（毒键被 M2 拒写）也绿；且视频落盘锁盖不住 audioGen——videoGen 的 allImages 按数组域在派发前拿掉、不进 schema 拒写，audioGen 的毒键必须由「M1 分流+零诊断」双断言钉死。
+3. **㉘ 不作 K 证据**：㉘ 扫描面=applyNodeDataPatch 对象字面量+data.set 字面量，VideoConfigPanel 三写点结构性扫不进；K 证据=frame-deny 帧正例+census 双向 setEqual+落盘锁三份实物。snapshot-filter 表头注释（「resolution 仅 imageGen 根级」）与白名单同批勘正，防后人按错注回删视频清晰度。
+4. **Task 3 -t 钉固定用例名**：名字不钉死时 -t 过滤会把仍应保持红的 1.5/:937 卷进来，诱导执行者把 A 提前做进 M2。三用例名与命令见 §0.5 条 13。
+5. **frozenIdentityArgs 引用勘正**：冻结函数真身=execution-request.service.ts:584（videoGen 分支缺席收 null）；execution.service.ts:599 是交付失败日志、:721-722 是 callArgs 的 duration/audio——引用改到真函数，防执行者对错函数后误判 K 无读点。
 
 ## 1. 背景
 
