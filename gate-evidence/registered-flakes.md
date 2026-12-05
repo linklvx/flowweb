@@ -277,6 +277,21 @@
   collab.gateway.spec 同日登记——本击零代码交叠（收尾批仅 web 侧 runtime/spec/census 三钉，
   api 面零触碰；全测试批次先于 bench 全绿：web 402 文件+api 319 文件+heavy 12 例）。
   处置=CI 侧 rerun-failed-jobs（同族先例 rerun 即绿）；连续三红升级调查；禁调硬门阈值。
+  **2026-12-05 连续两笔 CI 面（第三、四击，升级调查已执行）**：①`37542d0d` run 47530970989
+  attempt2 `walFsyncP95: 100 vs 20`+p99 250（WARN:band），同 attempt 的 api-test 3490/3490 全绿、
+  heavy 12/12 绿、sustained-disk 105.8s；②`1ad959de` run 47537559995 attempt1 `walFsyncP95: 50 vs 20`
+  +p99 250，api-test 3490/3490 全绿、sustained-disk 105.4s。两笔提交均为纯台账笔（零代码差异）。
+  **升级调查（连续三红纪律）结论=隔离归因成立、维持「环境态非回归」定性**：本机安静环境
+  同档 `--profile smoke --confirm` 实跑 **硬门全过**（win32/20C32G，cold-load 28.8s、
+  sustained-disk 105.1s——场景墙钟与 CI 同量级，排除代码面劣化）；阈值 20ms 出自
+  `scripts/lib/load-bench-verdict.mjs:15`（spec §9.4 冻结口径，改动=有意识动作），
+  **处置=rerun 收口、禁调阈值**（两 run 的 attempt 后继均全绿：47530970989 attempt3、47537559995
+  attempt2 五必过 job 全 done）。
+  ★**升级信号（非本族单独问题）**：2026-12-05 连续三笔 markdown-only 提交（`3aa6ff12`/
+  `37542d0d`/`1ad959de`）各自在 CI 撞上不同在册族——Y7 coalesce 20s 超时、spool 收养第四击、
+  bench 硬门两击。三族共同点=满载池/4C runner 磁盘争抢，且每族隔离均绿。这不是某一族的缺口，
+  是**免费 runner 负载面在当日整体劣化**。建议下个独立窗口统一评估：larger runner 档位 vs
+  三族（Y7 coalesce 20s、spool 收养、bench fsync 20ms）的 CI 面豁免口径——**禁逐族调判据**。
 
 - 2026-11-30（新机首装 gate-collab 暴露——**非 flake：Y4a 批漏删的陈旧用例**）：`apps/web/e2e/collab-recovery.e2e.spec.ts` 的 **S7 用例**（编辑器打开→杀 API→编辑触保存失败红点→重启重试回已保存）断言的 `data-testid="save-state-dot"` 已在 Y4a 批 commit `283446c9`（REST autosave 退场——`EditorTopBar.tsx` 头注明载 SAVE_DOT 状态点与 onManualRetry 随链删除）中整链移除；`editorStore.test.ts` 同批断言 `saveState` 为 undefined。该用例最后一次改动=2026-10-11 `59734a13`（Y0b-3），Y4a 删除 SAVE_DOT 未连带退役。**为何长期未暴露**：CI `e2e-collab` job 是 `workflow_dispatch`-only（`if: github.event_name == 'workflow_dispatch'`），从不随 push 自动跑；本地 `deploy.sh` preflight 的 gate-collab 才每次执行。**处置**：按用户裁定删除 S7 用例整块（注释头+测试体）——删除后全套 gate-collab 复跑验证 S8/S9 等其余用例不受影响；helper（killApi/startApi/currentNodeIds/waitForNewNode/addNodeViaMenu）均有其他用例引用，零孤儿。**同类风险**：Y4a 若还有别的 e2e 依赖已删 testid，只会在下次 gate-collab 暴露——登记在此供后续排查。
 
