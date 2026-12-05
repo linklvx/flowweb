@@ -1,6 +1,6 @@
 # updateConfig 默认键漂移：4411 拒帧循环根修（design）
 
-- 状态：v4（用户对 v3 开工收口——三配置键入矩阵（K）+测试契约四处修正落档；开工确认门已由用户「按这个做」解除）
+- 状态：v4（用户对 v3 开工收口——三配置键入矩阵（K）+测试契约四处修正落档；**停开工确认门**：v4 文档已落档，实现批开工待用户明确确认）
 - 日期：2026-12-06
 - 根因调查：2026-12-06 用户报告本地+远程同病（添加视频节点 → 同步循环崩、自动下载多个 `canvas-draft-*.json`、横幅三态轮换、删节点自愈）
 - 修复形态：矩阵键登记（K——videoGen resolution/duration/audio 三键入矩阵+白名单+类型+契约）+ nodeStore defaults 按类型分流（M1，含类型回退+allImages 分流）+ canvasIntents 未知/禁键拒写（M2，updateNodeData 与 addNode 共用）+ addNodeWithEdge 复制行分流（A）
