@@ -194,7 +194,11 @@ export const GEOMETRY_SETSTATE_RATCHET_BASELINE = {
   //   +2——diverged 档盘上导出分档+ss2 档对照注入，存量 allow-list 文件，store 注入是用例的
   //   存在目的〔同 T9/T4/T11 例外〕；+2 破线首次暴露 T8 时 t8.spec allow-list 漏列——上方位组
   //   同批补登，O0b-4「报数≤基线不进破线分支从未暴露」先例）→ 306 处 / 54 文件。
-  effective: { count: 353, files: 70 },   // Y4b 批末补登（2026-11-23）：useTeamAssets.test.ts +6 处
+  effective: { count: 354, files: 70 },   // updateConfig 4411 根修批末补登（2026-12-06）：测试装置
+  //   +4 处/0 新文件——canvasIntents.spec +2（1.3/1.4 fillDoc+cs 种子）、canvasStore.test +1
+  //   （1.6 真 doc+rw 装置）、nodeStore.test +1（1.2 audioGen 种子）。均在既有 allow-list 文件内、
+  //   store 注入是用例存在目的（同 sanctioned 装置例外；漏登机理同前＝verify:fast 不含 web-lint）。
+  //   前史：Y4b 批末补登（2026-11-23）：useTeamAssets.test.ts +6 处
   //   （Y4a T7/283446c9 写入、一直漏登）+video-editor-a2.spec.ts +1 处（Y4b 组0 T3 A2 零放大锚
   //   beforeEach resetStore 装置——conn.spec 同族 sanctioned 例外）。共同漏网机理=两批各 commit
   //   时 verify:fast 16 步不含 web-lint → 本批 T13 前全量回归暴露后补登。lint-gate 实测
